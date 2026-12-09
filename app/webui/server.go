@@ -472,12 +472,16 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, s1SoundPreferences())
 		return
 	}
-	if action == "firmware-status" && r.Method == "GET" && model == "CMCC-S1" {
+	if action == "firmware-status" && r.Method == "GET" && sharedVoiceBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
 		}
-		reply(w, 200, s1FirmwareStatus())
+		if model == "CMCC-SL1" {
+			reply(w, 200, sl1ABStatus())
+		} else {
+			reply(w, 200, s1FirmwareStatus())
+		}
 		return
 	}
 	if (action == "ring-settings" || action == "ring-frame") && r.Method == "GET" && model == "CMCC-S1" {
@@ -514,6 +518,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "security" && sharedVoiceBoard() {
 		s1Security(w, r)
+		return
+	}
+	if model == "CMCC-SL1" && (action == "firmware-stage" || action == "firmware-install") {
+		sl1Firmware(w, r, action == "firmware-install")
 		return
 	}
 	if action == "firmware-stage" {
@@ -919,6 +927,7 @@ func main() {
 		loadS1EQ()
 		startS1Audio()
 	} else if model == "CMCC-SL1" {
+		go confirmSL1Trial()
 		go listenS1Array()
 		go publishS1HABoard()
 		go provisionS1AtBoot()

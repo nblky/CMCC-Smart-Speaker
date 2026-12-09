@@ -90,7 +90,13 @@ bootcmd='setenv fastboot.product CMCC_SL1_UBOOT_RAM; setenv fastboot_bootcmd tru
 if [ "${CMCC_UBOOT_AUTOBOOT_SLOT2:-0}" = 1 ]; then
     test "${CMCC_UBOOT_NAND:-0}" = 1
     printf '\nCFLAGS_ram-boot.o += -DCMCC_SL1_AUTOBOOT\n' >> "$nand_dir/Makefile"
-    bootcmd="boot_slot2; $bootcmd"
+    if [ "${CMCC_SL1_AB:-0}" = 1 ]; then
+        cp /project/firmware/uboot-stage/ab-boot.inc "$nand_dir/"
+        printf '\nccflags-y += -DCMCC_SL1_AB\n' >> "$nand_dir/Makefile"
+        bootcmd="boot_ab; $bootcmd"
+    else
+        bootcmd="boot_slot2; $bootcmd"
+    fi
 fi
 make O="$build" mt8516_pumpkin_defconfig
 if [ "${CMCC_UBOOT_AUTOBOOT_SLOT2:-0}" = 1 ]; then

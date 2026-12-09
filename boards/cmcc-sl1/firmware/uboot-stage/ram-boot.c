@@ -99,11 +99,11 @@ static bool fit_has_embedded_data(const void *fit)
 	return true;
 }
 
-static const char *load_bootimg2(void *fit)
+static const char *load_boot_fit(void *fit, u32 offset)
 {
 	u32 size, rounded;
 
-	if (load_nand_image(CMCC_BOOTIMG2, fit, CMCC_NAND_PAGE_SIZE))
+	if (load_nand_image(offset, fit, CMCC_NAND_PAGE_SIZE))
 		return "NAND read failed";
 	size = fdt_totalsize(fit);
 	if (fdt_check_header(fit) || size < sizeof(struct fdt_header) ||
@@ -111,7 +111,7 @@ static const char *load_bootimg2(void *fit)
 		return "Invalid BOOTIMG2 FIT header";
 	rounded = ALIGN(size, CMCC_NAND_PAGE_SIZE);
 	if (rounded > CMCC_NAND_PAGE_SIZE &&
-	    load_nand_image(CMCC_BOOTIMG2 + CMCC_NAND_PAGE_SIZE,
+	    load_nand_image(offset + CMCC_NAND_PAGE_SIZE,
 			    (u8 *)fit + CMCC_NAND_PAGE_SIZE,
 			    rounded - CMCC_NAND_PAGE_SIZE))
 		return "NAND read failed";
@@ -120,7 +120,10 @@ static const char *load_bootimg2(void *fit)
 	return NULL;
 }
 
-#ifdef CMCC_SL1_AUTOBOOT
+#ifdef CMCC_SL1_AB
+#include <asm/io.h>
+#include "ab-boot.inc"
+#elif defined(CMCC_SL1_AUTOBOOT)
 static ulong bootm_start;
 static u32 slot_load_ms;
 static bool booting_slot2;
@@ -144,7 +147,7 @@ int ft_board_setup(void *blob, struct bd_info *bd)
 static int do_boot_slot2(struct cmd_tbl *cmdtp, int flag, int argc, char *const argv[])
 {
 	ulong start = get_timer(0);
-	const char *error = load_bootimg2((void *)CONFIG_FASTBOOT_BUF_ADDR);
+	const char *error = load_boot_fit((void *)CONFIG_FASTBOOT_BUF_ADDR, CMCC_BOOTIMG2);
 	int ret;
 
 	if (error) {
@@ -193,7 +196,7 @@ void fastboot_oem_board(char *parameter, void *data, u32 size, char *response)
 
 		console_record_reset_enable();
 		data = (void *)CONFIG_FASTBOOT_BUF_ADDR;
-		error = load_bootimg2(data);
+		error = load_boot_fit(data, CMCC_BOOTIMG2);
 		if (error) {
 			fastboot_fail(error, response);
 			return;

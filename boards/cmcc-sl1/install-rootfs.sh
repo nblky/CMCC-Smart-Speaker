@@ -22,3 +22,7 @@ for name in sl1-panel sl1-keytone; do "$cc" -Os "$fw/voice/$name.c" -lm -o "$roo
 export PKG_CONFIG_SYSROOT_DIR="$STAGING_DIR" PKG_CONFIG_LIBDIR="$STAGING_DIR/usr/lib/pkgconfig"
 "$cc" -Os "$fw/airplay/sl1-airplay-keys.c" $("$HOST_DIR/bin/pkg-config" --cflags --libs gio-2.0) -lm -o "$root/usr/bin/sl1-airplay-keys"
 CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$HOST_DIR/bin/go" build -trimpath -ldflags="-s -w" -o "$root/usr/bin/sl1-bt-volume" "$fw/bluetooth/volume/main.go"
+
+test "$(wc -c </sl1-release.pub)" -eq 32
+install -m 0644 /sl1-release.pub "$root/etc/cmcc-sl1-upgrade.pub"
+printf '%s\n' "$SL1_VERSION" >"$root/etc/sl1/release"

@@ -5,6 +5,17 @@
     power-domains = <&sl1_conn_pd MT8167_POWER_DOMAIN_CONN>;
 };
 &{/soc/nand-controller@11001000/nand@0/partitions} {
+    partition@11c0000 {
+        label = "ROOTFS1";
+        reg = <0x11c0000 0x2d00000>;
+        read-only;
+    };
+    /* Three private eraseblocks following the factory boot-control block. */
+    partition@e60000 {
+        label = "SL1-BOOTCTRL";
+        reg = <0xe60000 0x60000>;
+        read-only;
+    };
     partition@c0000 {
         label = "UBOOT";
         reg = <0xc0000 0x80000>;

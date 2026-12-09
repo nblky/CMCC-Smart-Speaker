@@ -558,11 +558,13 @@ refreshFireos = async () => {
   unavailableCard($("fireos-card"));
 };
 refreshUpdate = async () => {
-  if (!s1Speaker) unavailableCard($("upd-card"));
+  if (!sharedVoice) unavailableCard($("upd-card"));
   unavailableCard($("data-card"));
   $("upd-load").hidden = $("data-load").hidden = true;
-  if (s1Speaker && view === "system" && isAdmin()) await refreshS1Firmware();
+  if (sharedVoice && view === "system" && isAdmin()) await refreshS1Firmware();
 };
+
+let firmwareUploadBusy = false;
 
 async function refreshS1Firmware() {
   const button = $("s1-firmware-refresh");
@@ -572,13 +574,17 @@ async function refreshS1Firmware() {
   try {
     const status = await boardRequest("firmware-status");
     setText("s1-firmware-kernel", status.kernel || DASH);
-    setText("s1-firmware-boot", t("s1.firmware." + status.bootMode));
+    setText("s1-firmware-boot", t("s1.firmware." + status.bootMode) + (status.slot ? " · " + status.slot : ""));
     for (const name of ["boot", "system", "data"])
       setText("s1-firmware-" + name + "-size", fmtBytes(status.partitions[name]));
     setText("s1-firmware-settings", t(status.settingsPersistent ? "s1.firmware.data" : "s1.firmware.temporary"));
-    $("s1-firmware-file").accept = status.upgrade?.signedUpload ? ".tar,.tar.gz,.tgz" : ".tar";
+    if (sl1Buildroot && !firmwareUploadBusy) {
+      $("s1-firmware-file").disabled = !status.upgrade?.installReady;
+      $("s1-firmware-check").disabled = !status.upgrade?.installReady || !$("s1-firmware-file").files.length;
+    }
+    $("s1-firmware-file").accept = sl1Buildroot ? ".tar.gz,.tgz" : status.upgrade?.signedUpload ? ".tar,.tar.gz,.tgz" : ".tar";
     setText("s1-firmware-current", status.upgrade?.installedVersion || DASH);
-    setText("s1-firmware-install-note", t(status.upgrade?.installReady ? "s1.firmware.canInstall" : "s1.firmware.install"));
+    setText("s1-firmware-install-note", [t(status.upgrade?.installReady ? "s1.firmware.canInstall" : "s1.firmware.install"), status.upgrade?.reason].filter(Boolean).join(" "));
   } catch {
     setText("s1-firmware-error", t("s1.firmware.unavailable"));
   } finally {
@@ -1133,7 +1139,7 @@ if (sharedVoice) {
     await refreshS1Security();
   };
 }
-if (s1Speaker) {
+if (sharedVoice) {
   const updateCard = $("upd-card");
   for (const content of updateCard.children) content.hidden = true;
   const firmware = el("div");
@@ -1147,9 +1153,9 @@ if (s1Speaker) {
       <dt data-i18n="s1.firmware.bootSource"></dt><dd id="s1-firmware-boot">–</dd>
       <dt data-i18n="s1.firmware.settings"></dt><dd id="s1-firmware-settings">–</dd>
       <dt data-i18n="s1.firmware.installed"></dt><dd id="s1-firmware-current">–</dd>
-      <dt><code>boot</code></dt><dd id="s1-firmware-boot-size">–</dd>
-      <dt><code>system</code></dt><dd id="s1-firmware-system-size">–</dd>
-      <dt><code>data</code></dt><dd id="s1-firmware-data-size">–</dd>
+      <dt><code>${sl1Buildroot ? "BOOTIMG1 / BOOTIMG2" : "boot"}</code></dt><dd id="s1-firmware-boot-size">–</dd>
+      <dt><code>${sl1Buildroot ? "ROOTFS1 / ROOTFS2" : "system"}</code></dt><dd id="s1-firmware-system-size">–</dd>
+      <dt><code>${sl1Buildroot ? "USRDATA" : "data"}</code></dt><dd id="s1-firmware-data-size">–</dd>
     </dl>
     <form id="s1-firmware-check-form" class="bar">
       <label for="s1-firmware-file" data-i18n="s1.firmware.file"></label>
@@ -1171,12 +1177,26 @@ if (s1Speaker) {
   let stagedFirmware;
   firmwareInstall.onclick = async () => {
     if (!stagedFirmware || !window.confirm(t("s1.firmware.confirmText", [stagedFirmware.package.version]))) return;
+    firmwareUploadBusy = true;
     firmwareInstall.disabled = firmwareFile.disabled = firmwareCheck.disabled = true;
     try {
-      await boardRequest("firmware-install", {id: stagedFirmware.id}, 150000);
+      if (sl1Buildroot) {
+        const response = await fetch("/api/firmware-install?id=" + encodeURIComponent(stagedFirmware.id), {
+          method: "POST", headers: {"Content-Type": "application/octet-stream", "X-SL1-Request": "1"},
+          body: firmwareFile.files[0],
+        });
+        if (!response.ok) throw new Error((await response.json()).error || response.statusText);
+      } else {
+        await boardRequest("firmware-install", {id: stagedFirmware.id}, 150000);
+      }
       setText("s1-firmware-result", t("s1.firmware.rebooting"));
     } catch (err) {
+      firmwareUploadBusy = false;
       firmwareInstall.disabled = firmwareFile.disabled = firmwareCheck.disabled = false;
+      if (sl1Buildroot) {
+        firmwareInstall.hidden = true;
+        stagedFirmware = undefined;
+      }
       setText("s1-firmware-result", err.message || t("s1.firmware.uploadFailed"));
     }
   };
@@ -1190,6 +1210,7 @@ if (s1Speaker) {
     event.preventDefault();
     const file = firmwareFile.files[0];
     if (!file || firmwareCheck.disabled) return;
+    firmwareUploadBusy = true;
     firmwareFile.disabled = firmwareCheck.disabled = true;
     firmwareInstall.hidden = true;
     stagedFirmware = undefined;
@@ -1221,6 +1242,7 @@ if (s1Speaker) {
       }
     };
     xhr.onloadend = () => {
+      firmwareUploadBusy = false;
       firmwareProgress.hidden = true;
       firmwareFile.disabled = firmwareCheck.disabled = false;
     };
@@ -1253,6 +1275,19 @@ if (s1Speaker) {
   ]) {
     STRINGS.en["s1.firmware." + key] = en;
     STRINGS.zh["s1.firmware." + key] = zh;
+  }
+  if (sl1Buildroot) {
+    const messages = {
+      install: ["Requires SL1 A/B U-Boot, a writable inactive slot and the release key.", "需要 SL1 双槽引导、可写的备用槽和升级公钥。"],
+      canInstall: ["Verify a signed SL1 package, then confirm to replace the inactive slot.", "选择签名的 SL1 升级包，校验后确认覆盖备用槽。"],
+      staged: ["{0} · Linux {1} · Package verified.", "{0} · Linux {1} · 升级包已校验。"],
+      confirmText: ["Replace the inactive slot with SL1 {0} and restart? On the first B-to-A upgrade this replaces the factory A system.", "将备用槽覆盖为 SL1 {0} 并重启？首次从 B 升 A 会覆盖 A 槽的原厂系统。"],
+      rebooting: ["Restarting to try the updated slot.", "正在重启并试用新槽。"],
+    };
+    for (const [key, [en, zh]] of Object.entries(messages)) {
+      STRINGS.en["s1.firmware." + key] = en;
+      STRINGS.zh["s1.firmware." + key] = zh;
+    }
   }
 }
 if (sharedVoice) {

@@ -42,6 +42,11 @@ type Manifest struct {
 	ID      string `json:"-"`
 }
 
+const SL1Format = "cmcc-sl1-ab-v1"
+const SL1PublicKey = "/etc/cmcc-sl1-upgrade.pub"
+const SL1BootLimit = 0x5c0000
+const SL1SystemLimit = 336 * 126976
+
 type Package struct {
 	Manifest Manifest
 	tar      *tar.Reader
@@ -51,8 +56,16 @@ type Package struct {
 
 // Open validates the release signature before exposing any image.
 func Open(r io.Reader, key []byte) (*Package, error) {
+	return openModel(r, key, Model)
+}
+
+func OpenSL1(r io.Reader, key []byte) (*Package, error) {
+	return openModel(r, key, "CMCC-SL1")
+}
+
+func openModel(r io.Reader, key []byte, model string) (*Package, error) {
 	if len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("CMCC-S1 upgrade public key unavailable")
+		return nil, errors.New("upgrade public key unavailable")
 	}
 	input := bufio.NewReader(r)
 	gz, err := gzip.NewReader(input)
@@ -73,17 +86,23 @@ func Open(r io.Reader, key []byte) (*Package, error) {
 		return nil, errors.New("firmware signature verification failed")
 	}
 	m := &p.Manifest
-	if json.Unmarshal(raw, m) != nil || m.Format != Format || m.Model != Model {
+	format := Format
+	sysLimit, sysAlign, bootLimit, bootAlign := int64(SystemLimit), int64(0x1f000), int64(BootLimit), int64(2048)
+	if model == "CMCC-SL1" {
+		format = SL1Format
+		sysLimit, sysAlign, bootLimit, bootAlign = SL1SystemLimit, 1, SL1BootLimit, 1
+	}
+	if json.Unmarshal(raw, m) != nil || m.Format != format || m.Model != model {
 		return nil, errors.New("firmware package is for a different model or format")
 	}
 	if len(m.Version) > 64 || strings.TrimSpace(m.Version) == "" ||
 		len(m.Kernel) > 64 || strings.TrimSpace(m.Kernel) == "" {
 		return nil, errors.New("invalid firmware or kernel version")
 	}
-	if err := validImage("system.ubifs", m.System, SystemLimit, 0x1f000); err != nil {
+	if err := validImage("system.ubifs", m.System, sysLimit, sysAlign); err != nil {
 		return nil, err
 	}
-	if err := validImage("boot.img", m.Boot, BootLimit, 2048); err != nil {
+	if err := validImage("boot.img", m.Boot, bootLimit, bootAlign); err != nil {
 		return nil, err
 	}
 	id := sha256.Sum256(raw)
@@ -111,12 +130,16 @@ func (p *Package) smallEntry(name string, limit int64) ([]byte, error) {
 type ApplyImage func(Image, io.Reader) error
 
 // Walk verifies both checksums. When callbacks are supplied, the caller must
-// have already verified the full package and rewind the same open file.
+// verify the full package before arming a candidate for boot.
 func (p *Package) Walk(system, boot ApplyImage) error {
-	if err := p.image("system.ubifs", p.Manifest.System, system); err != nil {
+	systemName, bootName := "system.ubifs", "boot.img"
+	if p.Manifest.Model == "CMCC-SL1" {
+		systemName, bootName = "rootfs.squashfs", "boot.itb"
+	}
+	if err := p.image(systemName, p.Manifest.System, system); err != nil {
 		return err
 	}
-	if err := p.image("boot.img", p.Manifest.Boot, boot); err != nil {
+	if err := p.image(bootName, p.Manifest.Boot, boot); err != nil {
 		return err
 	}
 	if _, err := p.tar.Next(); err != io.EOF {
@@ -141,7 +164,15 @@ func (p *Package) image(name string, image Image, apply ApplyImage) error {
 	if _, err := io.ReadFull(p.tar, prefix[:]); err != nil {
 		return fmt.Errorf("incomplete %s header: %w", name, err)
 	}
-	if name == "system.ubifs" {
+	if name == "rootfs.squashfs" {
+		if string(prefix[:4]) != "hsqs" || binary.LittleEndian.Uint16(prefix[28:30]) != 4 {
+			return errors.New("invalid SL1 SquashFS superblock")
+		}
+	} else if name == "boot.itb" {
+		if binary.BigEndian.Uint32(prefix[:4]) != 0xd00dfeed || int64(binary.BigEndian.Uint32(prefix[4:8])) != image.Bytes {
+			return errors.New("invalid SL1 FIT header")
+		}
+	} else if name == "system.ubifs" {
 		if binary.LittleEndian.Uint32(prefix[:4]) != 0x06101831 || prefix[20] != 6 ||
 			binary.LittleEndian.Uint32(prefix[32:36]) != 2048 ||
 			binary.LittleEndian.Uint32(prefix[36:40]) != 0x1f000 {

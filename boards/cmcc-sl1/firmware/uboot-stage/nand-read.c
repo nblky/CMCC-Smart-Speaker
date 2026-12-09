@@ -8,6 +8,9 @@
 #include <linux/string.h>
 
 #include "nand-read.h"
+#ifdef CMCC_SL1_AB
+#include <linux/delay.h>
+#endif
 
 #define NFI 0x11001000UL
 #define TOPCKGEN 0x10000000UL
@@ -244,3 +247,23 @@ int cmcc_nand_read(u32 offset, void *buffer, size_t length, u32 *failed_page)
 	free_bch(bch);
 	return ret;
 }
+
+#ifdef CMCC_SL1_AB
+/* Erase only the one-shot record in MISC's last eraseblock. */
+int cmcc_erase_trial_record(void)
+{
+	const u32 page = 0xea0000 / PAGE_BYTES;
+	u32 value;
+	u8 status;
+	if (nfi_begin() || nfi_command(0x60) ||
+	    nfi_address(page & 0xff) || nfi_address((page >> 8) & 0xff) ||
+	    nfi_address(page >> 16) || nfi_command(0xd0))
+		return -EIO;
+	udelay(10);
+	if (readl_poll_timeout(NFI + NFI_STA, value, !(value & BIT(8)), 20000) ||
+	    nfi_begin() ||
+	    nfi_command(0x70) || nfi_read(&status, 1))
+		return -EIO;
+	return (status & 0x41) == 0x40 ? 0 : -EIO;
+}
+#endif

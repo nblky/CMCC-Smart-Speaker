@@ -56,12 +56,14 @@ dt=arch/arm64/boot/dts/mediatek/mt8516-cmcc-sl1.dts
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 cp "$board/linux/base.config" .config
 make olddefconfig
-for symbol in COMPAT COMPAT_32BIT_TIME MTD_UBI_BLOCK SQUASHFS_XZ DEVTMPFS_MOUNT; do
+for symbol in COMPAT COMPAT_32BIT_TIME MTD_UBI_BLOCK SQUASHFS_XZ DEVTMPFS_MOUNT MEDIATEK_WATCHDOG WATCHDOG_HANDLE_BOOT_ENABLED; do
     grep -Fx "CONFIG_$symbol=y" .config
 done
+grep -Fx CONFIG_WATCHDOG_OPEN_TIMEOUT=60 .config
 set -- MTK_PLATFORM=mt8167 CONFIG_ARCH_MT8167=y CONFIG_MTK_COMBO_WIFI=m
 make -j "${JOBS:-8}" "$@" Image.gz mediatek/mt8516-cmcc-sl1.dtb modules
 mkdir -p "$dest"
+install -m 0644 include/config/kernel.release "$dest/kernel.release"
 stage=$(mktemp -d "$dest/modules.XXXXXX")
 for object in $(cat modules.order); do
     ko=${object%.o}.ko

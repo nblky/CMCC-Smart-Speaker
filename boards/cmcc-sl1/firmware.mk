@@ -2,6 +2,9 @@ SL1_BOARD := boards/cmcc-sl1
 SL1_UBI_IMAGE := cmcc-speaker-sl1-ubi:local
 SL1_KERNEL := $(OUTPUT)/kernel
 SL1_BSP := .cache/sl1-bsp
+SL1_KEY_DIR ?= $(CURDIR)/.cache/cmcc-sl1-upgrade-key
+SL1_VERSION ?= $(shell git describe --always --dirty)
+SL1_PUBLIC_KEY := $(abspath $(SL1_KEY_DIR))/public
 .PHONY: firmware images sources rootfs-builder kernel-builder sl1-ubi-builder rootfs kernel sl1-check-inputs
 firmware: images
 
@@ -25,10 +28,10 @@ $(SL1_KERNEL)/.built: $(SL1_BOARD)/linux/build.sh $(SL1_BOARD)/linux/base.config
 		$(KBUILDER) /project/$(SL1_BOARD)/linux/build.sh
 	touch "$@"
 
-rootfs: kernel rootfs-builder
+rootfs: kernel rootfs-builder $(SL1_PUBLIC_KEY)
 	mkdir -p "$(OUTPUT)" "$(DOWNLOADS)"
 	docker run --rm --platform linux/arm64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \
-		-v "$(CURDIR):/project" -v cmcc-speaker-sl1-arm64:/build -v "$(DOWNLOADS):/downloads" \
+		-v "$(CURDIR):/project" -v "$(SL1_PUBLIC_KEY):/sl1-release.pub:ro" -e SL1_VERSION="$(SL1_VERSION)" -v cmcc-speaker-sl1-arm64:/build -v "$(DOWNLOADS):/downloads" \
 		$(BUILDER) /project/tools/build-rootfs.sh cmcc-sl1
 
 sl1-ubi-builder:
@@ -56,11 +59,11 @@ sl1-bootloader-sources:
 sl1-bootloader-builder:
 	docker build --platform linux/arm64 -t $(SL1_UBOOT_IMAGE) $(SL1_BOARD)/bootloader
 
-bootloader: sl1-bootloader-sources sl1-bootloader-builder
-	mkdir -p "$(OUTPUT)/bootloader"
-	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+bootloader bootloader-ab: sl1-bootloader-sources sl1-bootloader-builder
+	mkdir -p "$(OUTPUT)/$@"
+	docker run --rm --platform linux/arm64 --network none -e CMCC_SL1_AB=$(if $(filter bootloader-ab,$@),1,0) -e JOBS="$(JOBS)" \
 		-v "$(CURDIR)/.cache/sources/$(SL1_UBOOT_ARCHIVE):/source.tar.gz:ro" \
-		-v "$(CURDIR)/$(SL1_BOARD):/project:ro" -v "$(CURDIR)/$(OUTPUT)/bootloader:/out" \
+		-v "$(CURDIR)/$(SL1_BOARD):/project:ro" -v "$(CURDIR)/$(OUTPUT)/$@:/out" \
 		$(SL1_UBOOT_IMAGE) sh /project/bootloader/build.sh
 
 verify-bootloader:
@@ -77,3 +80,23 @@ flash-tools: sl1-mtd-sources sl1-bootloader-builder
 		-v "$(CURDIR)/.cache/sources/$(SL1_MTD_ARCHIVE):/mtd-utils.tar.bz2:ro" \
 		-v "$(CURDIR)/$(SL1_BOARD)/tools:/tools:ro" -v "$(CURDIR)/$(OUTPUT)/tools:/out" \
 		$(SL1_UBOOT_IMAGE) sh /tools/build-flash-tools.sh
+
+.PHONY: bootloader-ab
+
+# The private signing key stays on the host.
+$(SL1_PUBLIC_KEY):
+	mkdir -p "$(dir $(abspath $(SL1_KEY_DIR)))"
+	cd app/webui && go run ./cmd/cmcc-s1-upgrade keygen "$(abspath $(SL1_KEY_DIR))"
+
+.PHONY: web-upgrade
+web-upgrade: images
+	cd app/webui && go run ./cmd/cmcc-s1-upgrade pack-sl1 "$(abspath $(SL1_KEY_DIR))" "$(SL1_VERSION)" \
+		"$$(cat "$(CURDIR)/$(SL1_KERNEL)/kernel.release")" \
+		"$(CURDIR)/$(OUTPUT)/rootfs/rootfs.squashfs" "$(CURDIR)/$(OUTPUT)/firmware/BOOTIMG2.itb" \
+		"$(CURDIR)/$(OUTPUT)/firmware/CMCC-SL1-ab-update.tar.gz"
+
+.PHONY: verify-ab
+verify-ab: $(OUTPUT)/nandsim-Image flash-tools sl1-ubi-builder
+	docker run --rm --network none --platform linux/arm64 -v "$(CURDIR)/$(SL1_BOARD):/board:ro" -v "$(CURDIR)/$(SL1_KERNEL):/kernel:ro" \
+		$(SL1_UBOOT_IMAGE) sh -ec 'cc -o /tmp/sl1-ab /board/bootloader/test-ab.c -lfdt -lz && /tmp/sl1-ab /kernel/mt8516-cmcc-sl1.dtb'
+	$(SL1_BOARD)/verify-ab.sh

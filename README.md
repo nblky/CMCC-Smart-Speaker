@@ -4,7 +4,7 @@
 
 ## 构建 CMCC-SL1
 
-在 `cmcc-sl1` 分支先导入 SL1 板级资源和 S1 唤醒资源，再运行 `make firmware BOARD=cmcc-sl1`。新内核 FIT 与 Buildroot 根文件系统输出到 `out/cmcc-sl1/firmware/`，适用于已安装 SL1 自制 U-Boot 的测试机。`make bootloader flash-tools BOARD=cmcc-sl1` 可单独生成冷启动引导和设备端 NAND 刷机工具。[CMCC-SL1 构建及验证](boards/cmcc-sl1/README.md)
+在 `cmcc-sl1` 分支先导入 SL1 板级资源和 S1 唤醒资源，再运行 `make firmware BOARD=cmcc-sl1`。新内核 FIT 与 Buildroot 根文件系统输出到 `out/cmcc-sl1/firmware/`，适用于已安装 SL1 自制 U-Boot 的测试机。`make bootloader flash-tools BOARD=cmcc-sl1` 可单独生成原 B 槽引导和设备端 NAND 刷机工具。用 `make bootloader-ab web-upgrade BOARD=cmcc-sl1 SL1_VERSION=版本号` 构建双槽引导和网页升级包。已迁移的 SL1 在 `#system` 上传签名包，交替更新 A、B 槽。首次 B → A 会覆盖原厂 A 槽。[CMCC-SL1 构建及验证](boards/cmcc-sl1/README.md)
 
 ## 构建 CMCC-S1
 

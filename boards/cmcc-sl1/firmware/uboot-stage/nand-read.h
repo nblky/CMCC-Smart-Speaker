@@ -8,4 +8,6 @@
 
 int cmcc_nand_read(u32 offset, void *buffer, size_t length, u32 *failed_page);
 
+int cmcc_erase_trial_record(void);
+
 #endif
