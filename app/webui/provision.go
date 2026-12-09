@@ -60,19 +60,22 @@ func setupClient(r *http.Request) bool {
 // The AP and station share one radio. Restore the AP if joining the new
 // network fails, including when submission came over the USB cable.
 func switchWifi(ssid, pass string) error {
-	if !exists(setupReady) {
-		return joinWifi(ssid, pass)
-	}
 	program := setupProgram
 	if model == "CMCC-S1" {
 		program = s1SetupProgram
 	}
-	if _, err := command(15, program, "stop"); err != nil {
-		return err
+	viaAP := exists(setupReady)
+	if viaAP {
+		if _, err := command(15, program, "stop"); err != nil {
+			return err
+		}
 	}
+	playS1Prompt("net_connecting")
 	if err := joinWifi(ssid, pass); err != nil {
-		if _, restoreErr := command(15, program, "start"); restoreErr != nil {
-			log.Print("could not restore setup AP")
+		if viaAP {
+			if _, restoreErr := command(15, program, "start"); restoreErr != nil {
+				log.Print("could not restore setup AP")
+			}
 		}
 		return err
 	}
@@ -100,7 +103,7 @@ func startS1Provisioning() error {
 			return errors.Join(apErr, bleErr)
 		}
 		log.Printf("S1 setup AP: %v", apErr)
-		playS1Prompt("start_networking")
+		playS1Prompt("net_config_mode")
 		return nil
 	}
 	if bleErr != nil {
@@ -122,7 +125,7 @@ func startS1Provisioning() error {
 		}
 	})
 	s1Provision.Unlock()
-	playS1Prompt("start_networking")
+	playS1Prompt("net_config_mode")
 	return nil
 }
 
@@ -195,10 +198,10 @@ func joinS1Provision(w http.ResponseWriter, r *http.Request) {
 			s1Provision.Lock()
 			s1Provision.result = "failed"
 			s1Provision.Unlock()
-			playS1Prompt("connect_net_failed")
+			playS1Prompt("net_failed")
 		} else {
 			stopS1Improv()
-			playS1Prompt("connect_net_success_music")
+			playS1Prompt("net_connected")
 		}
 	}()
 }

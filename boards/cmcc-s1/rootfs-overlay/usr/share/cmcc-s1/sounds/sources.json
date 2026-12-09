@@ -2,11 +2,17 @@
   "startup_ring.wav": {
     "stock": "startup_ring.m4a",
     "sha256": "a8620d04272df647a4fc80b75eb13f7418053dc69339c708380bff66c9b8c651",
-    "gain_db": -12
+    "gain_db": -12,
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/startup_ring.m4a"
   },
   "adjust_volume.wav": {
     "stock": "volume.m4a",
-    "sha256": "34306bfbe81e78482145c411a252af13b0aba0480858a8d2d6870e58c873471a"
+    "sha256": "34306bfbe81e78482145c411a252af13b0aba0480858a8d2d6870e58c873471a",
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/volume.m4a"
   },
   "go_to_sleep_hand_1.wav": {
     "stock": "go_to_sleep_hand_1.m4a",
@@ -14,7 +20,10 @@
     "silence_padding_ms": {
       "before": 180,
       "after": 300
-    }
+    },
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/go_to_sleep_hand_1.m4a"
   },
   "cancel_sleep.wav": {
     "stock": "cancel_sleep.m4a",
@@ -22,38 +31,77 @@
     "silence_padding_ms": {
       "before": 180,
       "after": 300
-    }
+    },
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/cancel_sleep.m4a"
   },
   "wakeup_response_1.wav": {
     "stock": "wakeup_response_1.m4a",
-    "sha256": "b34df277f50ea93b6626ef92bbe2c0a3fba5dc1fd04970218fd64238b17fb6b6"
-  },
-  "start_networking.wav": {
-    "stock": "start_networking.m4a",
-    "sha256": "243630eb61fce121f0452184aa961b0f9a03aa7f95feea0df174b4d7d572c02c"
-  },
-  "connect_net_success_music.wav": {
-    "stock": "start_network_success_music.m4a",
-    "sha256": "bb02c2443ffddf362b2b01e2491ce4b101d2e1c15c0e0aded2e70342ab20e64d"
-  },
-  "connect_net_failed.wav": {
-    "stock": "start_network_failed.m4a",
-    "sha256": "ee45d552b82cfa7860173f6f0781a800635f5e80ce3f468e182ec42262e994aa"
+    "sha256": "b34df277f50ea93b6626ef92bbe2c0a3fba5dc1fd04970218fd64238b17fb6b6",
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/wakeup_response_1.m4a"
   },
   "bluetooth_opened.wav": {
     "stock": "bluetooth_opened.m4a",
-    "sha256": "b02c93018137cc078eae81d49b9d8086eb3d4e938d4246968aeb2d8653f93856"
+    "sha256": "b02c93018137cc078eae81d49b9d8086eb3d4e938d4246968aeb2d8653f93856",
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/bluetooth_opened.m4a"
   },
   "bluetooth_success.wav": {
     "stock": "bluetoothsuccess.m4a",
-    "sha256": "046b3b402d3b2228dac0b18f56d0b45d89252afe6ffc6fb096bc68a8e61a54be"
+    "sha256": "046b3b402d3b2228dac0b18f56d0b45d89252afe6ffc6fb096bc68a8e61a54be",
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/bluetoothsuccess.m4a"
   },
   "bluetooth_disconnected.wav": {
     "stock": "bluetooth_disconnected.m4a",
-    "sha256": "050547e6d285fc7063ee40e764394a2e80b0c7c6bb50004d31f0877cd22d125b"
+    "sha256": "050547e6d285fc7063ee40e764394a2e80b0c7c6bb50004d31f0877cd22d125b",
+    "model": "CMCC-SL1",
+    "partition": "USRDATA",
+    "original_path": "/data/dingdong/vbox/ring/woman/bluetooth_disconnected.m4a"
   },
   "bluetooth_pairing.wav": {
     "source": "Two synthesized tones for S1 pairing mode",
     "sha256": "fff6f36ecf27111d4a0abbf362e99d92bfa3c82330f0d27a80b9a35021570b2b"
+  },
+  "net_config_mode.wav": {
+    "model": "CMCC-S1",
+    "partition": "mtd6-system",
+    "stock": "net_config_mode.mp3",
+    "original_path": "/usr/local/audio/net_config_mode.mp3",
+    "original_sha256": "4e7d5473a3155844b6c817298d62b05118ce2caf383d61cd1699d0c9f03191b2",
+    "sha256": "e3754d6b34e70a1a6769c5d7f02e0462458c7ff3bc171d6d3831a9da61b92ce7",
+    "gain_db": -16
+  },
+  "net_connecting.wav": {
+    "model": "CMCC-S1",
+    "partition": "mtd6-system",
+    "stock": "net_connecting.mp3",
+    "original_path": "/usr/local/audio/net_connecting.mp3",
+    "original_sha256": "cc81fbde660f4a01062aad1c38040ccd0c0f064ff36619585e4c1ec79de2386d",
+    "sha256": "13f8b2d16f104682f63a03cab4612ce26212a2995e73c98e074b95ca3580a997",
+    "gain_db": -16
+  },
+  "net_connected.wav": {
+    "model": "CMCC-S1",
+    "partition": "mtd6-system",
+    "stock": "net_connected.mp3",
+    "original_path": "/usr/local/audio/net_connected.mp3",
+    "original_sha256": "37c203e89c0d1450d8912be0a9a145b24f061da0bbacc045cff8b6e156bd1c2d",
+    "sha256": "4d91b708afb5b41b6077af6b9476716eea6b068cb6489bc0c213a15f1ff10502",
+    "gain_db": -16
+  },
+  "net_failed.wav": {
+    "model": "CMCC-S1",
+    "partition": "mtd6-system",
+    "stock": "net_failed.mp3",
+    "original_path": "/usr/local/audio/net_failed.mp3",
+    "original_sha256": "de2d30b1e3ec71af033c7d75c33409c977ac9be56b4e684cf383e1b5143112fe",
+    "sha256": "72887c37777f9f39d220b896d85f2c008d2003a69c25166c62074ee94ed3484e",
+    "gain_db": -16
   }
 }

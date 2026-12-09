@@ -401,14 +401,14 @@ func (s *improvSession) provision(ssid, password string) {
 		s.setValue(2, []byte{3})
 		s.setState(improvAuthorized)
 		s.armTimeout()
-		playS1Prompt("connect_net_failed")
+		playS1Prompt("net_failed")
 		return
 	}
 	// A successful result without a redirect URL fits the default ATT MTU.
 	s.setValue(4, []byte{improvWiFiCommand, 0, improvWiFiCommand})
 	s.setState(improvProvisioned)
 	time.AfterFunc(4*time.Second, s.close)
-	playS1Prompt("connect_net_success_music")
+	playS1Prompt("net_connected")
 }
 
 type improvPacket struct {
