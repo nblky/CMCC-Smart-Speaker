@@ -244,8 +244,42 @@ func (s *improvSession) register() error {
 	}
 	s.appReady = true
 	err := adapter.CallWithContext(ctx, "org.bluez.LEAdvertisingManager1.RegisterAdvertisement", 0, improvAdvert, improvProperties{}).Err
+	if failure, ok := err.(dbus.Error); ok && failure.Name == "org.bluez.Error.Failed" &&
+		s.recoverAdvertising(adapter) == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		err = adapter.CallWithContext(ctx, "org.bluez.LEAdvertisingManager1.RegisterAdvertisement", 0, improvAdvert, improvProperties{}).Err
+	}
 	s.advertised = err == nil
 	return err
+}
+
+// On the RTL8723DS BlueZ can fail to restart advertising until the
+// controller is cycled. Only do so while it has no active connections.
+func (s *improvSession) recoverAdvertising(adapter dbus.BusObject) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	err := s.bus.Object(string(s.owner), "/").
+		CallWithContext(ctx, "org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objects)
+	if err != nil {
+		return err
+	}
+	for _, interfaces := range objects {
+		device := interfaces["org.bluez.Device1"]
+		if device["Adapter"].Value() == adapterPath && device["Connected"].Value() == true {
+			return errors.New("Bluetooth has an active connection")
+		}
+	}
+	const power = "org.bluez.Adapter1"
+	if err := adapter.CallWithContext(ctx, dbusProperties+".Set", 0, power, "Powered", dbus.MakeVariant(false)).Err; err != nil {
+		return err
+	}
+	time.Sleep(time.Second)
+	// Power restoration gets its own deadline once the adapter is off.
+	onCtx, cancelOn := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelOn()
+	return adapter.CallWithContext(onCtx, dbusProperties+".Set", 0, power, "Powered", dbus.MakeVariant(true)).Err
 }
 
 func (s *improvSession) unregister() {
