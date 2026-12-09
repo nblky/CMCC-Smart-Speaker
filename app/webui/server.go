@@ -826,6 +826,9 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		playS1Prompt("start_networking")
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
+			if model == "CMCC-S1" {
+				stopS1Improv()
+			}
 			playS1Prompt("connect_net_success_music")
 		} else {
 			playS1Prompt("connect_net_failed")

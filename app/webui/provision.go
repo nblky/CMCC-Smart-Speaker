@@ -60,7 +60,7 @@ func startS1Provisioning() error {
 	}
 	defer radioMu.Unlock()
 	if exists(setupReady) {
-		return nil
+		return startS1Improv()
 	}
 	if wlanSwitchPath() != "" {
 		if err := setStationRadio(true); err != nil {
@@ -68,8 +68,18 @@ func startS1Provisioning() error {
 		}
 	}
 	networks, _ := scanWifi()
-	if _, err := command(15, s1SetupProgram, "start"); err != nil {
-		return err
+	_, apErr := command(15, s1SetupProgram, "start")
+	bleErr := startS1Improv()
+	if apErr != nil {
+		if bleErr != nil {
+			return errors.Join(apErr, bleErr)
+		}
+		log.Printf("S1 setup AP: %v", apErr)
+		playS1Prompt("start_networking")
+		return nil
+	}
+	if bleErr != nil {
+		log.Printf("S1 Improv BLE: %v", bleErr)
 	}
 	s1Provision.Lock()
 	s1Provision.networks = networks
@@ -162,6 +172,7 @@ func joinS1Provision(w http.ResponseWriter, r *http.Request) {
 			s1Provision.Unlock()
 			playS1Prompt("connect_net_failed")
 		} else {
+			stopS1Improv()
 			playS1Prompt("connect_net_success_music")
 		}
 	}()

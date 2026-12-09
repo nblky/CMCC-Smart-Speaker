@@ -74,6 +74,12 @@ DLNA 版保存在 `out/cmcc-s1/dlna/`。通过 USB ECM 实测 SSDP 发现、WAV�
 
 从 USB 管理页打开 `#security` 可以设置网页登录范围、限制网页仅从 USB 访问，以及设置 Dropbear SSH 的访问范围。网页默认可从 USB 和 Wi-Fi 访问，SSH 默认关闭。在页面填入 OpenSSH 公钥后，可以从所选网络使用 `ssh root@设备IP` 连接。SSH 登录公钥、设备 SSH 主机密钥和访问范围保存在 `data`。
 
+## CMCC-S1 手机配网
+
+开启音箱蓝牙，长按电话键 6 秒并松开。音箱会开启配网热点并广播 Improv via BLE，BLE 授权窗口为两分钟。在 Home Assistant 手机 App 中允许蓝牙权限，打开「设置 → 设备与服务」，在发现列表中选择对应的 Improv via BLE 设备并提交 2.4 GHz Wi-Fi 名称和密码。配网成功后，在同一页面添加 ESPHome 语音设备。 [Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
+
+也可连接 `S1-Souds-XXXX` 热点后打开 `http://192.168.76.1/`。两种入口使用同一套 Wi-Fi 配置和连接结果。
+
 ## CMCC-S1 网页升级
 
 首次通过 USB Burning Tool 安装 `CMCC-S1-recovery-install.img`。烧录清单写入 `boot`、`system`、`recovery` 和 `_aml_dtb`。选用按分区写入，关闭全盘擦除，以保留 `data` 及其设置。此镜像会替换原厂 recovery。
