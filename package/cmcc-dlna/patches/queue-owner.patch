@@ -1,0 +1,16 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -794,6 +794,13 @@
+ 	const char *next_uri_meta = upnp_get_string(event, "NextURIMetaData");
+ 	if (!next_uri_meta) return -1;
+ 	service_lock();
++	/* SetAVTransportURI hands the queue to the controller selecting the track. */
++	if (source_peer && controller_address(event) != source_peer) {
++		upnp_set_error(event, UPNP_TRANSPORT_E_TRANSITION_NA,
++			       "The current source is queued by another controller");
++		service_unlock();
++		return -1;
++	}
+ 
+ 	g_queue_clear_full(&upcoming, free_entry);
+ 	remember_track(&upcoming, next_uri, next_uri_meta);

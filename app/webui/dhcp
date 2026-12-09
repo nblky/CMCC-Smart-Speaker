@@ -1,0 +1,38 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+apply_airplay() {
+    if [ "$interface" = wlan0 ] && [ -x /opt/cmcc-airplay/service ]; then
+        /opt/cmcc-airplay/service apply </dev/null >/run/cmcc-airplay-apply.log 2>&1 &
+    fi
+}
+
+case "$1" in
+    bound|renew)
+        ip addr replace "$ip/${mask:-24}" dev "$interface" || exit 1
+        [ -z "$router" ] || ip route replace default via "${router%% *}" dev "$interface"
+        if [ -n "${dns:-}" ]; then
+            resolv=/etc/resolv.conf
+            if [ -L "$resolv" ]; then
+                resolv=$(readlink -f "$resolv") || exit 1
+            fi
+            tmp=$(mktemp "$resolv.XXXXXX") || exit 1
+            for server in $dns; do printf 'nameserver %s\n' "$server"; done >"$tmp"
+            chmod 644 "$tmp" && mv "$tmp" "$resolv"
+        fi
+        if [ "$interface" = wlan0 ]; then
+            /opt/sl1-web/network-time </dev/null >/run/sl1-ntp.log 2>&1 &
+            if [ -x /opt/sl1-dlna/service ]; then
+                /opt/sl1-dlna/service apply </dev/null >/run/sl1-dlna-apply.log 2>&1 &
+            fi
+        fi
+        apply_airplay
+        ;;
+    deconfig)
+        ip -4 addr flush dev "$interface" scope global
+        apply_airplay
+        if [ "$interface" = wlan0 ] && [ -n "${CMCC_DLNA_ADDR_FILE:-}" ] && [ -x /opt/sl1-dlna/service ]; then
+            /opt/sl1-dlna/service apply </dev/null >/run/sl1-dlna-apply.log 2>&1 &
+        fi
+        ;;
+esac
+

@@ -1,0 +1,28 @@
+Subject: [PATCH] avrcp: Send absolute volume to dual-role phones without a subscription
+
+For an A2DP sink, use the registered notification when available. If
+the peer does not subscribe but exposes an AVRCP 1.4+ target, send
+SetAbsoluteVolume on the existing AVCTP session.
+
+--- a/profiles/audio/avrcp.c
++++ b/profiles/audio/avrcp.c
+@@ -4690,12 +4690,14 @@
+ 	if (session == NULL)
+ 		return -ENOTCONN;
+ 
++	if (notify && avrcp_event_registered(session, AVRCP_EVENT_VOLUME_CHANGED))
++		return avrcp_event(session, AVRCP_EVENT_VOLUME_CHANGED, &volume);
++
+ 	if (notify) {
+-		return avrcp_event(session, AVRCP_EVENT_VOLUME_CHANGED,
+-								&volume);
+-	}
+-
+-	if (btd_opts.avrcp.volume_without_target) {
++		/* A dual-role phone can accept the command without subscribing. */
++		if (!session->controller || session->controller->version < 0x0104)
++			return -ENOTSUP;
++	} else if (btd_opts.avrcp.volume_without_target) {
+ 		/* If there is no target profile (we didn't create a controller
+ 		 * for it), allow the call to pass through if the remote
+ 		 * controller registered for a volume changed event.

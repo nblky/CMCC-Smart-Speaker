@@ -1,0 +1,59 @@
+{
+  "startup_ring.wav": {
+    "stock": "startup_ring.m4a",
+    "sha256": "a8620d04272df647a4fc80b75eb13f7418053dc69339c708380bff66c9b8c651",
+    "gain_db": -12
+  },
+  "adjust_volume.wav": {
+    "stock": "volume.m4a",
+    "sha256": "34306bfbe81e78482145c411a252af13b0aba0480858a8d2d6870e58c873471a"
+  },
+  "go_to_sleep_hand_1.wav": {
+    "stock": "go_to_sleep_hand_1.m4a",
+    "sha256": "1023f64814e155de19535ffda5e4876c04bc1fc5b24548677ca1fd51d015669f",
+    "silence_padding_ms": {
+      "before": 180,
+      "after": 300
+    }
+  },
+  "cancel_sleep.wav": {
+    "stock": "cancel_sleep.m4a",
+    "sha256": "552714062342cb0feff50894f9ec5fb398a8105189f12fa43c265af68c47a12e",
+    "silence_padding_ms": {
+      "before": 180,
+      "after": 300
+    }
+  },
+  "wakeup_response_1.wav": {
+    "stock": "wakeup_response_1.m4a",
+    "sha256": "b34df277f50ea93b6626ef92bbe2c0a3fba5dc1fd04970218fd64238b17fb6b6"
+  },
+  "start_networking.wav": {
+    "stock": "start_networking.m4a",
+    "sha256": "243630eb61fce121f0452184aa961b0f9a03aa7f95feea0df174b4d7d572c02c"
+  },
+  "connect_net_success_music.wav": {
+    "stock": "start_network_success_music.m4a",
+    "sha256": "bb02c2443ffddf362b2b01e2491ce4b101d2e1c15c0e0aded2e70342ab20e64d"
+  },
+  "connect_net_failed.wav": {
+    "stock": "start_network_failed.m4a",
+    "sha256": "ee45d552b82cfa7860173f6f0781a800635f5e80ce3f468e182ec42262e994aa"
+  },
+  "bluetooth_opened.wav": {
+    "stock": "bluetooth_opened.m4a",
+    "sha256": "b02c93018137cc078eae81d49b9d8086eb3d4e938d4246968aeb2d8653f93856"
+  },
+  "bluetooth_success.wav": {
+    "stock": "bluetoothsuccess.m4a",
+    "sha256": "046b3b402d3b2228dac0b18f56d0b45d89252afe6ffc6fb096bc68a8e61a54be"
+  },
+  "bluetooth_disconnected.wav": {
+    "stock": "bluetooth_disconnected.m4a",
+    "sha256": "050547e6d285fc7063ee40e764394a2e80b0c7c6bb50004d31f0877cd22d125b"
+  },
+  "bluetooth_pairing.wav": {
+    "source": "Two synthesized tones for S1 pairing mode",
+    "sha256": "fff6f36ecf27111d4a0abbf362e99d92bfa3c82330f0d27a80b9a35021570b2b"
+  }
+}

@@ -1,0 +1,124 @@
+--- a/player.h
++++ b/player.h
+@@ -332,6 +332,7 @@
+ 
+   // other stuff...
+   pthread_t *player_thread;
++  int sl1_cast_lease; // descriptor + 1, protected by player_create_delete_mutex
+   abuf_t audio_buffer[BUFFER_FRAMES];
+   unsigned int frames_per_packet, input_num_channels, input_bit_depth, input_effective_bit_depth,
+       input_rate;
+--- a/player.c
++++ b/player.c
+@@ -94,4 +94,5 @@
+ #include "player.h"
+ #include "sl1-airplay-volume.h"
++#include "sl1-cast-focus.h"
+ #include "rtp.h"
+ #include "rtsp.h"
+@@ -5496,6 +5497,19 @@
+ 
+ int player_play(rtsp_conn_info *conn) {
+   debug(2, "Connection %d: player_play.", conn->connection_number);
++  // Only an audio stream reaches player_play; discovery and volume do not.
++  int previous_cancel_state;
++  pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_cancel_state);
++  pthread_mutex_lock(&conn->player_create_delete_mutex);
++  if (conn->sl1_cast_lease == 0)
++    conn->sl1_cast_lease = sl1_cast_take(SL1_AIRPLAY) + 1;
++  int acquired = conn->sl1_cast_lease != 0;
++  pthread_mutex_unlock(&conn->player_create_delete_mutex);
++  pthread_setcancelstate(previous_cancel_state, NULL);
++  if (!acquired) {
++    shutdown(conn->fd, SHUT_RDWR);
++    return -1;
++  }
+   export_session_identity(conn);
+   command_start(); // before startup, and before the prepare() method runs
+   // give the output device as much advance warning as possible to get ready
+@@ -5557,6 +5571,11 @@
+     debug(2, "Connection %d: no player thread.", conn->connection_number);
+     response = -1; // already deleted or never created...
+   }
++  // player_thread_cleanup_handler has closed ALSA before join returns.
++  if (conn->sl1_cast_lease != 0) {
++    close(conn->sl1_cast_lease - 1);
++    conn->sl1_cast_lease = 0;
++  }
+   pthread_cleanup_pop(1); // release the player_create_delete_mutex
+   if (response == 0) {    // if the thread was just stopped and deleted...
+     conn->is_playing = 0;
+--- a/rtsp.h
++++ b/rtsp.h
+@@ -30,6 +30,7 @@
+ // play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption);
+ // this will release the play lock only if the conn has it or if the conn is NULL
+ 
++void sl1_check_cast_focus(void);
+ void stop_play(); // stop and drop a playing connection
+ 
+ extern rtsp_conn_info *principal_conn;
+--- a/rtsp.c
++++ b/rtsp.c
+@@ -81,6 +81,7 @@
+ #include "player.h"
+ #include "rtp.h"
+ #include "rtsp.h"
++#include "sl1-cast-focus.h"
+ 
+ #ifdef CONFIG_METADATA
+ #include "metadata/core.h"
+@@ -298,6 +299,19 @@
+ // other devices.
+ 
+ // If a conn has play lock, kill the connection completely.
++
++// Close just the superseded RTSP session. The listener and mDNS stay up.
++void sl1_check_cast_focus(void) {
++  if (pthread_rwlock_tryrdlock(&principal_conn_lock) != 0)
++    return;
++  rtsp_conn_info *conn = principal_conn;
++  if (conn && pthread_mutex_trylock(&conn->player_create_delete_mutex) == 0) {
++    if (conn->sl1_cast_lease && !sl1_cast_wanted(conn->sl1_cast_lease - 1, SL1_AIRPLAY))
++      shutdown(conn->fd, SHUT_RDWR);
++    pthread_mutex_unlock(&conn->player_create_delete_mutex);
++  }
++  pthread_rwlock_unlock(&principal_conn_lock);
++}
+ 
+ // used by D-Bus and MPRIS
+ void stop_play() {
+@@ -4053,7 +4069,7 @@
+     debug(3, "Connection %d: %s rtsp_conversation_thread_func_cleanup_function called.",
+           conn->connection_number, get_category_string(conn->airplay_stream_category));
+ 
+-    if (conn->player_thread) {
++    if (conn->player_thread || conn->sl1_cast_lease) {
+       debug(4, "player stop in rtsp_conversation_thread_cleanup_function");
+       player_stop(conn); // this nulls the player_thread and cancels the threads...
+       activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
+--- a/shairport.c
++++ b/shairport.c
+@@ -2228,6 +2228,12 @@
+ 
+ GThread *glib_worker_thread = NULL;
+ 
++static gboolean check_cast_focus(gpointer unused) {
++  (void)unused;
++  sl1_check_cast_focus();
++  return G_SOURCE_CONTINUE;
++}
++
+ gpointer glib_worker_thread_function(__attribute__((unused)) gpointer data) {
+ 
+   // use the default global-default main context
+@@ -2246,7 +2252,9 @@
+ 
+   // debug(1, "g_main_loop_run start.");
+ 
++  guint focus_timer = g_timeout_add(125, check_cast_focus, NULL);
+   g_main_loop_run(glib_worker_loop);
++  g_source_remove(focus_timer);
+ 
+   // debug(1, "g_main_loop_run exit.");
+ 

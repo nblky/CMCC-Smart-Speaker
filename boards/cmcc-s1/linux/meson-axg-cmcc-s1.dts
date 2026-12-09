@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+#include "meson-axg-cmcc-s1-audio-test.dts"
+#include <dt-bindings/input/input.h>
+
+/ {
+	/* Factory U-Boot looks up this fixed path for its USB update key. */
+	saradc {
+		reg = <0x0 0xff809000 0x0 0x38>;
+		status = "okay";
+	};
+
+	vddio_ao18: regulator-vddio-ao18 {
+		compatible = "regulator-fixed";
+		regulator-name = "VDDIO_AO18";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	keys {
+		compatible = "adc-keys";
+		io-channels = <&saradc 0>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		poll-interval = <30>;
+		cmcc,press-tolerance-microvolt = <35000>;
+
+		button-phone {
+			label = "Phone";
+			linux,code = <KEY_PHONE>;
+			press-threshold-microvolt = <0>;
+		};
+
+		button-volume-up {
+			label = "Volume Up";
+			linux,code = <KEY_VOLUMEUP>;
+			press-threshold-microvolt = <550000>;
+		};
+
+		button-mute {
+			label = "Microphone Mute";
+			linux,code = <KEY_MICMUTE>;
+			press-threshold-microvolt = <835000>;
+		};
+
+		button-volume-down {
+			label = "Volume Down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			press-threshold-microvolt = <1100000>;
+		};
+
+		button-play-pause {
+			label = "Play/Pause";
+			linux,code = <KEY_PLAYPAUSE>;
+			press-threshold-microvolt = <1300000>;
+		};
+	};
+};
+
+&saradc {
+	vref-supply = <&vddio_ao18>;
+	status = "okay";
+};
+
+&nfc {
+	nand@0 {
+		partitions {
+			partition@9500000 {
+				label = "data";
+				reg = <0x09500000 0x06b00000>;
+			};
+		};
+	};
+};
+
+&i2c_AO {
+	pinctrl-0 = <&i2c_ao_sck_10_pins>, <&i2c_ao_sda_11_pins>;
+	pinctrl-names = "default";
+	status = "okay";
+
+	led-controller@3c {
+		compatible = "issi,is31fl3236a";
+		reg = <0x3c>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/* Channel numbers are the chip's one-based PWM outputs. */
+		led@1 {
+			reg = <1>;
+			label = "ring:channel-01";
+		};
+
+		led@2 {
+			reg = <2>;
+			label = "ring:channel-02";
+		};
+
+		led@3 {
+			reg = <3>;
+			label = "ring:channel-03";
+		};
+
+		led@4 {
+			reg = <4>;
+			label = "ring:channel-04";
+		};
+
+		led@5 {
+			reg = <5>;
+			label = "ring:channel-05";
+		};
+
+		led@6 {
+			reg = <6>;
+			label = "ring:channel-06";
+		};
+
+		led@7 {
+			reg = <7>;
+			label = "ring:channel-07";
+		};
+
+		led@8 {
+			reg = <8>;
+			label = "ring:channel-08";
+		};
+
+		led@9 {
+			reg = <9>;
+			label = "ring:channel-09";
+		};
+
+		led@a {
+			reg = <10>;
+			label = "ring:channel-10";
+		};
+
+		led@b {
+			reg = <11>;
+			label = "ring:channel-11";
+		};
+
+		led@c {
+			reg = <12>;
+			label = "ring:channel-12";
+		};
+
+		led@d {
+			reg = <13>;
+			label = "ring:channel-13";
+		};
+
+		led@e {
+			reg = <14>;
+			label = "ring:channel-14";
+		};
+
+		led@f {
+			reg = <15>;
+			label = "ring:channel-15";
+		};
+
+		led@10 {
+			reg = <16>;
+			label = "ring:channel-16";
+		};
+
+		led@11 {
+			reg = <17>;
+			label = "ring:channel-17";
+		};
+
+		led@12 {
+			reg = <18>;
+			label = "ring:channel-18";
+		};
+
+		led@13 {
+			reg = <19>;
+			label = "ring:channel-19";
+		};
+
+		led@14 {
+			reg = <20>;
+			label = "ring:channel-20";
+		};
+
+		led@15 {
+			reg = <21>;
+			label = "ring:channel-21";
+		};
+
+		led@16 {
+			reg = <22>;
+			label = "ring:channel-22";
+		};
+
+		led@17 {
+			reg = <23>;
+			label = "ring:channel-23";
+		};
+
+		led@18 {
+			reg = <24>;
+			label = "ring:channel-24";
+		};
+
+		led@19 {
+			reg = <25>;
+			label = "ring:channel-25";
+		};
+
+		led@1a {
+			reg = <26>;
+			label = "ring:channel-26";
+		};
+
+		led@1b {
+			reg = <27>;
+			label = "ring:channel-27";
+		};
+
+		led@1c {
+			reg = <28>;
+			label = "ring:channel-28";
+		};
+
+		led@1d {
+			reg = <29>;
+			label = "ring:channel-29";
+		};
+
+		led@1e {
+			reg = <30>;
+			label = "ring:channel-30";
+		};
+
+		led@1f {
+			reg = <31>;
+			label = "ring:channel-31";
+		};
+
+		led@20 {
+			reg = <32>;
+			label = "ring:channel-32";
+		};
+
+		led@21 {
+			reg = <33>;
+			label = "ring:channel-33";
+		};
+
+		led@22 {
+			reg = <34>;
+			label = "ring:channel-34";
+		};
+
+		led@23 {
+			reg = <35>;
+			label = "ring:channel-35";
+		};
+
+		led@24 {
+			reg = <36>;
+			label = "ring:channel-36";
+		};
+	};
+};
+
+&uart_A {
+	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
+	pinctrl-names = "default";
+	uart-has-rtscts;
+	status = "okay";
+
+	bluetooth {
+		compatible = "realtek,rtl8723ds-bt";
+		enable-gpios = <&gpio GPIOX_21 GPIO_ACTIVE_HIGH>;
+	};
+};
+
+&{/sound} {
+	audio-aux-devs = <&tdmout_c>, <&tdmin_lb>;
+	audio-routing =
+		"TDMOUT_C IN 0", "FRDDR_A OUT 2",
+		"TDM_C Playback", "TDMOUT_C OUT",
+		"TODDR_A IN 4", "PDM Capture",
+		"TDMIN_LB IN 2", "TDM_C Loopback",
+		"TODDR_B IN 6", "TDMIN_LB OUT",
+		"Speaker", "OUT";
+
+	dai-link-4 {
+		sound-dai = <&toddr_b>;
+	};
+};
+
+&tdmin_lb {
+	status = "okay";
+};
+
+&toddr_b {
+	status = "okay";
+};

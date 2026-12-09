@@ -1,0 +1,74 @@
+#!/bin/sh
+
+. /etc/default/cmcc-web
+
+gadget=/sys/kernel/config/usb_gadget/cmcc-s1
+
+start() (
+	set -e
+	if [ ! -d /sys/kernel/config/usb_gadget ]; then
+		mount -t configfs configfs /sys/kernel/config
+	fi
+	if [ ! -e /sys/class/udc/ff400000.usb ]; then
+		echo "CMCC-S1 USB controller is unavailable" >&2
+		exit 1
+	fi
+	mkdir -p "$gadget"
+	cd "$gadget"
+	echo 0x1d6b > idVendor
+	echo 0x0104 > idProduct
+	mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ecm.usb0
+	echo "CMCC-S1" > strings/0x409/product
+	echo "CMCC-S1 Buildroot" > strings/0x409/manufacturer
+	echo "CDC Ethernet" > configs/c.1/strings/0x409/configuration
+	if [ ! -L configs/c.1/ecm.usb0 ]; then
+		# macOS associates its DHCP service with the ECM host MAC.
+		board_addr=$(cat /sys/class/net/wlan0/address 2>/dev/null || :)
+		if [ -n "$board_addr" ] && [ "$board_addr" != 00:00:00:00:00:00 ]; then
+			suffix=${board_addr#*:}
+			host_addr="02:$suffix"
+			dev_addr="06:$suffix"
+			if [ -r /run/sl1-config/usb-ecm-host ]; then
+				configured=$(cat /run/sl1-config/usb-ecm-host)
+				if printf '%s\n' "$configured" | grep -Eq '^[[:xdigit:]][26aAeE](:[[:xdigit:]]{2}){5}$'; then
+					host_addr=$configured
+				fi
+			fi
+			echo "$host_addr" > functions/ecm.usb0/host_addr
+			echo "$dev_addr" > functions/ecm.usb0/dev_addr
+		fi
+		ln -s functions/ecm.usb0 configs/c.1/ecm.usb0
+	fi
+	if [ -z "$(cat UDC)" ]; then
+		echo ff400000.usb > UDC
+	fi
+	ifname=$(cat functions/ecm.usb0/ifname)
+	ip link set "$ifname" up
+	ip addr replace "$CMCC_USB_IP/30" dev "$ifname"
+
+	cat > /run/cmcc-usb-dhcp.conf <<CFG
+interface $ifname
+start $CMCC_USB_PEER
+end $CMCC_USB_PEER
+opt subnet 255.255.255.252
+pidfile /run/cmcc-usb-dhcp.pid
+lease_file /run/cmcc-usb-dhcp.leases
+CFG
+	touch /run/cmcc-usb-dhcp.leases
+	start-stop-daemon -S -q -p /run/cmcc-usb-dhcp.pid -x /usr/sbin/udhcpd -- /run/cmcc-usb-dhcp.conf
+)
+
+stop() {
+	start-stop-daemon -K -q -p /run/cmcc-usb-dhcp.pid -x /usr/sbin/udhcpd || :
+	[ -d "$gadget" ] || return 0
+	if [ -n "$(cat "$gadget/UDC")" ]; then
+		echo "" > "$gadget/UDC"
+	fi
+}
+
+case "$1" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop && start ;;
+	*) exit 1 ;;
+esac

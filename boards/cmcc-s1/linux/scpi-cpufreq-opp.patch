@@ -1,0 +1,10 @@
+--- a/drivers/cpufreq/Kconfig.arm
++++ b/drivers/cpufreq/Kconfig.arm
+@@ -56,6 +56,7 @@
+ config ARM_SCPI_CPUFREQ
+ 	tristate "SCPI based CPUfreq driver"
+ 	depends on ARM_SCPI_PROTOCOL && COMMON_CLK_SCPI
++	select PM_OPP
+ 	help
+ 	  This adds the CPUfreq driver support for ARM platforms using SCPI
+ 	  protocol for CPU power management.

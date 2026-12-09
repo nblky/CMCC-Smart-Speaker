@@ -1,0 +1,186 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
+@@ -94,7 +94,12 @@
+     if (use_alsa_backend) {
+         cap_opts.backend = lva::audio::AudioCapture::Backend::kAlsa;
+         cap_opts.alsa_device = cli.capture_alsa_device;
+-        cap_opts.alsa_channels = cli.capture_alsa_device == "cmcc_mic" ? 8 : 4;
++        const bool cmcc_array = cli.capture_alsa_device == "cmcc_array";
++        cap_opts.alsa_channels = cmcc_array ? 10 : (cli.capture_alsa_device == "cmcc_mic" ? 8 : 4);
++        if (cmcc_array) {
++            cap_opts.reference_activity = true;
++            cap_opts.array_tap = "/run/cmcc-ha-data/array.sock";
++        }
+         cap_opts.mic_channel = static_cast<unsigned>(std::max(0, cli.capture_mic_channel));
+         cap_opts.frames_per_read = 160;  // one WebRTC frame
+         cap_opts.test_capture_dir = cli.afe_test_capture_dir;
+@@ -173,7 +178,7 @@
+     audio_capture->SetAfeNoiseLevel(state.preferences.mic_noise_suppression);
+     if (!cap_opts.afe) {
+         webrtc_processor = std::make_unique<lva::audio::WebRtcProcessor>(
+-            state.preferences.mic_noise_suppression, aec_enabled);
++            state.preferences.mic_noise_suppression, aec_enabled, !cap_opts.reference_activity);
+         audio_capture->SetProcessor(webrtc_processor.get());
+     }
+     audio_capture->SetMicMuteSource(&state.mic_muted);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
+@@ -40,6 +40,8 @@
+         // second = -1 → single-channel ref; first = -1 → AEC disabled.
+         std::array<int, 2> ref_channels = {2, 3};
+         std::optional<tr_afe::Config> afe;
++        bool reference_activity = false;
++        std::string array_tap;
+         std::filesystem::path test_capture_dir;
+         unsigned test_capture_seconds = 60;
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -1,4 +1,9 @@
+ #include "audio/AudioCapture.h"
++
++#include <algorithm>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
+ 
+ #include <vector>
+ 
+@@ -116,6 +121,13 @@
+     }
+ 
+     if (opts_.backend == Backend::kAlsa) {
++        if (opts_.mic_channel >= opts_.alsa_channels ||
++            std::any_of(opts_.ref_channels.begin(), opts_.ref_channels.end(), [this](int channel) {
++                return channel < -1 || channel >= static_cast<int>(opts_.alsa_channels);
++            })) {
++            LVA_LOGE(kTag, "ALSA microphone or reference channel out of range");
++            return false;
++        }
+         snd_pcm_t* pcm = nullptr;
+         int rc = ::snd_pcm_open(&pcm, opts_.alsa_device.c_str(),
+                                 SND_PCM_STREAM_CAPTURE, 0);
+@@ -365,6 +377,14 @@
+     const unsigned mic_ch   = opts_.mic_channel;
+     bool reset_frontend = true;
+     bool frontend_failed = false;
++    unsigned reference_hold = 0;
++    sockaddr_un array_address{};
++    int array_fd = -1;
++    if (!opts_.array_tap.empty() && opts_.array_tap.size() < sizeof(array_address.sun_path)) {
++        array_address.sun_family = AF_UNIX;
++        opts_.array_tap.copy(array_address.sun_path, opts_.array_tap.size());
++        array_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
++    }
+ 
+     snd_pcm_t* pcm = static_cast<snd_pcm_t*>(alsa_handle_);
+     if (test_capture_) test_capture_->Begin();
+@@ -432,6 +452,21 @@
+             }
+         }
+ 
++        if (opts_.reference_activity && have_ref) {
++            // PCM measures all sources routed to the amplifier, including
++            // AirPlay, DLNA and Bluetooth, regardless of who owns playback.
++            const bool signal = std::any_of(ref.begin(), ref.end(), [](int16_t sample) {
++                return sample > 16 || sample < -16;
++            });
++            if (signal) reference_hold = 25;
++            else if (reference_hold > 0) --reference_hold;
++            processor_->SetReferenceActive(reference_hold > 0);
++        }
++        if (array_fd >= 0) {
++            sendto(array_fd, il.data(), il.size() * sizeof(il.front()),
++                   MSG_DONTWAIT | MSG_NOSIGNAL,
++                   reinterpret_cast<const sockaddr*>(&array_address), sizeof(array_address));
++        }
+         reset_frontend |= afe_reset_requested_.exchange(false, std::memory_order_acq_rel);
+         const bool gap_before = reset_frontend;
+         const int noise_level = afe_noise_.load(std::memory_order_relaxed);
+@@ -487,6 +522,8 @@
+         }
+     }
+ 
++    if (array_fd >= 0) close(array_fd);
++    if (opts_.reference_activity && processor_) processor_->SetReferenceActive(false);
+     if (test_capture_) test_capture_->Seal();
+ 
+     // The capture thread owns handle teardown (see Stop()).
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+@@ -24,7 +24,7 @@
+         float speech_gain = 1.f;
+     };
+ 
+-    WebRtcProcessor(int ns_level, bool aec_enabled);
++    WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output = true);
+     ~WebRtcProcessor();
+ 
+     WebRtcProcessor(const WebRtcProcessor&)            = delete;
+@@ -38,6 +38,7 @@
+ 
+     // Sendspin playback; either source keeps AEC on.
+     void SetExternalFarEndActive(bool active);
++    void SetReferenceActive(bool active);
+     // Capture thread. The wake tap precedes Sendspin residual suppression.
+     // render_hold approximates the playback state between nonzero reference
+     // frames during offline replay. It restrains gain without enabling AEC.
+@@ -72,6 +73,7 @@
+ 
+     int  ns_level_    = 0;
+     bool aec_enabled_ = false;
++    bool linear_output_;
+ 
+     // Desired (main thread) vs. applied (capture thread) echo state.
+     std::atomic<unsigned> playback_sources_{0};
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+@@ -23,6 +23,7 @@
+ 
+ constexpr unsigned kMpvPlayback = 1;
+ constexpr unsigned kSendspinPlayback = 2;
++constexpr unsigned kHardwareReference = 4;
+ 
+ // Conservative post-AEC residual suppression. The ref is much hotter than
+ // the mic, so match on normalized correlation, not level.
+@@ -49,9 +50,9 @@
+ 
+ }  // namespace
+ 
+-WebRtcProcessor::WebRtcProcessor(int ns_level, bool aec_enabled)
++WebRtcProcessor::WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output)
+     : ns_level_(ns_level),
+-      aec_enabled_(aec_enabled) {
++      aec_enabled_(aec_enabled), linear_output_(linear_output) {
+     stream_cfg_ = std::make_unique<::webrtc::StreamConfig>(
+         kSampleRate, /*num_channels=*/1, /*has_keyboard=*/false);
+     std::lock_guard<std::mutex> lk(apm_mutex_);
+@@ -81,6 +82,10 @@
+     SetPlaybackSource(kSendspinPlayback, active);
+ }
+ 
++void WebRtcProcessor::SetReferenceActive(bool active) {
++    SetPlaybackSource(kHardwareReference, active);
++}
++
+ void WebRtcProcessor::SetPlaybackSource(unsigned source, bool active) noexcept {
+     if (active) playback_sources_.fetch_or(source, std::memory_order_relaxed);
+     else playback_sources_.fetch_and(~source, std::memory_order_relaxed);
+@@ -94,7 +99,7 @@
+         cfg.echo_canceller.enabled = true;
+         cfg.echo_canceller.mobile_mode = false;
+ 
+-        cfg.echo_canceller.export_linear_aec_output = true;
++        cfg.echo_canceller.export_linear_aec_output = linear_output_;
+ 
+         cfg.echo_canceller.enforce_high_pass_filtering = true;
+         cfg.high_pass_filter.enabled = true;  // aids AEC convergence
+@@ -205,7 +210,7 @@
+         ReconcileGateLocked(playback);
+         result.apm_ok = ProcessApmLocked(mic, render);
+         if (result.apm_ok && echo_on_applied_) {
+-            result.linear_valid = ReadLinearOutputLocked(linear);
++            result.linear_valid = linear_output_ && ReadLinearOutputLocked(linear);
+             suppress_residual = (sources & kSendspinPlayback) != 0 && !render.empty();
+         }
+     }

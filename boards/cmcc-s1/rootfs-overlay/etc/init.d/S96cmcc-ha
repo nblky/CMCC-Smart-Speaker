@@ -1,0 +1,91 @@
+#!/bin/sh
+set -eu
+
+run=/run/cmcc-ha
+voice=/usr/bin/linux-voice-assistant-cpp
+pulse=/usr/bin/pulseaudio
+export PULSE_SERVER="unix:$run/pulse-native"
+export PULSE_SINK=cmcc_speaker
+
+start() {
+    [ -x "$voice" ] || return 0
+    if running voice "$voice" && running pulse "$pulse" &&
+        [ -S /tmp/lva-control.sock ] && [ -S "$run/pulse-native" ]; then
+        return 0
+    fi
+    stop || return 1
+    mkdir -p "$run"
+    chown pulse:audio "$run"
+    chmod 0750 "$run"
+    data=/run/cmcc-ha-data
+    mkdir -p "$data"
+    if [ ! -d "$data/conf" ]; then
+        if [ -e /run/sl1-settings-ready ] && ! grep -qw 'rdinit=/init' /proc/cmdline; then
+            mkdir -m 0700 -p /run/sl1-config/ha
+            ln -s /run/sl1-config/ha "$data/conf"
+        else
+            mkdir -m 0700 "$data/conf"
+        fi
+    fi
+    prefs=/data/conf/preferences.json
+    start-stop-daemon -S -q -b -m -p "$run/pulse.pid" -x "$pulse" \
+        -O "$run/pulse.log" -- --system --daemonize=no --disable-shm \
+        --disallow-exit --exit-idle-time=-1 --use-pid-file=no -nF /etc/cmcc-ha-pulse.pa 9>&-
+    for attempt in $(seq 1 30); do
+        if [ -S "$run/pulse-native" ] && [ -S /run/sl1-media-volume.sock ]; then
+            start-stop-daemon -S -q -b -m -p "$run/voice.pid" -x "$voice" \
+                -O "$run/voice.log" -- --name CMCC-S1 --port 6053 \
+                --preferences-file "$prefs" --audio-device pulse/cmcc_speaker \
+                --capture-backend alsa --capture-alsa-device cmcc_array \
+                --capture-mic-channel 0 --capture-ref-channels 8,9 \
+                --voice-backend ha --wakeword-models hemiaohemiao 9>&-
+            for check in $(seq 1 40); do
+                if [ -S /tmp/lva-control.sock ]; then
+                    /usr/bin/tr-volume sync
+                    return
+                fi
+                kill -0 "$(cat "$run/voice.pid")" 2>/dev/null || break
+                sleep .2
+            done
+            stop
+            return 1
+        fi
+        sleep .2
+    done
+    stop
+    return 1
+}
+
+running() {
+    [ -s "$run/$1.pid" ] && start-stop-daemon -K -t -q -p "$run/$1.pid" -x "$2"
+}
+
+stop_daemon() {
+    if running "$1" "$2"; then
+        start-stop-daemon -K -o -q -p "$run/$1.pid" -x "$2" || return 1
+        for attempt in $(seq 1 40); do
+            running "$1" "$2" || break
+            sleep .2
+        done
+        if running "$1" "$2"; then
+            echo "CMCC HA: $1 is still running" >&2
+            return 1
+        fi
+    fi
+    rm -f "$run/$1.pid"
+}
+
+stop() {
+    stop_daemon voice "$voice" || return 1
+    stop_daemon pulse "$pulse" || return 1
+    rm -f /tmp/lva-control.sock "$run/pulse-native" /run/cmcc-ha-data/voice-state /run/cmcc-ha-data/voice-state.new
+}
+
+exec 9>/run/cmcc-ha.lock
+flock -x 9
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop && start ;;
+    *) exit 1 ;;
+esac

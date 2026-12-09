@@ -1,0 +1,91 @@
+#!/bin/sh
+
+set -eu
+umask 077
+base=/run/cmcc-s1-data
+settings=/run/sl1-config
+ready=/run/sl1-settings-ready
+bt_state=/var/lib/bluetooth
+
+find_data_ubi() {
+    for device in /sys/class/ubi/ubi[0-9]*; do
+        [ -r "$device/mtd_num" ] || continue
+        [ "$(cat "$device/mtd_num")" = "$mtd" ] || continue
+        printf '%s\n' "${device##*/}"
+        return
+    done
+    return 1
+}
+
+prepare_settings() {
+    [ ! -e "$ready" ] || return 0
+    for device in /sys/class/mtd/mtd[0-9]*; do
+        [ -r "$device/name" ] || continue
+        [ "$(cat "$device/name")" = data ] || continue
+        mtd=${device##*/mtd}
+        break
+    done
+    [ -n "${mtd:-}" ] || return 1
+
+    if ! ubi=$(find_data_ubi); then
+        # S1 uses 2048-byte NAND subpages, so UBI places the VID header at 2048.
+        ubiattach -m "$mtd" /dev/ubi_ctrl || return 1
+        ubi=$(find_data_ubi) || return 1
+    fi
+    [ "$(cat "/sys/class/ubi/${ubi}_0/name")" = data ] || return 1
+    mkdir -p "$base" "$settings" || return 1
+    mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$ubi:data" "$base" || return 1
+
+    cfg=$base/cmcc-s1-settings
+    if [ -f "$base/factory-reset" ]; then
+        if [ -L "$cfg" ] || ! rm -rf -- "$cfg" || ! mkdir -m 0700 "$cfg"; then
+            umount "$base"
+            return 1
+        fi
+        sync
+        unlink "$base/factory-reset" || return 1
+        sync
+    fi
+    if [ -L "$cfg" ] || ! mkdir -p "$cfg" || ! chmod 700 "$cfg" ||
+        ! mount --bind "$cfg" "$settings"; then
+        umount "$base"
+        return 1
+    fi
+    if ! touch "$ready"; then
+        umount "$settings"
+        umount "$base"
+        return 1
+    fi
+}
+
+prepare_bluetooth() {
+    mountpoint -q "$bt_state" && return 0
+    location=/run/cmcc-s1-bluetooth
+    if [ -e "$ready" ]; then
+        location=$settings/bluetooth
+    fi
+    [ ! -L "$location" ] && mkdir -p "$location" && chmod 700 "$location" &&
+        mount --bind "$location" "$bt_state"
+}
+
+case "$1" in
+    start)
+        if ! prepare_settings; then
+            logger -t cmcc-s1-data "data volume unavailable, using RAM for settings"
+        fi
+        if ! prepare_bluetooth; then
+            logger -t cmcc-s1-data "Bluetooth state directory unavailable"
+        fi
+        ;;
+    stop)
+        if mountpoint -q "$bt_state"; then
+            umount "$bt_state"
+        fi
+        if [ -e "$ready" ]; then
+            umount "$settings"
+            rm "$ready"
+            umount "$base"
+        fi
+        ;;
+    *) exit 1 ;;
+esac

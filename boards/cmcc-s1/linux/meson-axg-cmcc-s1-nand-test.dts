@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+#include "meson-axg-cmcc-s1-ram.dts"
+
+&nfc {
+	status = "okay";
+
+	nand@0 {
+		reg = <0>;
+		nand-rb = <0>;
+		nand-ecc-mode = "hw";
+		nand-ecc-step-size = <512>;
+		nand-ecc-strength = <8>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@2400000 {
+				label = "boot";
+				reg = <0x02400000 0x00f00000>;
+				read-only;
+			};
+			partition@3300000 {
+				label = "system";
+				reg = <0x03300000 0x06200000>;
+				read-only;
+			};
+		};
+	};
+};

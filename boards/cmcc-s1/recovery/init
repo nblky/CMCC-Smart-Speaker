@@ -1,0 +1,52 @@
+#!/bin/sh
+set -eu
+export PATH=/sbin:/usr/sbin:/bin:/usr/bin
+umask 077
+
+rescue_shell() {
+    echo "CMCC-S1 recovery console"
+    exec /bin/sh
+}
+trap rescue_shell EXIT
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+echo "CMCC-S1 recovery started"
+node=
+for entry in /sys/class/mtd/mtd[0-9]*/name; do
+    if [ "$(cat "$entry")" = data ]; then
+        node=${entry%/name}
+        node=${node##*mtd}
+        break
+    fi
+done
+[ -n "$node" ]
+ubiattach -m "$node" -O 2048 /dev/ubi_ctrl
+mode=rw
+if grep -qw cmcc_s1_recovery_test=1 /proc/cmdline; then
+    mode=ro
+fi
+for entry in /sys/class/ubi/ubi[0-9]*/mtd_num; do
+    if [ "$(cat "$entry")" = "$node" ]; then
+        ubi=${entry%/mtd_num}
+        ubi=${ubi##*/}
+        mount -t ubifs -o "$mode",noatime,nosuid,nodev,noexec "$ubi:data" /run/cmcc-s1-data
+        break
+    fi
+done
+mountpoint -q /run/cmcc-s1-data
+if [ "$mode" = ro ]; then
+    echo "RAM test: data mounted read-only"
+    package=/run/cmcc-s1-data/cmcc-s1-update/package.tar.gz
+    if [ -f "$package" ]; then
+        cmcc-s1-upgrade verify /etc/cmcc-s1-upgrade.pub "$package"
+    fi
+    rescue_shell
+fi
+cmcc-s1-upgrade install
+sync
+umount /run/cmcc-s1-data
+echo "CMCC-S1 installation verified. Rebooting."
+reboot -f

@@ -1,0 +1,16 @@
+--- a/rtsp.c
++++ b/rtsp.c
+@@ -4233,7 +4233,12 @@
+   rtsp_message *req = NULL, *resp = NULL;
+ 
+ #ifdef CONFIG_AIRPLAY_2
+-  conn->ap2_audio_buffer_size = 1024 * 1024 * 8;
++  // Advertise exactly the capacity allocated by the buffered TCP reader.
++  int buffer_mib = 8;
++  if (config_lookup_int(config.cfg, "general.ap2_buffer_mib", &buffer_mib) &&
++      (buffer_mib < 1 || buffer_mib > 8))
++    die("general.ap2_buffer_mib must be between 1 and 8");
++  conn->ap2_audio_buffer_size = (ssize_t)buffer_mib * 1024 * 1024;
+ #endif
+ 
+   while (conn->stop == 0) {

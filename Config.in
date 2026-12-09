@@ -1,0 +1,8 @@
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/cmcc-web/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/cmcc-dlna/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/cmcc-airplay/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/cmcc-nqptp/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/sendspin-cpp/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/tr-afe/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/linux-voice-assistant-cpp/Config.in"
+source "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/package/cmcc-factory-wake/Config.in"

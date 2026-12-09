@@ -1,0 +1,298 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
+@@ -22,7 +22,15 @@
+     using DetectionCallback =
+         std::function<void(const std::string& model_id, float prob)>;
+ 
+-    explicit WakeWordEngine(PcmRingBuffer& ring);
++    explicit WakeWordEngine(PcmRingBuffer& ring, bool allow_factory_model = false);
++
++    static constexpr const char* kFactoryModelId = "hemiaohemiao";
++    static constexpr const char* kFactoryWakeWord = "和苗和苗";
++    bool FactoryModelAvailable() const { return factory_available_; }
++    bool FactoryModelActive() const { return factory_active_.load(std::memory_order_relaxed); }
++    void SetFactoryModelActive(bool enabled) {
++        factory_active_.store(enabled && factory_available_, std::memory_order_relaxed);
++    }
+     ~WakeWordEngine();
+ 
+     WakeWordEngine(const WakeWordEngine&)            = delete;
+@@ -59,6 +67,8 @@
+     void ThreadLoop();
+ 
+     PcmRingBuffer&  ring_;
++    const bool factory_available_;
++    std::atomic<bool> factory_active_{false};
+     std::unique_ptr<MicroFeatures> features_;
+     std::unique_ptr<OpenWakeWordFeatures> open_features_;
+     std::vector<std::shared_ptr<MicroWakeWord>> models_;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -1,6 +1,15 @@
+ #include "audio/WakeWordEngine.h"
+ 
++#include <algorithm>
++#include <array>
++#include <cerrno>
+ #include <chrono>
++#include <csignal>
++#include <optional>
++#include <spawn.h>
++#include <sys/socket.h>
++#include <sys/wait.h>
++#include <unistd.h>
+ #include <utility>
+ #include <vector>
+ 
+@@ -17,9 +26,115 @@
+ constexpr const char* kTag = "ww_engine";
+ constexpr std::size_t kPopSamples = 1024;
+ constexpr std::chrono::milliseconds kIdleSleep{10};
++constexpr char kFactoryProgram[] = "/opt/cmcc-factory-wake/run";
++
++// The factory detector is ARM32. Keep PCM off the capture thread and
++// drop stale data if the subprocess falls behind real time.
++class FactoryWake {
++   public:
++    FactoryWake() {
++        int sockets[2];
++        if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets) != 0) {
++            LVA_LOGW(kTag, "factory wake socket: errno=%d", errno);
++            return;
++        }
++
++        posix_spawn_file_actions_t actions;
++        int error = posix_spawn_file_actions_init(&actions);
++        if (error == 0) {
++            error = posix_spawn_file_actions_adddup2(&actions, sockets[1], STDIN_FILENO);
++            if (error == 0 && sockets[0] > STDERR_FILENO)
++                error = posix_spawn_file_actions_addclose(&actions, sockets[0]);
++            if (error == 0 && sockets[1] > STDERR_FILENO)
++                error = posix_spawn_file_actions_addclose(&actions, sockets[1]);
++            if (error == 0) {
++                char* argv[] = {const_cast<char*>(kFactoryProgram), nullptr};
++                error = posix_spawn(&pid_, kFactoryProgram, &actions, nullptr, argv, environ);
++            }
++            posix_spawn_file_actions_destroy(&actions);
++        }
++        close(sockets[1]);
++        if (error != 0) {
++            LVA_LOGW(kTag, "factory wake spawn: error=%d", error);
++            close(sockets[0]);
++            pid_ = -1;
++            return;
++        }
++        fd_ = sockets[0];
++        const int buffer_bytes = 8192;
++        setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer_bytes, sizeof(buffer_bytes));
++    }
++
++    FactoryWake(const FactoryWake&) = delete;
++    FactoryWake& operator=(const FactoryWake&) = delete;
++
++    ~FactoryWake() {
++        if (fd_ >= 0) close(fd_);
++        if (pid_ <= 0) return;
++        int status = 0;
++        pid_t child;
++        do { child = waitpid(pid_, &status, WNOHANG); } while (child < 0 && errno == EINTR);
++        if (child == 0) {
++            kill(pid_, SIGKILL);
++            while (waitpid(pid_, &status, 0) < 0 && errno == EINTR) {}
++        }
++    }
++
++    bool Process(const std::int16_t* samples, std::size_t count) {
++        if (fd_ < 0) return false;
++        const auto now = std::chrono::steady_clock::now();
++        if (now - last_audio_ > std::chrono::milliseconds(250)) {
++            buffered_ = 0;
++            reset_pending_ = true;
++        }
++        last_audio_ = now;
++        bool detected = false;
++        char event = 0;
++        while (recv(fd_, &event, 1, MSG_DONTWAIT) == 1)
++            detected |= event == 'W' && !reset_pending_;
++        if (reset_pending_) {
++            if (!Send("R", 1)) return false;
++            reset_pending_ = false;
++        }
++        while (count > 0) {
++            const auto take = std::min(count, frame_.size() - buffered_);
++            std::copy_n(samples, take, frame_.data() + buffered_);
++            samples += take;
++            count -= take;
++            buffered_ += take;
++            if (buffered_ != frame_.size()) continue;
++            buffered_ = 0;
++            if (!Send(frame_.data(), sizeof(frame_))) {
++                reset_pending_ = true;
++                break;
++            }
++        }
++        return detected;
++    }
++
++   private:
++    bool Send(const void* data, std::size_t bytes) {
++        if (send(fd_, data, bytes, MSG_DONTWAIT | MSG_NOSIGNAL) >= 0) return true;
++        if (errno == EAGAIN || errno == EINTR) return false;
++        LVA_LOGW(kTag, "factory wake helper disconnected: errno=%d", errno);
++        close(fd_);
++        fd_ = -1;
++        return false;
++    }
++
++    int fd_ = -1;
++    pid_t pid_ = -1;
++    std::array<std::int16_t, 256> frame_{};
++    std::size_t buffered_ = 0;
++    bool reset_pending_ = false;
++    std::chrono::steady_clock::time_point last_audio_ = std::chrono::steady_clock::now();
++};
++
+ }  // namespace
+ 
+-WakeWordEngine::WakeWordEngine(PcmRingBuffer& ring) : ring_(ring) {}
++WakeWordEngine::WakeWordEngine(PcmRingBuffer& ring, bool allow_factory_model)
++    : ring_(ring),
++      factory_available_(allow_factory_model && access(kFactoryProgram, X_OK) == 0) {}
+ WakeWordEngine::~WakeWordEngine() { Stop(); }
+ 
+ void WakeWordEngine::AddModel(std::shared_ptr<MicroWakeWord> model) {
+@@ -78,7 +193,7 @@
+ 
+ bool WakeWordEngine::Start() {
+     if (running_.load(std::memory_order_relaxed)) return true;
+-    if (models_.empty() && open_models_.empty()) {
++    if (models_.empty() && open_models_.empty() && !factory_available_) {
+         LVA_LOGW(kTag, "Start: no wake-word models loaded; not starting");
+         return false;
+     }
+@@ -121,7 +236,13 @@
+         models_changed_ = false;
+     }
+ 
++    std::optional<FactoryWake> factory;
+     while (!stop_requested_.load(std::memory_order_relaxed)) {
++        if (FactoryModelActive()) {
++            if (!factory) factory.emplace();
++        } else if (factory) {
++            factory.reset();
++        }
+         if (models_changed_) {
+             std::lock_guard<std::mutex> lk(models_mtx_);
+             active_micro = models_;
+@@ -138,6 +259,16 @@
+         if (got == 0) {
+             std::this_thread::sleep_for(kIdleSleep);
+             continue;
++        }
++
++        if (factory && factory->Process(chunk.data(), got) && FactoryModelActive()) {
++            LVA_LOGI(kTag, "factory wake detected: %s", kFactoryModelId);
++            total_detections_.fetch_add(1, std::memory_order_relaxed);
++            std::lock_guard<std::mutex> lk(cb_mtx_);
++            if (on_detected_) {
++                try { on_detected_(kFactoryModelId, 1.0f); }
++                catch (...) {}
++            }
+         }
+ 
+         if (!active_micro.empty() && features_) {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+@@ -19,7 +19,7 @@
+ }
+ 
+ void Application::LoadWakeModels() {
+-    wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*wake_ring);
++    wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*wake_ring, true);
+ 
+     {
+         std::vector<std::string> ids;
+@@ -47,6 +47,10 @@
+         }
+ 
+         for (const auto& id : ids) {
++            if (id == lva::audio::WakeWordEngine::kFactoryModelId) {
++                wakeword_engine->SetFactoryModelActive(true);
++                continue;
++            }
+             const auto json_path = wakeword_dir / (id + ".json");
+             if (use_openwakeword) {
+                 auto model = lva::audio::OpenWakeWord::FromConfig(json_path);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -250,6 +250,8 @@
+ }
+ 
+ std::string Satellite::WakeWordPhraseFor(const std::string& model_id) const {
++    if (model_id == lva::audio::WakeWordEngine::kFactoryModelId)
++        return lva::audio::WakeWordEngine::kFactoryWakeWord;
+     if (const auto it = external_wake_words_.find(model_id);
+         it != external_wake_words_.end() && !it->second.wake_word.empty()) {
+         return it->second.wake_word;
+@@ -1343,6 +1345,11 @@
+                         if (id.empty() || id == "." || id == ".." ||
+                             id.find('/') != std::string::npos || id.find('\\') != std::string::npos) {
+                             ++result.failures; continue;
++                        }
++                        if (id == lva::audio::WakeWordEngine::kFactoryModelId) {
++                            result.factory = engine_.FactoryModelAvailable();
++                            if (!result.factory) ++result.failures;
++                            continue;
+                         }
+                         auto path = dir / (id + ".json");
+                         if (!std::filesystem::exists(path)) {
+@@ -1377,7 +1384,7 @@
+     auto& new_micro = result.micro;
+     auto& new_open = result.open;
+     const int load_failures = result.failures;
+-    if (!new_micro.empty() || !new_open.empty()) {
++    if (!new_micro.empty() || !new_open.empty() || result.factory) {
+         std::size_t slot = 0;
+         auto apply_default = [&](float cutoff) {
+             if (slot == 0 &&
+@@ -1408,7 +1415,10 @@
+         for (const auto& m : new_open) {
+             selected.emplace_back(m->config().id);
+         }
++        if (result.factory)
++            selected.emplace_back(lva::audio::WakeWordEngine::kFactoryModelId);
+         state_.preferences.active_wake_words = std::move(selected);
++        engine_.SetFactoryModelActive(result.factory);
+ 
+         engine_.SetActiveModels(std::move(new_micro));
+         engine_.SetActiveOpenModels(std::move(new_open));
+@@ -1462,9 +1472,19 @@
+                 }
+             }
+ 
++            if (engine_.FactoryModelAvailable()) {
++                auto* ww = resp.add_available_wake_words();
++                ww->set_id(lva::audio::WakeWordEngine::kFactoryModelId);
++                ww->set_wake_word(lva::audio::WakeWordEngine::kFactoryWakeWord);
++                ww->add_trained_languages("zh");
++                if (engine_.FactoryModelActive())
++                    resp.add_active_wake_words(lva::audio::WakeWordEngine::kFactoryModelId);
++            }
++
+             external_wake_words_.clear();
+             for (int i = 0; i < cfg_req.external_wake_words_size(); ++i) {
+                 const auto& eww = cfg_req.external_wake_words(i);
++                if (eww.id() == lva::audio::WakeWordEngine::kFactoryModelId) continue;
+                 if (eww.model_type() != "micro") {
+                     LVA_LOGD(kTag, "skipping external wake word '%s' "
+                                    "(type=%s, not micro)",
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -201,6 +201,7 @@
+     struct WakeConfigurationResult {
+         std::vector<std::shared_ptr<lva::audio::MicroWakeWord>> micro;
+         std::vector<std::shared_ptr<lva::audio::OpenWakeWord>> open;
++        bool factory = false;
+         int failures = 0;
+     };
+     std::future<WakeConfigurationResult> wake_configuration_;

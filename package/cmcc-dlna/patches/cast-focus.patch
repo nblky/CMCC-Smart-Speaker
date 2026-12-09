@@ -1,0 +1,84 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -43,6 +43,7 @@
+ #include <pthread.h>
+ 
+ #include "output.h"
++#include "sl1-cast-focus.h"
+ #include "upnp_service.h"
+ #include "upnp_device.h"
+ #include "variable-container.h"
+@@ -402,6 +403,7 @@
+ 
+ 
+ // Our 'instance' variables.
++static int cast_lease = -1;
+ static enum transport_state transport_state_ = TRANSPORT_STOPPED;
+ static variable_container_t *state_variables_ = NULL;
+ 
+@@ -522,6 +524,10 @@
+ }
+ 
+ static void change_transport_state(enum transport_state new_state) {
++	if (new_state == TRANSPORT_STOPPED && cast_lease >= 0) {
++		close(cast_lease);
++		cast_lease = -1;
++	}
+ 	transport_state_ = new_state;
+ 	assert(new_state >= TRANSPORT_STOPPED
+ 	       && new_state < TRANSPORT_NO_MEDIA_PRESENT);
+@@ -573,6 +579,17 @@
+ 
+ static void inform_play_transition_from_output(enum PlayFeedback fb);
+ 
++static int start_cast(void) {
++	if (cast_lease < 0)
++		cast_lease = sl1_cast_take(SL1_DLNA);
++	if (cast_lease < 0) return -1;
++	if (output_play(inform_play_transition_from_output) == 0) return 0;
++	output_stop();
++	close(cast_lease);
++	cast_lease = -1;
++	return -1;
++}
++
+ static int set_avtransport_uri(struct action_event *event)
+ {
+ 	if (!has_instance_id(event)) {
+@@ -608,7 +625,7 @@
+ 	replace_current_uri_and_meta(uri, meta);
+ 	change_transport_state(TRANSPORT_STOPPED);
+ 	if (resume) {
+-		if (output_play(inform_play_transition_from_output) != 0) {
++		if (start_cast() != 0) {
+ 			replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "ERROR_OCCURRED");
+ 			upnp_set_error(event, 704, "Could not start replacement source");
+ 			service_unlock();
+@@ -714,6 +731,10 @@
+ 	for (;;) {
+ 		usleep(250000);
+ 		service_lock();
++		if (cast_lease >= 0 && !sl1_cast_wanted(cast_lease, SL1_DLNA)) {
++			if (output_stop() == 0)
++				change_transport_state(TRANSPORT_STOPPED);
++		}
+ 		int active = transport_state_ == TRANSPORT_PLAYING || transport_state_ == TRANSPORT_PAUSED_PLAYBACK;
+ 		gint64 duration, position;
+ 		if (active && output_get_position(&duration, &position) == 0) {
+@@ -799,6 +820,7 @@
+ 		change_transport_state(TRANSPORT_STOPPED);
+ 		break;
+ 	case PLAY_STOPPED:
++		output_stop();
+ 		replace_transport_uri_and_meta("", "");
+ 		replace_current_uri_and_meta("", "");
+ 		change_transport_state(TRANSPORT_STOPPED);
+@@ -839,7 +861,7 @@
+ 		/* >>> fall through */
+ 
+ 	case TRANSPORT_PAUSED_PLAYBACK:
+-		if (!*get_var(TRANSPORT_VAR_AV_URI) || output_play(&inform_play_transition_from_output)) {
++		if (!*get_var(TRANSPORT_VAR_AV_URI) || start_cast()) {
+ 			replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "ERROR_OCCURRED");
+ 			change_transport_state(TRANSPORT_STOPPED);
+ 			upnp_set_error(event, 704, "Playing failed");

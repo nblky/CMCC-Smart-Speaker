@@ -1,0 +1,526 @@
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-axg-cmcc-s1-wifi-test.dts
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "meson-axg-cmcc-s1-nand-test.dts"
++
++/ {
++	vdd_wifi: regulator-wifi {
++		compatible = "regulator-fixed";
++		regulator-name = "wifi-3v3";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		regulator-always-on;
++	};
++
++	wifi32k: wifi32k {
++		compatible = "pwm-clock";
++		#clock-cells = <0>;
++		clock-frequency = <32768>;
++		pwms = <&pwm_ab 0 30518 0>;
++	};
++
++	sdio_pwrseq: sdio-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		reset-gpios = <&gpio GPIOX_7 GPIO_ACTIVE_LOW>;
++		clocks = <&wifi32k>;
++		clock-names = "ext_clock";
++		post-power-on-delay-ms = <200>;
++	};
++};
++
++&pwm_ab {
++	pinctrl-0 = <&pwm_a_x20_pins>;
++	pinctrl-names = "default";
++	status = "okay";
++};
++
++&sd_emmc_b {
++	pinctrl-0 = <&sdio_pins>;
++	pinctrl-1 = <&sdio_clk_gate_pins>;
++	pinctrl-names = "default", "clk-gate";
++	bus-width = <4>;
++	cap-sdio-irq;
++	max-frequency = <25000000>;
++	non-removable;
++	disable-wp;
++	mmc-pwrseq = <&sdio_pwrseq>;
++	vmmc-supply = <&vdd_wifi>;
++	status = "okay";
++};
+--- /dev/null
++++ b/arch/arm64/boot/dts/amlogic/meson-axg-cmcc-s1-audio-test.dts
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
++#include "meson-axg-cmcc-s1-wifi-test.dts"
++
++/ {
++	dmics: microphone-codec {
++		compatible = "dmic-codec";
++		#sound-dai-cells = <0>;
++		num-channels = <8>;
++	};
++
++	sound {
++		compatible = "amlogic,axg-sound-card";
++		model = "CMCC-S1";
++		audio-aux-devs = <&tdmout_c>;
++		audio-widgets = "Speaker", "Speaker";
++		audio-routing =
++			"TDMOUT_C IN 0", "FRDDR_A OUT 2",
++			"TDM_C Playback", "TDMOUT_C OUT",
++			"TODDR_A IN 4", "PDM Capture",
++			"Speaker", "OUT";
++
++		clocks = <&clkc CLKID_HIFI_PLL>,
++			 <&clkc CLKID_MPLL0>, <&clkc CLKID_MPLL1>;
++		assigned-clocks = <&clkc CLKID_HIFI_PLL>,
++				  <&clkc CLKID_MPLL0>, <&clkc CLKID_MPLL1>;
++		assigned-clock-rates = <589824000>, <270950400>, <393216000>;
++
++		dai-link-0 {
++			sound-dai = <&frddr_a>;
++		};
++
++		dai-link-1 {
++			sound-dai = <&toddr_a>;
++		};
++
++		dai-link-2 {
++			sound-dai = <&tdmif_c>;
++			dai-format = "i2s";
++			dai-tdm-slot-tx-mask-0 = <1 1>;
++			dai-tdm-slot-num = <2>;
++			dai-tdm-slot-width = <32>;
++			continuous-clock;
++			mclk-fs = <256>;
++
++			codec {
++				sound-dai = <&speaker_amp>;
++			};
++		};
++
++		dai-link-3 {
++			sound-dai = <&pdm>;
++
++			codec {
++				sound-dai = <&dmics>;
++			};
++		};
++	};
++};
++
++&i2c1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&i2c1_z_pins>;
++	clock-frequency = <100000>;
++	status = "okay";
++
++	speaker_amp: audio-codec@2a {
++		compatible = "ntp,ntp8810-cmcc-s1";
++		reg = <0x2a>;
++		#sound-dai-cells = <0>;
++		reset-gpios = <&gpio GPIOZ_6 GPIO_ACTIVE_LOW>;
++	};
++};
++
++&pdm {
++	pinctrl-names = "default";
++	pinctrl-0 = <&pdm_dclk_a14_pins>, <&pdm_din0_pins>,
++		    <&pdm_din1_pins>, <&pdm_din2_pins>, <&pdm_din3_pins>;
++	status = "okay";
++};
++
++&tdmif_c {
++	pinctrl-names = "default";
++	pinctrl-0 = <&tdmc_sclk_pins>, <&tdmc_fs_pins>, <&tdmc_dout0_pins>;
++	status = "okay";
++};
++
++&frddr_a {
++	status = "okay";
++};
++
++&toddr_a {
++	status = "okay";
++};
++
++&tdmout_c {
++	status = "okay";
++};
+--- /dev/null
++++ b/sound/soc/codecs/ntp8810-cmcc-s1.c
+@@ -0,0 +1,354 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/mutex.h>
++#include <sound/soc.h>
++
++/* Indices in the factory table, ordered by the bands' center frequencies. */
++static const u8 ntp8810_band_offsets[] = { 0x0a, 0x1e, 0x19, 0x2d, 0x0f, 0x14 };
++
++#define NTP8810_BAND_SIZE 20
++#define NTP8810_EQ_SIZE (ARRAY_SIZE(ntp8810_band_offsets) * NTP8810_BAND_SIZE)
++
++struct ntp8810 {
++	struct i2c_client *client;
++	struct gpio_desc *reset;
++	struct mutex lock;
++	u8 eq[NTP8810_EQ_SIZE];
++	bool initialized;
++};
++
++/* NTP8810 startup and 48 kHz speaker tuning used in the factory CMCC-S1. */
++static const u8 ntp8810_setup[][2] = {
++	{ 0x00, 0x00 },
++	{ 0x20, 0x00 },
++	{ 0x09, 0x20 },
++	{ 0x21, 0x4e },
++	{ 0x22, 0x4e },
++	{ 0x23, 0x4e },
++	{ 0x24, 0x4e },
++	{ 0x3c, 0x3f },
++	{ 0x3d, 0x3f },
++	{ 0x3e, 0x0f },
++	{ 0x3f, 0x0f },
++	{ 0x0a, 0x00 },
++	{ 0x2a, 0xb2 },
++	{ 0x2b, 0x34 },
++	{ 0x06, 0xa7 },
++	{ 0x07, 0xa7 },
++	{ 0x08, 0x7d },
++	{ 0x35, 0x0b },
++	{ 0x39, 0xe4 },
++	{ 0x43, 0x29 },
++	{ 0x09, 0x20 },
++	{ 0x44, 0x10 },
++	{ 0x45, 0x22 },
++	{ 0x46, 0x04 },
++	{ 0x40, 0x0e },
++	{ 0x42, 0x00 },
++	{ 0x38, 0x56 },
++	{ 0x37, 0x00 },
++	{ 0x3a, 0x02 },
++	{ 0x30, 0x03 },
++	{ 0x31, 0x03 },
++	{ 0x32, 0x06 },
++	{ 0x04, 0x00 },
++};
++
++static const u8 ntp8810_cmcc_s1_eq[][5] = {
++	{ 0x00, 0x10, 0x7f, 0x51, 0xea },
++	{ 0x01, 0x11, 0xff, 0x51, 0xea },
++	{ 0x02, 0x10, 0x7f, 0x51, 0xea },
++	{ 0x03, 0x11, 0x7f, 0x51, 0x9f },
++	{ 0x04, 0x10, 0xfe, 0xa4, 0x6c },
++	{ 0x05, 0x11, 0x00, 0x00, 0x00 },
++	{ 0x06, 0x20, 0x00, 0x00, 0x00 },
++	{ 0x07, 0x20, 0x00, 0x00, 0x00 },
++	{ 0x08, 0x20, 0x00, 0x00, 0x00 },
++	{ 0x09, 0x20, 0x00, 0x00, 0x00 },
++	{ 0x0a, 0x11, 0x00, 0x0f, 0xd6 },
++	{ 0x0b, 0x11, 0xff, 0x84, 0xc8 },
++	{ 0x0c, 0x10, 0x7e, 0xeb, 0xaf },
++	{ 0x0d, 0x11, 0x7f, 0x84, 0xc8 },
++	{ 0x0e, 0x10, 0xff, 0x0b, 0x5c },
++	{ 0x0f, 0x10, 0x76, 0xcc, 0x8c },
++	{ 0x10, 0x11, 0xc1, 0xca, 0x35 },
++	{ 0x11, 0x10, 0x57, 0x56, 0x3b },
++	{ 0x12, 0x11, 0x41, 0xca, 0x35 },
++	{ 0x13, 0x10, 0xce, 0x22, 0xc7 },
++	{ 0x14, 0x11, 0x02, 0x78, 0x9d },
++	{ 0x15, 0x11, 0x8e, 0x16, 0x07 },
++	{ 0x16, 0x10, 0x2a, 0x0c, 0x75 },
++	{ 0x17, 0x11, 0x0e, 0x16, 0x07 },
++	{ 0x18, 0x10, 0xae, 0xfd, 0xb0 },
++	{ 0x19, 0x11, 0x02, 0x97, 0x6c },
++	{ 0x1a, 0x11, 0xe3, 0x1f, 0x71 },
++	{ 0x1b, 0x10, 0x52, 0xc8, 0x51 },
++	{ 0x1c, 0x11, 0x63, 0x1f, 0x71 },
++	{ 0x1d, 0x10, 0xd7, 0xf7, 0x28 },
++	{ 0x1e, 0x10, 0x7d, 0xca, 0x91 },
++	{ 0x1f, 0x11, 0xf6, 0x9f, 0xa6 },
++	{ 0x20, 0x10, 0x74, 0x3b, 0xc1 },
++	{ 0x21, 0x11, 0x76, 0x9f, 0xa6 },
++	{ 0x22, 0x10, 0xf2, 0x06, 0x53 },
++	{ 0x23, 0x11, 0x00, 0x00, 0x00 },
++	{ 0x24, 0x11, 0xd1, 0xd1, 0x4d },
++	{ 0x25, 0x10, 0x3a, 0x3a, 0x79 },
++	{ 0x26, 0x11, 0x51, 0xd1, 0x4d },
++	{ 0x27, 0x10, 0xba, 0x3a, 0x79 },
++	{ 0x45, 0x11, 0x00, 0x00, 0x00 },
++	{ 0x46, 0x11, 0xaf, 0xde, 0xcc },
++	{ 0x47, 0x10, 0x3c, 0x2f, 0x9f },
++	{ 0x48, 0x11, 0x2f, 0xde, 0xcc },
++	{ 0x49, 0x10, 0xbc, 0x2f, 0x9f },
++	{ 0x4f, 0x11, 0x14, 0xde, 0x2e },
++	{ 0x50, 0x11, 0xba, 0x2c, 0xe6 },
++	{ 0x51, 0x0f, 0x6f, 0x9a, 0x89 },
++	{ 0x52, 0x11, 0x3a, 0x2c, 0xe6 },
++	{ 0x53, 0x10, 0xa1, 0x89, 0xa2 },
++};
++
++static const u8 ntp8810_enable[][2] = {
++	{ 0x32, 0x04 },
++	{ 0x31, 0x00 },
++	{ 0x30, 0x00 },
++	{ 0x04, 0xff },
++};
++
++static int ntp8810_send(struct i2c_client *client, const u8 *data, size_t size)
++{
++	int ret = i2c_master_send(client, data, size);
++
++	if (ret < 0)
++		return ret;
++
++	return ret == size ? 0 : -EIO;
++}
++
++static const u8 select_eq[] = { 0x7e, 0x01 };
++static const u8 select_registers[] = { 0x7e, 0x00 };
++
++static int ntp8810_write_bands(struct ntp8810 *amp, const u8 *eq,
++			      const u8 *previous)
++{
++	unsigned int band, word;
++	int ret;
++
++	ret = ntp8810_send(amp->client, select_eq, sizeof(select_eq));
++	if (!ret) {
++		for (band = 0; band < ARRAY_SIZE(ntp8810_band_offsets) && !ret; band++) {
++			unsigned int offset = band * NTP8810_BAND_SIZE;
++			unsigned int row = ntp8810_band_offsets[band];
++
++			if (previous && !memcmp(eq + offset, previous + offset, NTP8810_BAND_SIZE))
++				continue;
++			for (word = 0; word < 5 && !ret; word++) {
++				u8 data[5] = { ntp8810_cmcc_s1_eq[row + word][0] };
++
++				memcpy(data + 1, eq + offset + word * 4, 4);
++				ret = ntp8810_send(amp->client, data, sizeof(data));
++			}
++		}
++	}
++
++	if (ntp8810_send(amp->client, select_registers, sizeof(select_registers)) && !ret)
++		ret = -EIO;
++	return ret;
++}
++
++static int ntp8810_eq_get(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct ntp8810 *amp = snd_soc_component_get_drvdata(component);
++
++	mutex_lock(&amp->lock);
++	memcpy(value->value.bytes.data, amp->eq, sizeof(amp->eq));
++	mutex_unlock(&amp->lock);
++	return 0;
++}
++
++static int ntp8810_eq_put(struct snd_kcontrol *kcontrol,
++			  struct snd_ctl_elem_value *value)
++{
++	struct snd_soc_component *component = snd_kcontrol_chip(kcontrol);
++	struct ntp8810 *amp = snd_soc_component_get_drvdata(component);
++	const u8 *eq = value->value.bytes.data;
++	const u8 mute[] = { 0x04, 0x00 };
++	const u8 unmute[] = { 0x04, 0xff };
++	unsigned int i;
++	int ret;
++
++	for (i = 0; i < sizeof(amp->eq); i += 4) {
++		if (eq[i] == 0x20 && !eq[i + 1] && !eq[i + 2] && !eq[i + 3])
++			continue;
++		if (!eq[i] || eq[i] > 0x11)
++			return -EINVAL;
++	}
++
++	mutex_lock(&amp->lock);
++	ret = 0;
++	if (!memcmp(amp->eq, eq, sizeof(amp->eq)))
++		goto out;
++	if (amp->initialized) {
++		ret = ntp8810_send(amp->client, mute, sizeof(mute));
++		if (!ret)
++			ret = ntp8810_write_bands(amp, eq, amp->eq);
++		if (ret && ntp8810_write_bands(amp, amp->eq, NULL))
++			dev_err(&amp->client->dev, "speaker EQ rollback failed\n");
++		if (ntp8810_send(amp->client, unmute, sizeof(unmute)) && !ret) {
++			ntp8810_write_bands(amp, amp->eq, NULL);
++			ntp8810_send(amp->client, unmute, sizeof(unmute));
++			ret = -EIO;
++		}
++		if (ret)
++			goto out;
++	}
++
++	memcpy(amp->eq, eq, sizeof(amp->eq));
++	ret = 1;
++out:
++	mutex_unlock(&amp->lock);
++	return ret;
++}
++
++static const struct snd_kcontrol_new ntp8810_controls[] = {
++	SND_SOC_BYTES_EXT("CMCC Speaker EQ Coefficients", NTP8810_EQ_SIZE,
++			  ntp8810_eq_get, ntp8810_eq_put),
++};
++
++static int ntp8810_initialize(struct ntp8810 *amp)
++{
++	unsigned int i;
++	int ret;
++
++	gpiod_set_value_cansleep(amp->reset, 1);
++	usleep_range(1000, 2000);
++	gpiod_set_value_cansleep(amp->reset, 0);
++	msleep(50);
++
++	for (i = 0; i < ARRAY_SIZE(ntp8810_setup); i++) {
++		ret = ntp8810_send(amp->client, ntp8810_setup[i], 2);
++		if (ret)
++			return ret;
++	}
++
++	ret = ntp8810_send(amp->client, select_eq, sizeof(select_eq));
++	if (ret)
++		return ret;
++	for (i = 0; i < ARRAY_SIZE(ntp8810_cmcc_s1_eq); i++) {
++		ret = ntp8810_send(amp->client, ntp8810_cmcc_s1_eq[i], 5);
++		if (ret)
++			return ret;
++	}
++	ret = ntp8810_send(amp->client, select_registers,
++			   sizeof(select_registers));
++	if (ret)
++		return ret;
++
++	ret = ntp8810_write_bands(amp, amp->eq, NULL);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < ARRAY_SIZE(ntp8810_enable); i++) {
++		ret = ntp8810_send(amp->client, ntp8810_enable[i], 2);
++		if (ret)
++			return ret;
++	}
++
++	amp->initialized = true;
++	return 0;
++}
++
++static int ntp8810_prepare(struct snd_pcm_substream *substream,
++			   struct snd_soc_dai *dai)
++{
++	struct ntp8810 *amp = snd_soc_component_get_drvdata(dai->component);
++	int ret = 0;
++
++	mutex_lock(&amp->lock);
++	if (!amp->initialized)
++		ret = ntp8810_initialize(amp);
++	mutex_unlock(&amp->lock);
++	return ret;
++}
++
++static const struct snd_soc_dai_ops ntp8810_dai_ops = {
++	.prepare = ntp8810_prepare,
++};
++
++static struct snd_soc_dai_driver ntp8810_dai = {
++	.name = "ntp8810-hifi",
++	.playback = {
++		.stream_name = "Playback",
++		.channels_min = 2,
++		.channels_max = 2,
++		.rates = SNDRV_PCM_RATE_48000,
++		.formats = SNDRV_PCM_FMTBIT_S16_LE | SNDRV_PCM_FMTBIT_S24_LE |
++			   SNDRV_PCM_FMTBIT_S32_LE,
++	},
++	.ops = &ntp8810_dai_ops,
++};
++
++static const struct snd_soc_dapm_widget ntp8810_widgets[] = {
++	SND_SOC_DAPM_OUTPUT("OUT"),
++};
++
++static const struct snd_soc_dapm_route ntp8810_routes[] = {
++	{ "OUT", NULL, "Playback" },
++};
++
++static const struct snd_soc_component_driver ntp8810_component = {
++	.controls = ntp8810_controls,
++	.num_controls = ARRAY_SIZE(ntp8810_controls),
++	.dapm_widgets = ntp8810_widgets,
++	.num_dapm_widgets = ARRAY_SIZE(ntp8810_widgets),
++	.dapm_routes = ntp8810_routes,
++	.num_dapm_routes = ARRAY_SIZE(ntp8810_routes),
++};
++
++static int ntp8810_probe(struct i2c_client *client)
++{
++	struct ntp8810 *amp;
++	struct device *dev = &client->dev;
++	unsigned int band, word;
++
++	amp = devm_kzalloc(dev, sizeof(*amp), GFP_KERNEL);
++	if (!amp)
++		return -ENOMEM;
++
++	amp->reset = devm_gpiod_get_optional(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(amp->reset))
++		return dev_err_probe(dev, PTR_ERR(amp->reset),
++				     "cannot request reset GPIO\n");
++
++	amp->client = client;
++	mutex_init(&amp->lock);
++	for (band = 0; band < ARRAY_SIZE(ntp8810_band_offsets); band++)
++		for (word = 0; word < 5; word++)
++			memcpy(amp->eq + band * NTP8810_BAND_SIZE + word * 4,
++			       ntp8810_cmcc_s1_eq[ntp8810_band_offsets[band] + word] + 1, 4);
++	i2c_set_clientdata(client, amp);
++	return devm_snd_soc_register_component(dev, &ntp8810_component,
++					       &ntp8810_dai, 1);
++}
++
++static const struct of_device_id ntp8810_of_match[] = {
++	{ .compatible = "ntp,ntp8810-cmcc-s1" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, ntp8810_of_match);
++
++static struct i2c_driver ntp8810_driver = {
++	.driver = {
++		.name = "ntp8810-cmcc-s1",
++		.of_match_table = ntp8810_of_match,
++	},
++	.probe = ntp8810_probe,
++};
++module_i2c_driver(ntp8810_driver);
++
++MODULE_DESCRIPTION("NTP8810 playback codec with CMCC-S1 speaker tuning");
++MODULE_LICENSE("GPL");
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -2950,3 +2950,8 @@
+ 	tristate "Qualcomm TX Macro in LPASS(Low Power Audio SubSystem)"
+ 
+ endmenu
++
++config SND_SOC_CMCC_S1_CODECS
++	tristate "CMCC-S1 NTP8810 codec"
++	depends on I2C
++	select REGMAP_I2C
+--- a/sound/soc/codecs/Makefile
++++ b/sound/soc/codecs/Makefile
+@@ -897,3 +897,5 @@
+ 
+ # Mux
+ obj-$(CONFIG_SND_SOC_SIMPLE_MUX)	+= snd-soc-simple-mux.o
++
++obj-$(CONFIG_SND_SOC_CMCC_S1_CODECS) += ntp8810-cmcc-s1.o

@@ -1,0 +1,56 @@
+--- a/src/upnp_control.c
++++ b/src/upnp_control.c
+@@ -430,6 +430,8 @@
+ 	replace_var(CONTROL_VAR_VOLUME_DB, db_volume);
+ }
+ 
++void sl1_sync_volume(void);
++
+ static int cmd_obtain_variable(struct action_event *event,
+ 			       control_variable_t varnum,
+ 			       const char *paramname)
+@@ -441,6 +443,8 @@
+ 	Log_info("control", "%s: %s for instance %s\n",
+ 		 __FUNCTION__, paramname, instance);
+ 
++	if (varnum == CONTROL_VAR_VOLUME || varnum == CONTROL_VAR_VOLUME_DB || varnum == CONTROL_VAR_MUTE)
++		sl1_sync_volume();
+ 	upnp_append_variable(event, varnum, paramname);
+ 	return 0;
+ }
+@@ -570,13 +574,10 @@
+ 	if (!value) return -1;
+ 	int v = CLAMP(atoi(value), 0, 100);
+ 	service_lock();
+-	int rc;
+-	if (v == 0) {
+-		rc = panel_volume_command("media-mute 1");
+-		if (rc) upnp_set_error(event, 501, "Panel unavailable");
+-	} else {
+-		rc = panel_set_level(event, (v * VOLUME_LEVELS - 1) / 100);
+-	}
++	char cmd[32];
++	snprintf(cmd, sizeof(cmd), "volume-scale %d 100", v);
++	int rc = panel_volume_command(cmd);
++	if (rc) upnp_set_error(event, 501, "Panel unavailable");
+ 	service_unlock();
+ 	return rc;
+ }
+@@ -723,6 +724,7 @@
+ 
+ 	apply_panel_level(5, 0);
+ 	panel_volume_command("state");
++	g_timeout_add(250, refresh_panel_volume, NULL);
+ 
+ 	assert(service->last_change == NULL);
+ 	service->last_change =
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -710,7 +710,6 @@
+ 			replace_var(TRANSPORT_VAR_ABS_TIME_POS, tbuf);
+ 		}
+ 		service_unlock();
+-		if (active) sl1_sync_volume();
+ 	}
+ 	return NULL;  // not reached.
+ }

@@ -1,0 +1,116 @@
+#!/bin/sh
+set -eu
+
+run=/run/cmcc-airplay
+pidfile=$run/receiver.pid
+config=$run/receiver.conf
+program=/usr/bin/shairport-sync
+prefs=/run/sl1-receiver-settings
+mkdir -p "$run"
+exec 9>"$run/control.lock"
+flock -x 9
+
+running() {
+    pid=$(cat "$pidfile" 2>/dev/null) || return 1
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = shairport-sync ]
+}
+
+stop() {
+    if running; then
+        kill "$pid" 2>/dev/null || :
+        for attempt in $(seq 1 40); do
+            running || break
+            sleep 0.1
+        done
+        running && return 1
+    fi
+    unlink "$pidfile" 2>/dev/null || :
+    unlink "$run/interface" 2>/dev/null || :
+    unlink "$run/address" 2>/dev/null || :
+}
+
+ipv4() {
+    ip -4 -o addr show dev "$1" scope global 2>/dev/null |
+        awk 'NR==1 {split($4,address,"/"); print address[1]}'
+}
+
+case "$1" in
+    stop) stop; exit ;;
+    apply)
+        if [ "$(cat "$prefs/airplay.enabled" 2>/dev/null || echo on)" = off ]; then
+            stop
+            exit
+        fi
+        ;;
+    *) exit 2 ;;
+esac
+
+interface=wlan0
+address=$(ipv4 "$interface")
+if [ -z "$address" ] || ! wpa_cli -i wlan0 status 2>/dev/null | grep -qx 'wpa_state=COMPLETED'; then
+    interface=usb0
+    address=$(ipv4 "$interface")
+fi
+if [ -z "$address" ]; then
+    stop
+    exit
+fi
+name=$(cat "$prefs/airplay.name" 2>/dev/null || /opt/sl1-web/default-receiver-name)
+if running && [ "$(cat "$run/name" 2>/dev/null)" = "$name" ] &&
+    [ "$(cat "$run/interface" 2>/dev/null)" = "$interface" ] &&
+    [ "$(cat "$run/address" 2>/dev/null)" = "$address" ]; then
+    exit 0
+fi
+
+stop
+mkdir -p "$run/home"
+chown shairport-sync:audio "$run/home"
+: >> /run/sl1-cast-focus
+chgrp audio /run/sl1-cast-focus /dev/snd/pcmC0D0p /dev/snd/controlC0 /dev/snd/timer
+chmod 660 /run/sl1-cast-focus /dev/snd/pcmC0D0p /dev/snd/controlC0 /dev/snd/timer
+mac=$(tr -d ':\n' </sys/class/net/wlan0/address)
+escaped_name=$(printf '%s' "$name" | sed 's/[\\"]/\\&/g')
+cat > "$config" <<CONF
+general = {
+    name = "$escaped_name";
+    service_type = "airplay2";
+    output_backend = "alsa";
+    mdns_backend = "avahi";
+    interface = "$interface";
+    airplay_device_id = 0x${mac}L;
+    ap2_buffer_mib = 4;
+    six_channel_mode = "off";
+    eight_channel_mode = "off";
+    interpolation = "vernier";
+    dbus_service_bus = "system";
+    ignore_volume_control = "yes";
+};
+metadata = { include_cover_art = "no"; };
+sessioncontrol = { allow_session_interruption = "yes"; };
+alsa = {
+    output_device = "cmcc_speaker";
+    output_rate = 48000;
+    output_format = "S16_LE";
+    output_channels = 2;
+};
+CONF
+: > "$run/receiver.log"
+chown shairport-sync:audio "$run/receiver.log"
+start-stop-daemon -S -b -m -p "$pidfile" -c shairport-sync:audio -x "$program" \
+    -O "$run/receiver.log" -- -c "$config" 9>&-
+
+for attempt in $(seq 1 35); do
+    if running && dbus-send --system --print-reply --reply-timeout=300 \
+        --dest=org.freedesktop.DBus /org/freedesktop/DBus \
+        org.freedesktop.DBus.NameHasOwner string:org.gnome.ShairportSync |
+        grep -q 'boolean true'; then
+        printf '%s\n' "$name" > "$run/name"
+        printf '%s\n' "$interface" > "$run/interface"
+        printf '%s\n' "$address" > "$run/address"
+        exit 0
+    fi
+    sleep 0.2
+done
+stop
+echo 'AirPlay receiver failed to start' >&2
+exit 1

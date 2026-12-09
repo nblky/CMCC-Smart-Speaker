@@ -1,0 +1,34 @@
+#!/bin/sh
+set -eu
+# Serialize changes to the one station DHCP client. NCM has its own server.
+exec 9>/run/sl1-station-dhcp.lock
+flock -x 9
+pidfile=/run/sl1-web-dhcp.pid
+pid=$(cat "$pidfile" 2>/dev/null || :)
+if [ -n "$pid" ] && [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = udhcpc ]; then
+    [ "$1" != start ] || exit 0
+    kill "$pid" 2>/dev/null || :
+    i=0
+    while kill -0 "$pid" 2>/dev/null; do
+        i=$((i+1)); [ "$i" -lt 20 ] || exit 1
+        sleep 0.05
+    done
+fi
+rm -f "$pidfile"
+ip -4 addr flush dev wlan0 scope global
+case "$1" in
+    start) mode=-b ;;
+    renew) mode=-n ;;
+    stop)
+        if [ -x /opt/cmcc-airplay/service ]; then
+            /opt/cmcc-airplay/service apply </dev/null >/run/cmcc-airplay-apply.log 2>&1 9>&- &
+        fi
+        if [ -n "${CMCC_DLNA_ADDR_FILE:-}" ] && [ -x /opt/sl1-dlna/service ]; then
+            /opt/sl1-dlna/service apply </dev/null >/run/sl1-dlna-apply.log 2>&1 9>&- &
+        fi
+        exit 0 ;;
+
+    *) exit 2 ;;
+esac
+# udhcpc daemonizes after obtaining a lease. Never pass the lock to that daemon.
+udhcpc "$mode" -t 3 -T 2 -i wlan0 -p "$pidfile" -s /opt/sl1-web/dhcp 9>&-

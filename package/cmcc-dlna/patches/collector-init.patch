@@ -1,0 +1,67 @@
+--- a/src/upnp_device.c
++++ b/src/upnp_device.c
+@@ -310,11 +310,11 @@
+ 	// event implicitly when calling UPnPLastChangeCollector_finish() below.
+ 	// It would be good to enqueue the upnp_device_notify() after
+ 	// the action event is finished.
+-	if (event_service->last_change) {
+-		pthread_mutex_lock(event_service->service_mutex);
+-		UPnPLastChangeCollector_start(event_service->last_change);
+-		pthread_mutex_unlock(event_service->service_mutex);
+-	}
++	pthread_mutex_lock(event_service->service_mutex);
++	struct upnp_last_change_collector *collector = event_service->last_change;
++	if (collector)
++		UPnPLastChangeCollector_start(collector);
++	pthread_mutex_unlock(event_service->service_mutex);
+ 
+ #ifdef ENABLE_ACTION_LOGGING
+ 	{
+@@ -380,9 +380,9 @@
+ 		UpnpActionRequest_set_ErrCode(ar_event, UPNP_E_SUCCESS);
+ 	}
+ 
+-	if (event_service->last_change) {   // See comment above.
++	if (collector) {
+ 		pthread_mutex_lock(event_service->service_mutex);
+-		UPnPLastChangeCollector_finish(event_service->last_change);
++		UPnPLastChangeCollector_finish(collector);
+ 		pthread_mutex_unlock(event_service->service_mutex);
+ 	}
+ 	return 0;
+--- a/src/upnp_control.c
++++ b/src/upnp_control.c
+@@ -726,6 +726,7 @@
+ 	panel_volume_command("state");
+ 	g_timeout_add(250, refresh_panel_volume, NULL);
+ 
++	pthread_mutex_lock(service->service_mutex);
+ 	assert(service->last_change == NULL);
+ 	service->last_change =
+ 		UPnPLastChangeCollector_new(service->variable_container,
+@@ -740,6 +741,7 @@
+ 					   CONTROL_VAR_AAT_INSTANCE_ID);
+ 	UPnPLastChangeCollector_add_ignore(service->last_change,
+ 					   CONTROL_VAR_AAT_PRESET_NAME);
++	pthread_mutex_unlock(service->service_mutex);
+ }
+ 
+ void upnp_control_register_variable_listener(variable_change_listener_t cb,
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -1198,6 +1198,7 @@
+ 
+ void upnp_transport_init(struct upnp_device *device) {
+ 	struct service *service = upnp_transport_get_service();
++	pthread_mutex_lock(service->service_mutex);
+ 	assert(service->last_change == NULL);
+ 	service->last_change =
+ 		UPnPLastChangeCollector_new(service->variable_container,
+@@ -1213,6 +1214,7 @@
+ 					   TRANSPORT_VAR_REL_CTR_POS);
+ 	UPnPLastChangeCollector_add_ignore(service->last_change,
+ 					   TRANSPORT_VAR_ABS_CTR_POS);
++	pthread_mutex_unlock(service->service_mutex);
+ 
+ 	pthread_t thread;
+ 	pthread_create(&thread, NULL, thread_update_track_time, NULL);

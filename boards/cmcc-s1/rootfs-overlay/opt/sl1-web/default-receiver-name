@@ -1,0 +1,11 @@
+#!/bin/sh
+
+mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)
+case "$mac" in
+    ??:??:??:??:[0-9a-fA-F][0-9a-fA-F]:[0-9a-fA-F][0-9a-fA-F])
+        suffix=${mac#??:??:??:??:}
+        suffix=$(printf '%s%s' "${suffix%:*}" "${suffix#*:}" | tr '[:lower:]' '[:upper:]')
+        printf 'S1-Souds-%s\n' "$suffix"
+        ;;
+    *) printf '%s\n' 'CMCC-S1' ;;
+esac

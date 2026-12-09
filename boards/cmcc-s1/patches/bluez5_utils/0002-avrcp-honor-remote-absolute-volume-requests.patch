@@ -1,0 +1,49 @@
+Subject: [PATCH] avrcp: Honor received absolute volume and notification requests
+
+Backport the volume command and notification handling from upstream
+44c327d5e62696dd47d245ee1e413fe733ff15b3 to BlueZ 5.79. Some phones use
+absolute volume with incomplete AVRCP controller records. For the local
+volume notification, avrcp_event already checks registration.
+
+Upstream: https://github.com/bluez/bluez/commit/44c327d5e62696dd47d245ee1e413fe733ff15b3
+
+--- a/profiles/audio/avrcp.c
++++ b/profiles/audio/avrcp.c
+@@ -1640,8 +1640,10 @@
+ 	if (len != 5)
+ 		goto err;
+ 
+-	/* Check if event is supported otherwise reject */
+-	if (!(session->supported_events & (1 << pdu->params[0])))
++	/* A remote requesting volume notifications has confirmed support. */
++	if (pdu->params[0] != AVRCP_EVENT_VOLUME_CHANGED &&
++			(pdu->params[0] >= 32 ||
++			 !(session->supported_events & (1U << pdu->params[0]))))
+ 		goto err;
+ 
+ 	switch (pdu->params[0]) {
+@@ -1788,12 +1790,7 @@
+ 	if (len != 1)
+ 		goto err;
+ 
+-	if (!avrcp_volume_supported(session->target)) {
+-		error("SetAbsoluteVolume not supported");
+-		goto err;
+-	}
+-
+-	volume = pdu->params[0] & 0x7F;
++	volume = pdu->params[0] = pdu->params[0] & 0x7F;
+ 
+ 	media_transport_update_device_volume(session->dev, volume);
+ 
+@@ -4691,10 +4688,6 @@
+ 		return -ENOTCONN;
+ 
+ 	if (notify) {
+-		if (!avrcp_volume_supported(session->target)) {
+-			error("EVENT_VOLUME_CHANGED not supported");
+-			return -ENOTSUP;
+-		}
+ 		return avrcp_event(session, AVRCP_EVENT_VOLUME_CHANGED,
+ 								&volume);
+ 	}

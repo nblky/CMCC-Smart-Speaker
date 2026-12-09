@@ -1,0 +1,286 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package main
+
+import (
+	"context"
+	"encoding/xml"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/godbus/dbus/v5"
+)
+
+const airplayBus = "org.gnome.ShairportSync"
+const remoteControl = airplayBus + ".RemoteControl"
+
+type receiver struct {
+	State       string `json:"state"`
+	Title       string `json:"title,omitempty"`
+	Mode        string `json:"mode,omitempty"`
+	Artist      string `json:"artist,omitempty"`
+	Lyrics      string `json:"lyrics,omitempty"`
+	CanPrevious bool   `json:"canPrevious,omitempty"`
+	CanNext     bool   `json:"canNext,omitempty"`
+}
+
+func airplayStatus(ctx context.Context, bus *dbus.Conn) receiver {
+	obj := bus.Object(airplayBus, "/org/gnome/ShairportSync")
+	var props map[string]dbus.Variant
+	if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.GetAll", 0, remoteControl).Store(&props); err != nil {
+		return receiver{State: "offline"}
+	}
+	r := receiver{State: "ready"}
+	state, _ := props["PlayerState"].Value().(string)
+	peer, _ := props["Client"].Value().(string)
+	switch state {
+	case "Playing", "Paused":
+		r.State = strings.ToLower(state)
+	case "Stopped":
+		if peer != "" && read("/run/sl1-play-key-airplay") == peer {
+			r.State = "paused"
+		}
+	}
+	if r.State == "playing" || r.State == "paused" {
+		meta, _ := props["Metadata"].Value().(map[string]dbus.Variant)
+		r.Title, _ = meta["xesam:title"].Value().(string)
+		r.Mode, _ = props["StreamType"].Value().(string)
+	}
+	return r
+}
+
+func bluetoothPlayer(ctx context.Context, bus *dbus.Conn) (receiver, dbus.ObjectPath) {
+	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if err := bus.Object("org.bluez", "/").CallWithContext(ctx, "org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objects); err != nil {
+		return receiver{State: "offline"}, ""
+	}
+	selected := receiver{State: "ready"}
+	var selectedPath dbus.ObjectPath
+	for _, ifaces := range objects {
+		control := ifaces["org.bluez.MediaControl1"]
+		if control["Connected"].Value() != true {
+			continue
+		}
+		path, _ := control["Player"].Value().(dbus.ObjectPath)
+		p := objects[path]["org.bluez.MediaPlayer1"]
+		state, _ := p["Status"].Value().(string)
+		if state != "playing" && state != "paused" {
+			continue
+		}
+		meta, _ := p["Track"].Value().(map[string]dbus.Variant)
+		title, _ := meta["Title"].Value().(string)
+		selected, selectedPath = receiver{State: state, Title: title}, path
+		if state == "playing" {
+			break
+		}
+	}
+	return selected, selectedPath
+}
+
+const transportType = "urn:schemas-upnp-org:service:AVTransport:1"
+
+var rendererHTTP = &http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 1, IdleConnTimeout: 10 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+
+type transportReply struct {
+	State   string `xml:"Body>GetTransportInfoResponse>CurrentTransportState"`
+	Meta    string `xml:"Body>GetPositionInfoResponse>TrackMetaData"`
+	Actions string `xml:"Body>GetCurrentTransportActionsResponse>Actions"`
+}
+
+func (r *receiver) readTrackMeta(meta string) {
+	var didl struct {
+		Item struct {
+			Title   string   `xml:"title"`
+			Artists []string `xml:"artist"`
+			Creator string   `xml:"creator"`
+			Lyrics  string   `xml:"lyrics"`
+		} `xml:"item"`
+	}
+	if meta == "" || xml.Unmarshal([]byte(meta), &didl) != nil {
+		return
+	}
+	r.Title = strings.TrimSpace(didl.Item.Title)
+	var artists []string
+	for _, artist := range didl.Item.Artists {
+		if name := strings.TrimSpace(artist); name != "" {
+			artists = append(artists, name)
+		}
+	}
+	r.Artist = strings.Join(artists, " / ")
+	if r.Artist == "" {
+		r.Artist = strings.TrimSpace(didl.Item.Creator)
+	}
+	text := strings.TrimSpace(didl.Item.Lyrics)
+	if !strings.HasPrefix(strings.ToLower(text), "http:") && !strings.HasPrefix(strings.ToLower(text), "https:") {
+		r.Lyrics = text
+	}
+}
+
+func rendererAddress() (string, error) {
+	if path := os.Getenv("CMCC_DLNA_ADDR_FILE"); path != "" {
+		if address := net.ParseIP(read(path)).To4(); address != nil {
+			return address.String(), nil
+		}
+		return "", errors.New("DLNA receiver is offline")
+	}
+	nic, err := net.InterfaceByName("wlan0")
+	if err != nil {
+		return "", err
+	}
+	addrs, err := nic.Addrs()
+	if err != nil {
+		return "", err
+	}
+	for _, addr := range addrs {
+		ip, _, _ := net.ParseCIDR(addr.String())
+		if ip.To4() != nil {
+			return ip.String(), nil
+		}
+	}
+	return "", errors.New("no Wi-Fi address")
+}
+
+// Only contact the board's own renderer.
+func transportCall(action string) (transportReply, error) {
+	var reply transportReply
+	host, err := rendererAddress()
+	if err != nil {
+		return reply, err
+	}
+	args := "<InstanceID>0</InstanceID>"
+	if action == "Play" {
+		args += "<Speed>1</Speed>"
+	}
+	msg := `<s:Envelope xmlns:s="http://schemas.xmlsoap.org/soap/envelope/"><s:Body><u:` + action + ` xmlns:u="` + transportType + `">` + args + "</u:" + action + "></s:Body></s:Envelope>"
+	timeout := 4 * time.Second
+	if strings.HasPrefix(action, "Get") {
+		timeout = 850 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "POST", "http://"+net.JoinHostPort(host, "49494")+"/upnp/control/rendertransport1", strings.NewReader(msg))
+	if err != nil {
+		return reply, err
+	}
+	req.Header.Set("Content-Type", `text/xml; charset="utf-8"`)
+	req.Header.Set("SOAPAction", `"`+transportType+"#"+action+`"`)
+	resp, err := rendererHTTP.Do(req)
+	if err != nil {
+		return reply, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return reply, errors.New("DLNA transport request failed")
+	}
+	err = xml.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&reply)
+	return reply, err
+}
+
+func dlnaStatus() receiver {
+	if !exists("/opt/sl1-dlna/service") {
+		return receiver{State: "absent"}
+	}
+	info, err := transportCall("GetTransportInfo")
+	if err != nil {
+		return receiver{State: "offline"}
+	}
+	r := receiver{State: "ready"}
+	switch info.State {
+	case "PLAYING":
+		r.State = "playing"
+	case "PAUSED_PLAYBACK":
+		r.State = "paused"
+	case "TRANSITIONING":
+		return receiver{State: "loading"}
+	default:
+		return r
+	}
+	if position, err := transportCall("GetPositionInfo"); err == nil {
+		r.readTrackMeta(position.Meta)
+	}
+	if reply, err := transportCall("GetCurrentTransportActions"); err == nil {
+		for _, action := range strings.Split(reply.Actions, ",") {
+			switch strings.ToUpper(strings.TrimSpace(action)) {
+			case "NEXT":
+				r.CanNext = true
+			case "PREVIOUS":
+				r.CanPrevious = true
+			}
+		}
+	}
+	return r
+}
+
+func mediaStatus() map[string]receiver {
+	// The three receivers may reply independently, including when one is stalled.
+	dlna := make(chan receiver, 1)
+	go func() { dlna <- dlnaStatus() }()
+	media := map[string]receiver{"airplay": {State: "offline"}, "bluetooth": {State: "offline"}}
+	if bus, err := dbus.SystemBus(); err == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 1200*time.Millisecond)
+		defer cancel()
+		airplay := make(chan receiver, 1)
+		go func() { airplay <- airplayStatus(ctx, bus) }()
+		media["bluetooth"], _ = bluetoothPlayer(ctx, bus)
+		media["airplay"] = <-airplay
+	}
+	media["dlna"] = <-dlna
+	return media
+}
+
+func remotePlayback(name, action string) error {
+	if name == "dlna" {
+		_, err := transportCall(action)
+		return err
+	}
+	bus, err := dbus.SystemBus()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	switch name {
+	case "airplay":
+		obj := bus.Object(airplayBus, "/org/gnome/ShairportSync")
+		var peer dbus.Variant
+		if err := obj.CallWithContext(ctx, "org.freedesktop.DBus.Properties.Get", 0, remoteControl, "Client").Store(&peer); err != nil {
+			return err
+		}
+		if err := obj.CallWithContext(ctx, remoteControl+"."+action, 0).Err; err != nil {
+			return err
+		}
+		if action == "Play" || action == "Stop" {
+			os.Remove("/run/sl1-play-key-airplay")
+		} else if id, ok := peer.Value().(string); action == "Pause" && ok && id != "" {
+			return os.WriteFile("/run/sl1-play-key-airplay", []byte(id), 0600)
+		}
+		return nil
+	case "bluetooth":
+		_, path := bluetoothPlayer(ctx, bus)
+		if path != "" {
+			return bus.Object("org.bluez", path).CallWithContext(ctx, "org.bluez.MediaPlayer1."+action, 0).Err
+		}
+	}
+	return errors.New("no active receiver")
+}
+
+func microphoneStatus() string {
+	capture := "/proc/asound/card0/pcm0c/sub0/status"
+	if model == "CMCC-S1" {
+		capture = "/proc/asound/CMCCS1/pcm1c/sub0/status"
+	} else if !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0040") || !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0043") {
+		return "absent"
+	}
+	pcm := read(capture)
+	if pcm == "" {
+		return "absent"
+	}
+	if strings.Contains(pcm, "RUNNING") {
+		return "capturing"
+	}
+	return "ready"
+}

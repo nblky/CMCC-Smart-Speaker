@@ -1,0 +1,5 @@
+config BR2_PACKAGE_CMCC_NQPTP
+	bool
+	depends on BR2_USE_MMU
+	depends on BR2_TOOLCHAIN_HAS_THREADS
+	select BR2_PACKAGE_LIBCONFIG

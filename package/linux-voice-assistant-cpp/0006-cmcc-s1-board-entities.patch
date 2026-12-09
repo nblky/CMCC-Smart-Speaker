@@ -1,0 +1,253 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
+@@ -188,6 +188,7 @@
+     src/app/EntitySetup.cpp
+     src/app/PreferenceEffects.cpp
+     src/app/Runtime.cpp
++    src/app/CmccBoard.cpp
+     src/app/SendspinService.cpp
+     src/app/Signals.cpp
+     src/app/VoiceSetup.cpp
+@@ -238,6 +239,7 @@
+     src/entities/MuteSwitchEntity.cpp
+     src/entities/ThinkingSoundEntity.cpp
+     src/entities/NumberEntity.cpp
++    src/entities/ButtonEntity.cpp
+     src/entities/SelectEntity.cpp
+     src/entities/SendspinSwitchEntity.cpp
+     src/entities/NetworkSwitchEntity.cpp
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
+@@ -61,6 +61,8 @@
+     bool SttModelReady() const;
+     std::string DownloadNotice() const;
+     void RegisterEntities();
++    void RegisterCmccBoardEntities(std::uint32_t& key);
++    void PublishCmccBoardState();
+     void SetupSendspin();
+     bool SetSendspinRunning(bool run);
+     bool SetEsphomeRunning(bool enabled);
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+@@ -0,0 +1,187 @@
++#include "app/Application.h"
++
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++
++#include <chrono>
++#include <cmath>
++#include <cstring>
++#include <fstream>
++#include <nlohmann/json.hpp>
++
++#include "api.pb.h"
++#include "entities/ButtonEntity.h"
++#include "entities/NumberEntity.h"
++#include "protocol/MessageRegistry.h"
++#include "util/Log.h"
++
++namespace lva::app {
++namespace {
++nlohmann::json board_status = nlohmann::json::object();
++
++void SendBoardCommand(const std::string& command) {
++    const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (fd < 0) return;
++    sockaddr_un target{};
++    target.sun_family = AF_UNIX;
++    std::strcpy(target.sun_path, "/run/cmcc-ha-board.sock");
++    if (::sendto(fd, command.data(), command.size(), MSG_NOSIGNAL,
++                 reinterpret_cast<const sockaddr*>(&target), sizeof(target)) < 0) {
++        LVA_LOGW("cmcc", "board control unavailable: %s", command.c_str());
++    }
++    ::close(fd);
++}
++
++class BoardSensor final : public lva::entities::Entity {
++public:
++    BoardSensor(std::uint32_t key, const char* id, const char* label,
++                const char* unit, const char* device_class, int decimals)
++        : Entity(key, id, label), unit_(unit), device_class_(device_class),
++          decimals_(decimals) {}
++
++    void OnListEntities(const lva::entities::ResponseSink& sink) override {
++        ::ListEntitiesSensorResponse reply;
++        reply.set_key(key());
++        reply.set_object_id(object_id());
++        reply.set_name(name());
++        reply.set_unit_of_measurement(unit_);
++        reply.set_device_class(device_class_);
++        reply.set_entity_category(::ENTITY_CATEGORY_DIAGNOSTIC);
++        reply.set_accuracy_decimals(decimals_);
++        reply.set_state_class(::STATE_CLASS_MEASUREMENT);
++        sink(16, reply);  // ESPHome ListEntitiesSensorResponse
++    }
++
++    void OnSubscribeStates(const lva::entities::ResponseSink& sink) override {
++        ::SensorStateResponse reply;
++        reply.set_key(key());
++        const auto sample = board_status.find(object_id());
++        if (sample != board_status.end() && sample->is_number()) {
++            reply.set_state(sample->get<float>());
++        } else {
++            reply.set_missing_state(true);
++        }
++        sink(25, reply);  // ESPHome SensorStateResponse
++    }
++
++private:
++    const char* unit_;
++    const char* device_class_;
++    int decimals_;
++};
++
++class BoardSwitch final : public lva::entities::Entity {
++public:
++    BoardSwitch(std::uint32_t key, const char* id, const char* label)
++        : Entity(key, id, label) {}
++
++    void OnListEntities(const lva::entities::ResponseSink& sink) override {
++        ::ListEntitiesSwitchResponse reply;
++        reply.set_key(key());
++        reply.set_object_id(object_id());
++        reply.set_name(name());
++        reply.set_entity_category(::ENTITY_CATEGORY_CONFIG);
++        sink(lva::proto::kIdListEntitiesSwitchResponse, reply);
++    }
++
++    void OnSubscribeStates(const lva::entities::ResponseSink& sink) override {
++        ::SwitchStateResponse reply;
++        reply.set_key(key());
++        reply.set_state(board_status.value(object_id(), false));
++        sink(lva::proto::kIdSwitchStateResponse, reply);
++    }
++
++    void OnCommand(const ::google::protobuf::MessageLite& message, std::uint32_t id,
++                   const lva::entities::ResponseSink&) override {
++        if (id != lva::proto::kIdSwitchCommandRequest) return;
++        const auto& request = static_cast<const ::SwitchCommandRequest&>(message);
++        if (request.key() == key()) {
++            SendBoardCommand(object_id() + (request.state() ? "=on" : "=off"));
++        }
++    }
++};
++}  // namespace
++
++void Application::RegisterCmccBoardEntities(std::uint32_t& key) {
++    if (cli.capture_alsa_device != "cmcc_array") return;
++    struct Sensor {
++        const char* id;
++        const char* name;
++        const char* unit;
++        const char* device_class;
++        int decimals;
++    };
++    for (const auto& sensor : {
++            Sensor{"cpu_temperature", "CPU Temperature", "°C", "temperature", 1},
++            Sensor{"memory_usage", "Memory Usage", "%", "", 1},
++            Sensor{"memory_available", "Available Memory", "MiB", "data_size", 1},
++            Sensor{"wifi_signal", "Wi-Fi Signal", "dBm", "signal_strength", 0},
++        }) {
++        state.entities.push_back(std::make_unique<BoardSensor>(
++            key++, sensor.id, sensor.name, sensor.unit, sensor.device_class, sensor.decimals));
++    }
++    struct Switch {
++        const char* id;
++        const char* name;
++    };
++    for (const auto& setting : {
++            Switch{"operation_sounds", "Operation Sounds"},
++            Switch{"wake_chime", "Wake Chime"},
++            Switch{"speaker_bluetooth", "Bluetooth"},
++            Switch{"speaker_ring", "Light Ring"},
++            Switch{"music_lights", "Sound Display"},
++        }) {
++        state.entities.push_back(std::make_unique<BoardSwitch>(key++, setting.id, setting.name));
++    }
++    state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
++        key++, lva::entities::NumberEntity::Config{
++            .object_id = "ring_brightness",
++            .display_name = "Ring Brightness",
++            .icon = "mdi:brightness-6",
++            .min_value = 0,
++            .max_value = 100,
++            .step = 1,
++            .getter = [] { return board_status.value("ring_brightness", 100.0); },
++            .setter = [](double value) {
++                if (std::isfinite(value) && value >= 0 && value <= 100) {
++                    SendBoardCommand("ring_brightness=" + std::to_string(std::lround(value)));
++                }
++            },
++        }));
++    state.entities.push_back(std::make_unique<lva::entities::ButtonEntity>(
++        key++, lva::entities::ButtonEntity::Config{
++            .object_id = "bluetooth_pair",
++            .display_name = "Bluetooth Pairing",
++            .icon = "mdi:bluetooth-connect",
++            .device_class = "",
++            .on_click = [] { SendBoardCommand("bluetooth_pair"); },
++        }));
++    PublishCmccBoardState();
++}
++
++void Application::PublishCmccBoardState() {
++    if (cli.capture_alsa_device != "cmcc_array") return;
++    static auto next_poll = std::chrono::steady_clock::time_point{};
++    const auto now = std::chrono::steady_clock::now();
++    if (now < next_poll) return;
++    next_poll = now + std::chrono::seconds(1);
++
++    std::ifstream input("/run/cmcc-ha-board.json");
++    if (!input) return;
++    auto latest = nlohmann::json::parse(input, nullptr, false);
++    if (!latest.is_object() || latest == board_status) return;
++    latest.swap(board_status);
++    if (!state.broadcast) return;
++    for (const auto& entity : state.entities) {
++        const auto& id = entity->object_id();
++        const auto before = latest.find(id);
++        const auto after = board_status.find(id);
++        if (before != latest.end() && after != board_status.end() && *before == *after) continue;
++        if (before != latest.end() || after != board_status.end()) {
++            entity->OnSubscribeStates(state.broadcast);
++        }
++    }
++}
++
++}  // namespace lva::app
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -277,6 +277,8 @@
+     auto network_switch = std::make_unique<lva::entities::NetworkSwitchEntity>(next_key++, state);
+     network_switch_ptr = RegisterEntity(state, std::move(network_switch));
+ 
++    RegisterCmccBoardEntities(next_key);
++
+     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
+ 
+     if (update_entity_ptr != nullptr) {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -31,6 +31,7 @@
+ }
+ 
+ void Application::OnPeriodicTick() {
++    PublishCmccBoardState();
+     // RegisterRuntime asserts these dependencies before registering the tick.
+     // Shutdown removes event dispatch before releasing any of them.
+     if (!state.network_policy.Allowed() && stt_model_downloader)
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -339,7 +339,9 @@
+     lva::tr::Show(lva::tr::LedState::Listening);
+     Duck();
+ 
+-    if (announce_player_ != nullptr) {
++    std::error_code sound_marker_error;
++    if (announce_player_ != nullptr &&
++        !std::filesystem::exists("/run/cmcc-ha-wake-chime-off", sound_marker_error)) {
+         if (LocalVoiceEnabled() && local_.stt->Ready()) {
+             local_.stt->PrepareUtterance();
+         }

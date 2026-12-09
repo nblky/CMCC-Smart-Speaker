@@ -1,0 +1,206 @@
+From 52cb52e1d29952c2db0e14139d27aa73b93943da Mon Sep 17 00:00:00 2001
+From: tianwei.ge <tianwei.ge@thirdreality.ai>
+Date: Wed, 28 Oct 2026 15:32:16 +0800
+Subject: [PATCH] Recover player after time sync loss
+
+Reset the time filter after repeated unanswered time messages and flush stale
+player audio while waiting for a new clock measurement. This prevents old audio
+from pinning the inbound ring during a network outage.
+---
+diff --git a/src/sync_task.cpp b/src/sync_task.cpp
+--- a/src/sync_task.cpp
++++ b/src/sync_task.cpp
+@@ -46,9 +46,6 @@
+ /// @brief Wait time (ms) between retries when time sync is not yet available
+ static constexpr uint32_t WAIT_FOR_TIME_SYNC_MS = 15U;
+
+-/// @brief Timeout (ms) for taking the next encoded audio chunk from the item list
+-static constexpr uint32_t ENCODED_CHUNK_RECEIVE_TIMEOUT_MS = 15U;
+-
+ /// @brief Silence (ms) queued per encoded-chunk underflow to keep the DAC fed between chunks. A bit
+ /// above ENCODED_CHUNK_RECEIVE_TIMEOUT_MS so it spans one more load wait, though not a strict
+ /// bound: the fill bails as soon as a chunk lands and is paced by sink backpressure.
+@@ -316,13 +313,6 @@
+ }
+
+ SyncTaskState SyncTask::handle_load_chunk(SyncContext& sync_context) {
+-    if (!this->player_impl_->client->is_time_synced()) {
+-        // Wait for the time filter to receive its first measurement before processing audio chunks.
+-        // Without a valid time offset, server timestamps can't be correctly converted to client
+-        // timestamps.
+-        std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_FOR_TIME_SYNC_MS));
+-        return SyncTaskState::LOAD_CHUNK;
+-    }
+     if (!this->load_next_chunk(sync_context)) {
+         // Bridge underflows with silence only while aligning (startup/post-seek). In steady state
+         // an empty buffer means the stream is winding down; stuffing silence would pile up in the
+@@ -581,9 +571,35 @@
+     return true;
+ }
+
+-bool SyncTask::load_next_chunk(SyncContext& sync_context) {
++void SyncTask::discard_unsynchronized_audio(SyncContext& sync_context) {
++    // Drop data whose server timestamp cannot be mapped safely. Keep the accounting for
++    // frames already handed to the sink, and consume any in-place codec changes normally.
++    sync_context.decode_buffer.decrease_buffer_length(sync_context.decode_buffer.available());
++    sync_context.release_chunk = false;
++    sync_context.silence_remaining = 0;
++    sync_context.aligning = true;
++    sync_context.hard_syncing = true;
++
++    constexpr uint32_t commands = COMMAND_STOP | COMMAND_STREAM_END | COMMAND_STREAM_CLEAR |
++                                  COMMAND_STREAM_CUT;
++    // Bound the drain so a continuous producer cannot keep us here after the clock recovers.
++    for (unsigned batch = 0; batch < 64; ++batch) {
++        if ((this->event_flags_.get() & commands) ||
++            !this->load_next_chunk(sync_context, 0)) {
++            break;
++        }
++        if (chunk_type(sync_context.encoded_item) == CHUNK_TYPE_ENCODED_AUDIO) {
++            this->inbound_.return_item(std::exchange(sync_context.encoded_item, nullptr));
++        } else if (this->decode_chunk(sync_context) == DecodeResult::ALLOCATION_FAILED) {
++            this->abandon_stream(sync_context);
++            break;
++        }
++    }
++}
++
++bool SyncTask::load_next_chunk(SyncContext& sync_context, uint32_t receive_timeout_ms) {
+     if (sync_context.encoded_item == nullptr) {
+-        void* item = this->take_item(ENCODED_CHUNK_RECEIVE_TIMEOUT_MS);
++        void* item = this->take_item(receive_timeout_ms);
+         if (item == nullptr) {
+             // No chunk available to process
+             return false;
+@@ -1191,6 +1207,14 @@
+
+             this_task->process_playback_progress(sync_context);
+
++            if (!this_task->player_impl_->client->is_time_synced()) {
++                this_task->discard_unsynchronized_audio(sync_context);
++                sync_state = sync_context.initial_decode ? SyncTaskState::INITIAL_SYNC
++                                                        : SyncTaskState::LOAD_CHUNK;
++                std::this_thread::sleep_for(std::chrono::milliseconds(WAIT_FOR_TIME_SYNC_MS));
++                continue;
++            }
++
+             switch (sync_state) {
+                 case SyncTaskState::INITIAL_SYNC:
+                     sync_state = this_task->handle_initial_sync(sync_context);
+diff --git a/src/sync_task.h b/src/sync_task.h
+--- a/src/sync_task.h
++++ b/src/sync_task.h
+@@ -322,7 +322,10 @@
+     /// @brief Loads the next encoded chunk from the item list
+     /// Returns true if a chunk is available, false if none ready yet or the item taken was a
+     /// later stream's codec header, kept in `sync_context.next_header`.
+-    bool load_next_chunk(SyncContext& sync_context);
++    bool load_next_chunk(SyncContext& sync_context, uint32_t receive_timeout_ms = 15);
++
++    /// Drops audio while waiting for fresh clock sync, preserving stream format and boundaries.
++    void discard_unsynchronized_audio(SyncContext& sync_context);
+
+     /// @brief Takes the next item of the player's current teardown generation
+     /// (InboundConsumer::take()). Sync thread.
+diff --git a/src/time_burst.cpp b/src/time_burst.cpp
+--- a/src/time_burst.cpp
++++ b/src/time_burst.cpp
+@@ -47,6 +47,7 @@
+         if (this->pending_embedded_ != 0) {
+             conn->cancel_time_frame();
+             this->pending_embedded_ = 0;
++            this->note_time_sync_failure(conn);
+         }
+         this->complete_burst(conn);
+         completed = true;
+@@ -69,6 +70,7 @@
+         SS_LOGW(TAG, "Time message %u/%u got no reply", this->burst_index_ + 1, this->burst_size_);
+         conn->cancel_time_frame();
+         this->pending_embedded_ = 0;
++        this->note_time_sync_failure(conn);
+         if (this->retire_message(conn)) {
+             return {.sent = false, .burst_completed = true};
+         }
+@@ -90,6 +92,7 @@
+     }
+
+     SS_LOGD(TAG, "Time message %u/%u not sent", this->burst_index_ + 1, this->burst_size_);
++    this->note_time_sync_failure(conn);
+     const bool retired_last = this->retire_message(conn);
+     return {.sent = false, .burst_completed = completed || retired_last};
+ }
+@@ -107,11 +110,18 @@
+     // values arise from clock skew or timestamp quantization in the time message and would
+     // yield zero/negative measurement variance in the Kalman filter (risking divide-by-zero
+     // in the update step), so we skip updating the best_* tracking for those samples.
+-    if (response.max_error > 0 && response.max_error < this->best_max_error_) {
+-        this->best_max_error_ = response.max_error;
+-        this->best_offset_ = response.offset;
+-        this->best_timestamp_ = response.timestamp;
+-    } else if (response.max_error <= 0) {
++    if (response.max_error > 0) {
++        if (this->time_sync_lost_) {
++            SS_LOGI(TAG, "Time synchronization recovered");
++        }
++        this->consecutive_failures_ = 0;
++        this->time_sync_lost_ = false;
++        if (response.max_error < this->best_max_error_) {
++            this->best_max_error_ = response.max_error;
++            this->best_offset_ = response.offset;
++            this->best_timestamp_ = response.timestamp;
++        }
++    } else {
+         SS_LOGW(TAG, "Dropping time response with non-positive max_error: %" PRId64 " us",
+                 response.max_error);
+     }
+@@ -155,6 +165,8 @@
+     this->current_message_deadline_ = 0;
+     this->pending_burst_completed_ = false;
+     this->pending_embedded_ = 0;
++    this->consecutive_failures_ = 0;
++    this->time_sync_lost_ = false;
+     this->best_max_error_ = std::numeric_limits<int64_t>::max();
+     this->best_offset_ = 0;
+     this->best_timestamp_ = 0;
+@@ -163,6 +175,19 @@
+ // ============================================================================
+ // Internal helpers
+ // ============================================================================
++
++void SendspinTimeBurst::note_time_sync_failure(SendspinConnection* conn) {
++    if (this->time_sync_lost_ || ++this->consecutive_failures_ < TIME_SYNC_FAILURE_THRESHOLD) {
++        return;
++    }
++    // Forget both the published clock baseline and the old sample from this burst. A new
++    // measurement must arrive before playback can use server timestamps again.
++    conn->time_filter().reset();
++    this->best_max_error_ = std::numeric_limits<int64_t>::max();
++    this->time_sync_lost_ = true;
++    SS_LOGW(TAG, "Time synchronization lost after %u consecutive failures; flushing audio",
++            this->consecutive_failures_);
++}
+
+ bool SendspinTimeBurst::retire_message(SendspinConnection* conn) {
+     this->burst_index_++;
+diff --git a/src/time_burst.h b/src/time_burst.h
+--- a/src/time_burst.h
++++ b/src/time_burst.h
+@@ -157,6 +157,9 @@
+     /// @param conn The connection that owns this burst.
+     void complete_burst(SendspinConnection* conn);
+
++    void note_time_sync_failure(SendspinConnection* conn);
++    static constexpr uint8_t TIME_SYNC_FAILURE_THRESHOLD = 3;
++
+     // 64-bit fields
+     int64_t best_max_error_{std::numeric_limits<int64_t>::max()};
+     int64_t best_offset_{0};
+@@ -177,6 +180,8 @@
+     uint8_t burst_index_{SendspinClientConfig::DEFAULT_BURST_SIZE};
+     // Flag set by on_time_response() when burst completes, consumed by loop()
+     bool pending_burst_completed_{false};
++    uint8_t consecutive_failures_{0};
++    bool time_sync_lost_{false};
+ };
+
+ }  // namespace sendspin

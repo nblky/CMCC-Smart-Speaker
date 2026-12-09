@@ -1,0 +1,29 @@
+Subject: [PATCH] avrcp: Advertise volume before remote role discovery
+
+When the phone asks for capabilities without an AVRCP controller
+record, the volume notification still needs to be advertised. Use
+the AVRCP default until an A2DP transport has a volume.
+
+Based on upstream 2048cc6a2737e08996ffba8b2f1d8b0bfc6ecce9.
+
+--- a/profiles/audio/avrcp.c
++++ b/profiles/audio/avrcp.c
+@@ -1674,7 +1674,7 @@
+ 	case AVRCP_EVENT_VOLUME_CHANGED:
+ 		volume = media_transport_get_device_volume(dev);
+ 		if (volume < 0)
+-			goto err;
++			volume = 127;
+ 
+ 		pdu->params[1] = volume;
+ 		len = 2;
+@@ -4328,6 +4328,9 @@
+ 
+ static void session_init_control(struct avrcp *session)
+ {
++	/* Advertise volume before the remote SDP roles have been resolved. */
++	session->supported_events |= 1 << AVRCP_EVENT_VOLUME_CHANGED;
++
+ 	session->passthrough_id = avctp_register_passthrough_handler(
+ 							session->conn,
+ 							handle_passthrough,

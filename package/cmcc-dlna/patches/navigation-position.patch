@@ -1,0 +1,390 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -76,9 +76,10 @@
+ 	TRANSPORT_CMD_STOP,
+ 	TRANSPORT_CMD_SETNEXTAVTRANSPORTURI,
+ 
++	TRANSPORT_CMD_NEXT,
++	TRANSPORT_CMD_PREVIOUS,
++
+ 	// Not implemented
+-	//TRANSPORT_CMD_NEXT,
+-	//TRANSPORT_CMD_PREVIOUS,
+ 	//TRANSPORT_CMD_SETPLAYMODE,
+ 	//TRANSPORT_CMD_RECORD,
+ 	//TRANSPORT_CMD_SETRECORDQUALITYMODE,
+@@ -397,8 +398,8 @@
+ 	[TRANSPORT_CMD_SETNEXTAVTRANSPORTURI] =     arguments_setnextavtransporturi,
+ 
+ 	//[TRANSPORT_CMD_RECORD] =                    arguments_record,
+-	//[TRANSPORT_CMD_NEXT] =                      arguments_next,
+-	//[TRANSPORT_CMD_PREVIOUS] =                  arguments_previous,
++	[TRANSPORT_CMD_NEXT] =                      arguments_stop,  /* InstanceID only */
++	[TRANSPORT_CMD_PREVIOUS] =                  arguments_stop,  /* InstanceID only */
+ 	//[TRANSPORT_CMD_SETPLAYMODE] =               arguments_setplaymode,
+ 	//[TRANSPORT_CMD_SETRECORDQUALITYMODE] =      arguments_setrecordqualitymode,
+ 	[TRANSPORT_CMD_COUNT] =	NULL
+@@ -561,6 +562,33 @@
+ 	replace_var(TRANSPORT_VAR_CUR_TRACK_META, meta);
+ }
+ 
++struct track_entry {
++	char *uri;
++	char *meta;
++};
++static GQueue history, upcoming;
++
++static void free_entry(gpointer data)
++{
++	struct track_entry *entry = data;
++	g_free(entry->uri);
++	g_free(entry->meta);
++	g_free(entry);
++}
++
++static void remember_track(GQueue *queue, const char *uri, const char *meta)
++{
++	if (!*uri) return;
++	struct track_entry *entry = g_new(struct track_entry, 1);
++	entry->uri = g_strdup(uri);
++	entry->meta = g_strdup(meta);
++	g_queue_push_head(queue, entry);
++	if (queue->length > 8)
++		free_entry(g_queue_pop_tail(queue));
++}
++
++static void update_transport_actions(void);
++
+ static void change_transport_state(enum transport_state new_state) {
+ 	if (new_state == TRANSPORT_STOPPED) {
+ 		++seek_generation;
+@@ -577,12 +605,14 @@
+ 	transport_state_ = new_state;
+ 	assert(new_state >= TRANSPORT_STOPPED
+ 	       && new_state < TRANSPORT_NO_MEDIA_PRESENT);
+-	if (!replace_var(TRANSPORT_VAR_TRANSPORT_STATE,
+-			 transport_states[new_state])) {
+-		return;  // no change.
+-	}
++	replace_var(TRANSPORT_VAR_TRANSPORT_STATE, transport_states[new_state]);
++	update_transport_actions();
++}
++
++static void update_transport_actions(void)
++{
+ 	const char *available_actions = NULL;
+-	switch (new_state) {
++	switch (transport_state_) {
+ 	case TRANSPORT_STOPPED:
+ 		if (strlen(get_var(TRANSPORT_VAR_AV_URI)) == 0) {
+ 			available_actions = "PLAY";
+@@ -604,8 +634,10 @@
+ 		break;
+ 	}
+ 	if (available_actions) {
+-		replace_var(TRANSPORT_VAR_CUR_TRANSPORT_ACTIONS,
+-			    available_actions);
++		char actions[64];
++		g_snprintf(actions, sizeof(actions), "%s%s%s", available_actions,
++			upcoming.head ? ",NEXT" : "", history.head ? ",PREVIOUS" : "");
++		replace_var(TRANSPORT_VAR_CUR_TRANSPORT_ACTIONS, actions);
+ 	}
+ }
+ 
+@@ -636,8 +668,11 @@
+ 	return -1;
+ }
+ 
+-static void set_next_track(const char *uri, const char *meta)
+-{
++static void publish_upcoming(void)
++{
++	const struct track_entry *next = g_queue_peek_head(&upcoming);
++	const char *uri = next ? next->uri : "";
++	const char *meta = next ? next->meta : "";
+ 	output_set_next_uri(uri);
+ 	replace_var(TRANSPORT_VAR_NEXT_AV_URI, uri);
+ 	replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, meta);
+@@ -665,6 +700,20 @@
+ 		snd_pcm_close(handoff_mixer);
+ 		handoff_mixer = NULL;
+ 	}
++}
++
++static void select_track(const char *uri, const char *meta)
++{
++	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
++	replace_var(TRANSPORT_VAR_REL_TIME_POS, kZeroTime);
++	replace_var(TRANSPORT_VAR_ABS_TIME_POS, kZeroTime);
++	replace_var(TRANSPORT_VAR_CUR_TRACK_DUR, kZeroTime);
++	replace_var(TRANSPORT_VAR_CUR_MEDIA_DUR, kZeroTime);
++	replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "OK");
++
++	output_set_uri(uri, requires_meta_update ? update_meta_from_stream : NULL);
++	replace_current_uri_and_meta(uri, meta);
++	change_transport_state(TRANSPORT_STOPPED);
+ }
+ 
+ static int set_avtransport_uri(struct action_event *event)
+@@ -704,19 +753,15 @@
+ 		handoff_deadline.tv_sec = until / G_TIME_SPAN_SECOND;
+ 		handoff_deadline.tv_nsec = (until % G_TIME_SPAN_SECOND) * 1000;
+ 	}
++	if (!*uri || !peer || source_peer != peer) {
++		g_queue_clear_full(&history, free_entry);
++	} else if (strcmp(uri, get_var(TRANSPORT_VAR_AV_URI)) != 0) {
++		remember_track(&history, get_var(TRANSPORT_VAR_AV_URI), get_var(TRANSPORT_VAR_AV_URI_META));
++	}
+ 	source_peer = *uri ? peer : 0;
+-	/* An explicitly replaced current source starts a new playback sequence. */
+-	set_next_track("", "");
+-	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
+-	replace_var(TRANSPORT_VAR_REL_TIME_POS, kZeroTime);
+-	replace_var(TRANSPORT_VAR_ABS_TIME_POS, kZeroTime);
+-	replace_var(TRANSPORT_VAR_CUR_TRACK_DUR, kZeroTime);
+-	replace_var(TRANSPORT_VAR_CUR_MEDIA_DUR, kZeroTime);
+-	replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "OK");
+-
+-	output_set_uri(uri, requires_meta_update ? update_meta_from_stream : NULL);
+-	replace_current_uri_and_meta(uri, meta);
+-	change_transport_state(TRANSPORT_STOPPED);
++	g_queue_clear_full(&upcoming, free_entry);
++	publish_upcoming();
++	select_track(uri, meta);
+ 	if (resume) {
+ 		if (start_cast() != 0) {
+ 			replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "ERROR_OCCURRED");
+@@ -750,10 +795,54 @@
+ 	if (!next_uri_meta) return -1;
+ 	service_lock();
+ 
+-	set_next_track(next_uri, next_uri_meta);
++	g_queue_clear_full(&upcoming, free_entry);
++	remember_track(&upcoming, next_uri, next_uri_meta);
++	publish_upcoming();
++	update_transport_actions();
+ 	service_unlock();
+ 	return 0;
+ }
++
++static int skip_track(struct action_event *event, gboolean forward)
++{
++	if (!has_instance_id(event)) return -1;
++	service_lock();
++	GQueue *from = forward ? &upcoming : &history;
++	enum transport_state state = transport_state_;
++	if (!from->head) {
++		upnp_set_error(event, UPNP_TRANSPORT_E_TRANSITION_NA, "No track in that direction");
++		service_unlock();
++		return -1;
++	}
++	if (state == TRANSPORT_PLAYING || state == TRANSPORT_PAUSED_PLAYBACK)
++		hold_speaker_for_replacement();
++	if (output_stop() != 0) {
++		upnp_set_error(event, 704, "Could not stop previous source");
++		service_unlock();
++		return -1;
++	}
++	cancel_pending_play();
++	remember_track(forward ? &history : &upcoming,
++		get_var(TRANSPORT_VAR_AV_URI), get_var(TRANSPORT_VAR_AV_URI_META));
++	struct track_entry *track = g_queue_pop_head(from);
++	select_track(track->uri, track->meta);
++	free_entry(track);
++	publish_upcoming();
++	int rc = 0;
++	if (state == TRANSPORT_PLAYING) {
++		rc = start_cast();
++		if (rc != 0) {
++			replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "ERROR_OCCURRED");
++			upnp_set_error(event, 704, "Could not play selected track");
++		}
++	}
++	if (rc == 0) change_transport_state(state);
++	service_unlock();
++	return rc;
++}
++
++static int next(struct action_event *event) { return skip_track(event, TRUE); }
++static int previous(struct action_event *event) { return skip_track(event, FALSE); }
+ 
+ static int get_transport_info(struct action_event *event)
+ {
+@@ -812,13 +901,21 @@
+ }
+ 
+ static gint64 parse_upnp_time(const char *time_string) {
+-	int hour = 0;
+-	int minute = 0;
+-	int second = 0;
+-	sscanf(time_string, "%d:%02d:%02d", &hour, &minute, &second);
+-	const gint64 seconds = (hour * 3600 + minute * 60 + second);
+-	const gint64 one_sec_unit = 1000000000LL;
+-	return one_sec_unit * seconds;
++	unsigned int hour, minute, second;
++	int used = 0;
++	if (sscanf(time_string, "%7u:%2u:%2u%n", &hour, &minute, &second, &used) != 3 ||
++	    minute > 59 || second > 59 || hour > 2500000) return -1;
++	const char *p = time_string + used;
++	gint64 nanos = ((gint64)hour * 3600 + minute * 60 + second) * 1000000000;
++	if (*p == '.') {
++		if (!g_ascii_isdigit(*++p)) return -1;
++		int place = 100000000;
++		while (g_ascii_isdigit(*p)) {
++			nanos += (*p++ - '0') * place;
++			place /= 10;
++		}
++	}
++	return *p ? -1 : nanos;
+ }
+ 
+ // We constantly update the track time to event about it to our clients.
+@@ -855,18 +952,29 @@
+ 		return -1;
+ 	}
+ 
+-	upnp_append_variable(event, TRANSPORT_VAR_CUR_TRACK, "Track");
+-	upnp_append_variable(event, TRANSPORT_VAR_CUR_TRACK_DUR,
+-			     "TrackDuration");
+-	upnp_append_variable(event, TRANSPORT_VAR_CUR_TRACK_META,
+-			     "TrackMetaData");
+-	upnp_append_variable(event, TRANSPORT_VAR_CUR_TRACK_URI, "TrackURI");
+-	upnp_append_variable(event, TRANSPORT_VAR_REL_TIME_POS, "RelTime");
+-	upnp_append_variable(event, TRANSPORT_VAR_ABS_TIME_POS, "AbsTime");
+-	upnp_append_variable(event, TRANSPORT_VAR_REL_CTR_POS, "RelCount");
+-	upnp_append_variable(event, TRANSPORT_VAR_ABS_CTR_POS, "AbsCount");
+-
+-	return 0;
++	service_lock();
++	char precise[40];
++	const char *relative = get_var(TRANSPORT_VAR_REL_TIME_POS);
++	const char *absolute = get_var(TRANSPORT_VAR_ABS_TIME_POS);
++	gint64 duration, position;
++	if ((transport_state_ == TRANSPORT_PLAYING || transport_state_ == TRANSPORT_PAUSED_PLAYBACK)
++	    && output_get_position(&duration, &position) == 0 && position >= 0) {
++		char seconds[32];
++		print_upnp_time(seconds, sizeof(seconds), position);
++		g_snprintf(precise, sizeof(precise), "%s.%03d", seconds,
++			   (int)((position / 1000000) % 1000));
++		relative = absolute = precise;
++	}
++	int rc = upnp_add_response(event, "Track", get_var(TRANSPORT_VAR_CUR_TRACK));
++	if (!rc) rc = upnp_add_response(event, "TrackDuration", get_var(TRANSPORT_VAR_CUR_TRACK_DUR));
++	if (!rc) rc = upnp_add_response(event, "TrackMetaData", get_var(TRANSPORT_VAR_CUR_TRACK_META));
++	if (!rc) rc = upnp_add_response(event, "TrackURI", get_var(TRANSPORT_VAR_CUR_TRACK_URI));
++	if (!rc) rc = upnp_add_response(event, "RelTime", relative);
++	if (!rc) rc = upnp_add_response(event, "AbsTime", absolute);
++	if (!rc) rc = upnp_add_response(event, "RelCount", get_var(TRANSPORT_VAR_REL_CTR_POS));
++	if (!rc) rc = upnp_add_response(event, "AbsCount", get_var(TRANSPORT_VAR_ABS_CTR_POS));
++	service_unlock();
++	return rc;
+ }
+ 
+ static int get_device_caps(struct action_event *event)
+@@ -921,6 +1029,7 @@
+ 		change_transport_state(TRANSPORT_STOPPED);
+ 		break;
+ 	case PLAY_STOPPED:
++		remember_track(&history, get_var(TRANSPORT_VAR_AV_URI), get_var(TRANSPORT_VAR_AV_URI_META));
+ 		output_stop();
+ 		replace_transport_uri_and_meta("", "");
+ 		replace_current_uri_and_meta("", "");
+@@ -930,12 +1039,16 @@
+ 	case PLAY_STARTED_NEXT_STREAM: {
+ 		opening_seek.until_us = 0;
+ 		++seek_generation;
+-		const char *av_uri = get_var(TRANSPORT_VAR_NEXT_AV_URI);
+-		const char *av_meta = get_var(TRANSPORT_VAR_NEXT_AV_URI_META);
++		struct track_entry *track = g_queue_pop_head(&upcoming);
++		if (!track) break;
++		remember_track(&history, get_var(TRANSPORT_VAR_AV_URI), get_var(TRANSPORT_VAR_AV_URI_META));
++		const char *av_uri = track->uri;
++		const char *av_meta = track->meta;
+ 		replace_transport_uri_and_meta(av_uri, av_meta);
+ 		replace_current_uri_and_meta(av_uri, av_meta);
+-		replace_var(TRANSPORT_VAR_NEXT_AV_URI, "");
+-		replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, "");
++		free_entry(track);
++		publish_upcoming();
++		update_transport_actions();
+ 		break;
+ 	}
+ 	}
+@@ -1072,10 +1185,13 @@
+ 		const char *target = upnp_get_string(event, "Target");
+ 		if (!target) return -1;
+ 		gint64 nanos = parse_upnp_time(target);
++		if (nanos < 0) {
++			upnp_set_error(event, 711, "Invalid seek target");
++			return -1;
++		}
+ 		const in_addr_t peer = controller_address(event);
+ 		service_lock();
+-		const gboolean opening = peer && g_get_monotonic_time() < opening_seek.until_us
+-			&& strspn(target, "0123456789:") == strlen(target);
++		const gboolean opening = peer && g_get_monotonic_time() < opening_seek.until_us;
+ 		if (opening && opening_seek.target_ns == nanos &&
+ 		    opening_seek.peer == peer) {
+ 			gint64 duration, pos;
+@@ -1125,8 +1241,8 @@
+ 	[TRANSPORT_CMD_SETNEXTAVTRANSPORTURI] =     {"SetNextAVTransportURI", set_next_avtransport_uri},
+ 
+ 	//[TRANSPORT_CMD_RECORD] =                    {"Record", NULL},	/* optional */
+-	//[TRANSPORT_CMD_NEXT] =                      {"Next", next},
+-	//[TRANSPORT_CMD_PREVIOUS] =                  {"Previous", previous},
++	[TRANSPORT_CMD_NEXT] =                      {"Next", next},
++	[TRANSPORT_CMD_PREVIOUS] =                  {"Previous", previous},
+ 	//[TRANSPORT_CMD_SETPLAYMODE] =               {"SetPlayMode", NULL},	/* optional */
+ 	//[TRANSPORT_CMD_SETRECORDQUALITYMODE] =      {"SetRecordQualityMode", NULL},	/* optional */
+ 
+--- a/src/output_gstreamer.c
++++ b/src/output_gstreamer.c
+@@ -139,6 +139,8 @@
+ 	gint64 position;
+ };
+ static struct track_time_info last_known_time_ = {0, 0};
++/* A flushing seek can succeed before the sink has a clock for the new segment. */
++static gboolean waiting_for_seek_position;
+ 
+ static GstState get_current_player_state() {
+ 	GstState state = GST_STATE_PLAYING;
+@@ -206,6 +208,7 @@
+ }
+ 
+ static int output_gstreamer_stop(void) {
++	waiting_for_seek_position = FALSE;
+ 	cancel_start_timer();
+ 	if (gst_element_set_state(player_, GST_STATE_NULL) ==
+ 	    GST_STATE_CHANGE_FAILURE) {
+@@ -238,6 +241,10 @@
+ 	}
+ 	gboolean sought = gst_element_seek_simple(player_, GST_FORMAT_TIME,
+ 						  GST_SEEK_FLAG_FLUSH, position_nanos);
++	if (sought) {
++		last_known_time_.position = position_nanos;
++		waiting_for_seek_position = position_nanos > 0;
++	}
+ 	if (start_timer) {
+ 		cancel_start_timer();
+ 		if (gst_element_set_state(player_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
+@@ -261,6 +268,7 @@
+ 	free(gsuri_);
+ 	gsuri_ = (uri && *uri) ? strdup(uri) : NULL;
+ 	meta_update_callback_ = meta_cb;
++	waiting_for_seek_position = FALSE;
+ 	last_known_time_ = (struct track_time_info){0, 0};
+ 	SongMetaData_clear(&song_meta_);
+ 
+@@ -533,8 +541,11 @@
+ 	gint64 value;
+ 	if (gst_element_query_duration(player_, GST_FORMAT_TIME, &value) && value >= 0)
+ 		last_known_time_.duration = *track_duration = value;
+-	if (gst_element_query_position(player_, GST_FORMAT_TIME, &value) && value >= 0)
++	if (gst_element_query_position(player_, GST_FORMAT_TIME, &value) && value >= 0
++	    && !(waiting_for_seek_position && value == 0)) {
++		waiting_for_seek_position = FALSE;
+ 		last_known_time_.position = *track_pos = value;
++	}
+ 	return 0;
+ }
+ 

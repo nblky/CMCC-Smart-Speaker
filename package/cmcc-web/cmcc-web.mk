@@ -1,0 +1,23 @@
+CMCC_WEB_VERSION = 1
+CMCC_WEB_SITE = $(BR2_EXTERNAL_CMCC_SPEAKER_PATH)/app/webui
+CMCC_WEB_SITE_METHOD = local
+CMCC_WEB_LICENSE = GPL-2.0
+CMCC_WEB_LICENSE_FILES = COPYING
+CMCC_WEB_GOMOD = cmcc-sl1/webui
+CMCC_WEB_GO_ENV = CGO_ENABLED=0
+CMCC_WEB_LDFLAGS = -s -w
+
+define CMCC_WEB_VENDOR_MODULES
+	cd $(@D) && $(HOST_GO_COMMON_ENV) GOFLAGS= GOPROXY=https://proxy.golang.org \
+		$(GO_BIN) mod vendor
+endef
+CMCC_WEB_POST_RSYNC_HOOKS += CMCC_WEB_VENDOR_MODULES
+
+define CMCC_WEB_INSTALL_TARGET_CMDS
+	$(INSTALL) -D -m 0755 $(@D)/bin/cmcc-web $(TARGET_DIR)/usr/bin/cmcc-web
+	for script in dhcp dhcp-client network-time; do \
+		$(INSTALL) -D -m 0755 $(@D)/$$script $(TARGET_DIR)/opt/sl1-web/$$script; \
+	done
+endef
+
+$(eval $(golang-package))

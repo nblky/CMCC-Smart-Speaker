@@ -1,0 +1,6 @@
+config BR2_PACKAGE_CMCC_WEB
+	bool "CMCC speaker web interface"
+	depends on BR2_PACKAGE_HOST_GO_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_GO
+	help
+	  Shared management interface for CMCC smart speakers.

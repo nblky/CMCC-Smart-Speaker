@@ -1,0 +1,77 @@
+SL1 AirPlay receiver build, Shairport Sync 5.6.3
+
+Apply with patch -p1 in the upstream source directory. Copy
+firmware/airplay/sl1-airplay-volume.h and firmware/voice/sl1-volume.h
+into that directory before compiling. The SL1 receiver uses
+general.ignore_volume_control with media_speaker applying the shared
+0–100 gain curve. The optional sl1_factory profile is for other outputs.
+
+--- a/common.h
++++ b/common.h
+@@ -77,6 +77,7 @@
+   VCP_standard = 0,
+   VCP_flat,
+   VCP_dasl_tapered,
++  VCP_sl1_factory,
+ } volume_control_profile_type;
+ 
+ typedef enum {
+--- a/shairport.c
++++ b/shairport.c
+@@ -1073,9 +1073,11 @@
+           config.volume_control_profile = VCP_flat;
+         else if (strcasecmp(str, "dasl_tapered") == 0)
+           config.volume_control_profile = VCP_dasl_tapered;
++        else if (strcasecmp(str, "sl1_factory") == 0)
++          config.volume_control_profile = VCP_sl1_factory;
+         else
+           die("Invalid volume_control_profile choice \"%s\". It should be \"standard\" (default), "
+-              "\"dasl_tapered\", or \"flat\"",
++              "\"dasl_tapered\", \"flat\", or \"sl1_factory\"",
+               str);
+       }
+ 
+--- a/dbus/dbus-service.c
++++ b/dbus/dbus-service.c
+@@ -1012,7 +1012,9 @@
+   } else {
+     shairport_sync_set_interpolation(SHAIRPORT_SYNC(shairportSyncSkeleton), "Soxr");
+   }
+-  if (config.volume_control_profile == VCP_standard)
++  if (config.volume_control_profile == VCP_sl1_factory)
++    shairport_sync_set_volume_control_profile(SHAIRPORT_SYNC(shairportSyncSkeleton), "sl1_factory");
++  else if (config.volume_control_profile == VCP_standard)
+     shairport_sync_set_volume_control_profile(SHAIRPORT_SYNC(shairportSyncSkeleton), "Standard");
+   else if (config.volume_control_profile == VCP_dasl_tapered)
+     shairport_sync_set_volume_control_profile(SHAIRPORT_SYNC(shairportSyncSkeleton), "DASL");
+--- a/player.c
++++ b/player.c
+@@ -92,6 +92,7 @@
+ #include "common.h"
+ #include "mdns/mdns.h"
+ #include "player.h"
++#include "sl1-airplay-volume.h"
+ #include "rtp.h"
+ #include "rtsp.h"
+ 
+@@ -5287,7 +5288,8 @@
+   // if it's both, we haven't decided whether hw or sw should be on top
+   // we have to consider the settings ignore_volume_control and mute.
+ 
+-  if (airplay_volume == -144.0) {
++  if (airplay_volume == -144.0 ||
++      (config.volume_control_profile == VCP_sl1_factory && !(airplay_volume > -30.0 && airplay_volume <= 0.0))) {
+     // only mute if you're not ignoring the volume control
+     if (config.ignore_volume_control == 0) {
+       if ((config.output->mute) && (config.output->mute(1) == 0))
+@@ -5330,7 +5332,9 @@
+     double scaled_attenuation = max_db;
+     if (config.ignore_volume_control == 0) {
+ 
+-      if (config.volume_control_profile == VCP_standard)
++      if (config.volume_control_profile == VCP_sl1_factory)
++        scaled_attenuation = sl1_factory_attenuation(airplay_volume, max_db, min_db);
++      else if (config.volume_control_profile == VCP_standard)
+         scaled_attenuation = vol2attn(airplay_volume, max_db, min_db); // no cancellation points
+       else if (config.volume_control_profile == VCP_flat)
+         scaled_attenuation =

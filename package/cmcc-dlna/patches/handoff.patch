@@ -1,0 +1,62 @@
+--- a/src/variable-container.c
++++ b/src/variable-container.c
+@@ -199,7 +199,12 @@
+ 						   toplevel,
+ 						   "InstanceID", "val", "0");
+ 	}
+-	struct xmlelement *xml_value;
++	/* LastChange carries the final value of each variable for this instance. */
++	struct xmlelement *xml_value = find_element_in_element(builder->instance_element, name);
++	if (xml_value != NULL) {
++		xmlelement_set_attribute(builder->change_event_doc, xml_value, "val", value);
++		return;
++	}
+ 	xml_value = add_attributevalue_element(builder->change_event_doc,
+ 					       builder->instance_element,
+ 					       name, "val", value);
+@@ -344,8 +349,6 @@
+ }
+ 
+ // The actual callback collecting changes by building an <Event/> XML document.
+-// This is not very robust if in the same transaction, we get the same variable
+-// changed twice -- it emits two changes.
+ static void UPnPLastChangeCollector_callback(void *userdata,
+ 					     int var_num, const char *var_name,
+ 					     const char *old_value,
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -596,6 +596,13 @@
+ 	return -1;
+ }
+ 
++static void set_next_track(const char *uri, const char *meta)
++{
++	output_set_next_uri(uri);
++	replace_var(TRANSPORT_VAR_NEXT_AV_URI, uri);
++	replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, meta);
++}
++
+ static int set_avtransport_uri(struct action_event *event)
+ {
+ 	if (!has_instance_id(event)) {
+@@ -620,6 +627,8 @@
+ 		service_unlock();
+ 		return -1;
+ 	}
++	/* An explicitly replaced current source starts a new playback sequence. */
++	set_next_track("", "");
+ 	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
+ 	replace_var(TRANSPORT_VAR_REL_TIME_POS, kZeroTime);
+ 	replace_var(TRANSPORT_VAR_ABS_TIME_POS, kZeroTime);
+@@ -663,10 +672,7 @@
+ 	if (!next_uri_meta) return -1;
+ 	service_lock();
+ 
+-	output_set_next_uri(next_uri);
+-	replace_var(TRANSPORT_VAR_NEXT_AV_URI, next_uri);
+-
+-	replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, next_uri_meta);
++	set_next_track(next_uri, next_uri_meta);
+ 	service_unlock();
+ 	return 0;
+ }

@@ -1,0 +1,141 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/LedRing.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/LedRing.cpp
+@@ -1,6 +1,9 @@
+ #include "tr/LedRing.h"
+ 
++#include <cstdio>
++#include <mutex>
+ #include <string>
++#include <unistd.h>
+ #include <utility>
+ 
+ #include "tr/DeviceEffects.h"
+@@ -12,6 +15,19 @@
+ 
+ constexpr const char* kTag    = "led";
+ constexpr const char* kAnimDir = "/usr/share/thirdreality/animation/";
++
++constexpr char kVoiceState[] = "/run/cmcc-ha-data/voice-state";
++constexpr char kPendingVoiceState[] = "/run/cmcc-ha-data/voice-state.new";
++std::mutex board_voice_mutex;
++
++void PublishBoardVoiceState(const char* phase) {
++    std::lock_guard lock(board_voice_mutex);
++    auto* file = std::fopen(kPendingVoiceState, "w");
++    if (!file) return;
++    const bool written = std::fputs(phase, file) >= 0;
++    if (std::fclose(file) == 0 && written)
++        std::rename(kPendingVoiceState, kVoiceState);
++}
+ 
+ const char* AnimationFor(LedState s) {
+     switch (s) {
+@@ -51,7 +67,26 @@
+     QueueLedAnimation(to_idle, std::move(array_arg), false, false);
+ }
+ 
++void ClearBoardVoiceState() {
++    std::lock_guard lock(board_voice_mutex);
++    unlink(kVoiceState);
++    unlink(kPendingVoiceState);
++}
++
+ void Show(LedState state) {
++    if (access("/run/cmcc-ha", F_OK) == 0) {
++        switch (state) {
++            case LedState::Listening: PublishBoardVoiceState("listening"); break;
++            case LedState::Thinking: PublishBoardVoiceState("thinking"); break;
++            case LedState::Speaking: PublishBoardVoiceState("speaking"); break;
++            case LedState::Error: PublishBoardVoiceState("error"); break;
++            case LedState::Idle:
++            case LedState::Muted:
++            case LedState::Unmuted: PublishBoardVoiceState("idle"); break;
++        }
++        return;
++    }
++
+     const char* anim_name = AnimationFor(state);
+     if (anim_name == nullptr) {
+         LVA_LOGW(kTag, "unknown LED state");
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/LedRing.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/LedRing.h
+@@ -17,6 +17,7 @@
+ };
+ 
+ void Show(LedState state);
++void ClearBoardVoiceState();
+ void ShowAnimations(bool to_idle, const std::vector<std::string>& paths);
+ 
+ // Brief volume feedback, coalesced/throttled on the background worker.
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+@@ -28,6 +28,7 @@
+ #include "sendspin/SendspinHub.h"
+ #include "tr/ControlListener.h"
+ #include "tr/DeviceEffects.h"
++#include "tr/LedRing.h"
+ #include "tr/MicMuteGpio.h"
+ #include "tr/ModelDownloader.h"
+ #include "tr/SoundConfWatcher.h"
+@@ -98,6 +99,8 @@
+         StartVoice();
+         StartWakeDetection();
+         RegisterRuntime();
++        if (access("/run/cmcc-ha", F_OK) == 0)
++            lva::tr::Show(lva::tr::LedState::Idle);
+         const int rc = server->Run();
+         Shutdown();
+         return rc;
+@@ -159,6 +162,7 @@
+     supervisor.reset();
+     if (!state.StopPreferencesWriter())
+         LVA_LOGW(kTag, "final preferences flush failed; latest changes may not be saved");
++    lva::tr::ClearBoardVoiceState();
+     lva::tr::StopDeviceEffects();
+     // Remaining owners are destroyed normally after all producers have stopped.
+     const int signo = ShutdownSignal();
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+@@ -24,7 +24,10 @@
+     {
+         std::vector<std::string> ids;
+         for (const auto& slot : state.preferences.active_wake_words) {
+-            if (slot.has_value() && !slot->empty()) ids.push_back(*slot);
++            if (!slot.has_value() || slot->empty()) continue;
++            if (*slot == lva::audio::WakeWordEngine::kFactoryModelId ||
++                std::filesystem::is_regular_file(wakeword_dir / (*slot + ".json")))
++                ids.push_back(*slot);
+         }
+         if (ids.empty()) {
+             const std::string& list = cli.wakeword_models;
+@@ -84,11 +87,10 @@
+         // The stop model only exists for microWakeWord.
+         const std::filesystem::path micro_dir = "/usr/share/thirdreality/wakewords/microwakeword";
+         const auto stop_json = micro_dir / "stop.json";
+-        auto stop_model = lva::audio::MicroWakeWord::FromConfig(stop_json);
+-        if (stop_model && stop_model->Ok()) {
+-            wakeword_engine->AddModel(std::move(stop_model));
+-        } else {
+-            LVA_LOGW(kTag, "stop word model not loaded");
++        if (std::filesystem::is_regular_file(stop_json)) {
++            auto stop_model = lva::audio::MicroWakeWord::FromConfig(stop_json);
++            if (stop_model && stop_model->Ok())
++                wakeword_engine->AddModel(std::move(stop_model));
+         }
+     }
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -1485,6 +1485,12 @@
+             for (int i = 0; i < cfg_req.external_wake_words_size(); ++i) {
+                 const auto& eww = cfg_req.external_wake_words(i);
+                 if (eww.id() == lva::audio::WakeWordEngine::kFactoryModelId) continue;
++                if (engine_.FactoryModelAvailable()) {
++                    const auto& languages = eww.trained_languages();
++                    if (std::none_of(languages.begin(), languages.end(),
++                        [](const auto& lang) { return lang == "zh" || lang.starts_with("zh-"); }))
++                        continue;
++                }
+                 if (eww.model_type() != "micro") {
+                     LVA_LOGD(kTag, "skipping external wake word '%s' "
+                                    "(type=%s, not micro)",

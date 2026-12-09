@@ -1,0 +1,68 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -38,6 +38,7 @@
+ #include <assert.h>
+ #include <errno.h>
+ #include <netinet/in.h>
++#include <alsa/asoundlib.h>
+ 
+ #include <glib.h>
+ 
+@@ -642,6 +643,30 @@
+ 	replace_var(TRANSPORT_VAR_NEXT_AV_URI_META, meta);
+ }
+ 
++/* Keep the already-active dmix slave open while playbin releases the old
++ * decoder and opens the next one. The normal transport tick bounds its life. */
++static snd_pcm_t *handoff_mixer;
++static gint64 mixer_deadline;
++
++static void hold_speaker_for_replacement(void)
++{
++	const char *mix = getenv("SL1_DLNA_HANDOFF_PCM");
++	if (!mix || !*mix)
++		return;
++	if (!handoff_mixer && snd_pcm_open(&handoff_mixer, mix, SND_PCM_STREAM_PLAYBACK,
++					  SND_PCM_NONBLOCK) < 0)
++		return;
++	mixer_deadline = g_get_monotonic_time() + 2500 * G_TIME_SPAN_MILLISECOND;
++}
++
++static void release_handoff_mixer(void)
++{
++	if (handoff_mixer) {
++		snd_pcm_close(handoff_mixer);
++		handoff_mixer = NULL;
++	}
++}
++
+ static int set_avtransport_uri(struct action_event *event)
+ {
+ 	if (!has_instance_id(event)) {
+@@ -661,6 +686,9 @@
+ 	service_lock();
+ 	// Transport URI/Meta set now, current URI/Meta when it starts playing.
+ 	int resume = transport_state_ == TRANSPORT_PLAYING && *uri;
++	if (*uri && (transport_state_ == TRANSPORT_PLAYING ||
++		     transport_state_ == TRANSPORT_PAUSED_PLAYBACK))
++		hold_speaker_for_replacement();
+ 	if (output_stop() != 0) {
+ 		upnp_set_error(event, 704, "Could not stop previous source");
+ 		service_unlock();
+@@ -800,6 +828,8 @@
+ 	for (;;) {
+ 		usleep(250000);
+ 		service_lock();
++		if (handoff_mixer && g_get_monotonic_time() >= mixer_deadline)
++			release_handoff_mixer();
+ 		if (cast_lease >= 0 && !sl1_cast_wanted(cast_lease, SL1_DLNA)) {
+ 			if (output_stop() == 0)
+ 				change_transport_state(TRANSPORT_STOPPED);
+@@ -855,6 +885,7 @@
+ 	}
+ 
+ 	service_lock();
++	release_handoff_mixer();
+ 	cancel_pending_play();
+ 	switch (transport_state_) {
+ 	case TRANSPORT_STOPPED:

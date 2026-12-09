@@ -1,0 +1,8 @@
+config BR2_PACKAGE_CMCC_FACTORY_WAKE
+	bool "CMCC-S1 factory wake word"
+	depends on BR2_aarch64
+	depends on BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP
+	help
+	  Recognize the factory CMCC-S1 wake word using its original
+	  ARM hard-float engine. Requires the Linux AArch32 compatibility
+	  option and assets imported from a CMCC-S1 factory backup.

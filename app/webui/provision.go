@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: GPL-2.0-only
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+const setupAddr = "192.168.76.1"
+const setupProgram = "/opt/sl1-web/provision-ap"
+const s1SetupProgram = "/opt/sl1-web/s1-provision-ap"
+const setupReady = "/run/sl1-setup-ap/ready"
+
+var s1Provision struct {
+	sync.Mutex
+	networks []map[string]any
+	result   string
+	deadline *time.Timer
+}
+
+func setupClient(r *http.Request) bool {
+	local, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	peer, _, err := net.SplitHostPort(r.RemoteAddr)
+	ip := net.ParseIP(peer).To4()
+	return ok && err == nil && local.IP.Equal(net.ParseIP(setupAddr)) && ip != nil &&
+		ip[0] == 192 && ip[1] == 168 && ip[2] == 76 && exists(setupReady)
+}
+
+// The AP and station share one radio. Restore the AP if joining the new
+// network fails, including when submission came over the USB cable.
+func switchWifi(ssid, pass string) error {
+	if !exists(setupReady) {
+		return joinWifi(ssid, pass)
+	}
+	program := setupProgram
+	if model == "CMCC-S1" {
+		program = s1SetupProgram
+	}
+	if _, err := command(15, program, "stop"); err != nil {
+		return err
+	}
+	if err := joinWifi(ssid, pass); err != nil {
+		if _, restoreErr := command(15, program, "start"); restoreErr != nil {
+			log.Print("could not restore setup AP")
+		}
+		return err
+	}
+	return nil
+}
+
+func startS1Provisioning() error {
+	if !radioMu.TryLock() {
+		return errors.New("radio busy")
+	}
+	defer radioMu.Unlock()
+	if exists(setupReady) {
+		return nil
+	}
+	if wlanSwitchPath() != "" {
+		if err := setStationRadio(true); err != nil {
+			return err
+		}
+	}
+	networks, _ := scanWifi()
+	if _, err := command(15, s1SetupProgram, "start"); err != nil {
+		return err
+	}
+	s1Provision.Lock()
+	s1Provision.networks = networks
+	s1Provision.result = ""
+	if s1Provision.deadline != nil {
+		s1Provision.deadline.Stop()
+	}
+	s1Provision.deadline = time.AfterFunc(10*time.Minute, func() {
+		radioMu.Lock()
+		defer radioMu.Unlock()
+		if exists(setupReady) {
+			if _, err := command(15, s1SetupProgram, "stop"); err != nil {
+				log.Printf("S1 setup AP timeout: %v", err)
+			}
+		}
+	})
+	s1Provision.Unlock()
+	playS1Prompt("start_networking")
+	return nil
+}
+
+func serveS1Provision(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+	if r.Host != setupAddr {
+		if r.Method == "GET" || r.Method == "HEAD" {
+			http.Redirect(w, r, "http://"+setupAddr+"/", http.StatusFound)
+		} else {
+			fail(w, 403, "invalid origin")
+		}
+		return
+	}
+	switch {
+	case (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/" || r.URL.Path == "/s1-provision.js"):
+		name := "s1-provision.html"
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if r.URL.Path == "/s1-provision.js" {
+			name = "s1-provision.js"
+			w.Header().Set("Content-Type", "application/javascript")
+		}
+		page, _ := assets.ReadFile("assets/" + name)
+		_, _ = w.Write(page)
+	case r.Method == "GET" && r.URL.Path == "/setup-wifi":
+		s1Provision.Lock()
+		defer s1Provision.Unlock()
+		reply(w, 200, map[string]any{"name": read(setupReady), "networks": s1Provision.networks, "result": s1Provision.result})
+	case r.Method == "POST" && r.URL.Path == "/setup-wifi":
+		joinS1Provision(w, r)
+	case (r.Method == "GET" || r.Method == "HEAD") && !strings.HasPrefix(r.URL.Path, "/api/"):
+		http.Redirect(w, r, "/", http.StatusFound)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func joinS1Provision(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("X-SL1-Request") != "1" ||
+		(r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+setupAddr) ||
+		r.Header.Get("Content-Type") != "application/json" {
+		fail(w, 403, "invalid origin")
+		return
+	}
+	var request input
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&request); err != nil {
+		fail(w, 400, "invalid JSON")
+		return
+	}
+	if err := checkProfile(request.Name, request.Password); err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	if !radioMu.TryLock() {
+		fail(w, 409, "radio busy")
+		return
+	}
+	s1Provision.Lock()
+	s1Provision.result = ""
+	s1Provision.Unlock()
+	reply(w, http.StatusAccepted, map[string]bool{"joining": true})
+	if f, ok := w.(http.Flusher); ok {
+		f.Flush()
+	}
+	go func() {
+		defer radioMu.Unlock()
+		time.Sleep(time.Second)
+		if err := switchWifi(request.Name, request.Password); err != nil {
+			s1Provision.Lock()
+			s1Provision.result = "failed"
+			s1Provision.Unlock()
+			playS1Prompt("connect_net_failed")
+		} else {
+			playS1Prompt("connect_net_success_music")
+		}
+	}()
+}

@@ -1,0 +1,57 @@
+#!/bin/sh
+
+set -eu
+run=/run/sl1-bt
+
+start() {
+    mkdir -p "$run"
+    for attempt in $(seq 1 15); do
+        if timeout 2 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then
+            break
+        fi
+        timeout 2 bluetoothctl power on >/dev/null 2>&1 || :
+        [ "$attempt" -lt 15 ] || return 1
+        sleep 0.2
+    done
+    name=$(cat /run/sl1-config/bluetooth.name 2>/dev/null || /opt/sl1-web/default-receiver-name)
+    timeout 3 bluetoothctl system-alias "$name" >/dev/null
+    timeout 3 bluetoothctl discoverable off >/dev/null
+    timeout 3 bluetoothctl pairable off >/dev/null
+    start-stop-daemon -S -q -b -m -p "$run/bluealsa.pid" -x /usr/bin/bluealsa \
+        -O "$run/bluealsa.log" -- -i hci0 -p a2dp-sink --a2dp-force-audio-cd --a2dp-volume
+    for attempt in $(seq 1 20); do
+        if timeout 1 bluealsa-cli status >/dev/null 2>&1 &&
+            timeout 2 bluetoothctl show 2>/dev/null | grep -q 'UUID:.*Audio Sink'; then
+            start-stop-daemon -S -q -b -m -p "$run/player.pid" -x /usr/bin/bluealsa-aplay \
+                -O "$run/aplay.log" -- --profile-a2dp --single-audio \
+                --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D cmcc_speaker
+            touch "$run/ready"
+            return
+        fi
+        sleep 0.2
+    done
+    stop
+    return 1
+}
+
+stop() {
+    unlink "$run/ready" 2>/dev/null || :
+    start-stop-daemon -K -q -p "$run/player.pid" -x /usr/bin/bluealsa-aplay || :
+    start-stop-daemon -K -q -p "$run/bluealsa.pid" -x /usr/bin/bluealsa || :
+}
+
+case "$1" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    rearm)
+        # Rearm discovery after forgetting the last phone.
+        devices=$(timeout 2 bluetoothctl devices Connected)
+        [ -z "$devices" ] || exit 0
+        stop
+        timeout 2 bluetoothctl power off >/dev/null || :
+        sleep 1
+        start
+        ;;
+    *) exit 1 ;;
+esac

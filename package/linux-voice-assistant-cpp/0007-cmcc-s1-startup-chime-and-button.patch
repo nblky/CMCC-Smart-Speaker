@@ -1,0 +1,34 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+@@ -157,6 +157,7 @@
+             .device_class = "",
+             .on_click = [] { SendBoardCommand("bluetooth_pair"); },
+         }));
++    state.entities.push_back(std::make_unique<BoardSwitch>(key++, "startup_chime", "Startup Chime"));
+     PublishCmccBoardState();
+ }
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -160,6 +160,11 @@
+         return true;
+     }
+     if (cli.capture_alsa_device == "cmcc_array") {
++        if (cmd == "CMCC_WAKE") {
++            if (!satellite) return false;
++            satellite->StartListeningFromButton();
++            return true;
++        }
+         if (const auto value = ParseControlInteger(cmd, "CMCC_ESPHOME:")) {
+             if (*value != 0 && *value != 1) return false;
+             const bool enabled = *value == 1;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -50,6 +50,7 @@
+     void OnStopDetected();
+ 
+     void OnTapPressed();
++    void StartListeningFromButton() { StartPipeline({}); }
+     bool AbortSpeechIfSpeaking();
+     void PrepareForMediaAnnouncement();
+     bool OwnsAnnouncePlayback() const;

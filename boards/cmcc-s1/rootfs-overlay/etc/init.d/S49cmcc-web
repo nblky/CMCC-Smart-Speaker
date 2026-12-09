@@ -1,0 +1,41 @@
+#!/bin/sh
+
+. /etc/default/cmcc-web
+
+start_wifi() {
+    [ -d /sys/class/net/wlan0 ] || return 0
+    [ ! -e /run/sl1-setup-ap/ready ] || return 0
+    mkdir -p /run/wpa_supplicant /run/sl1-web
+    profile=/run/sl1-web/wpa.conf
+    if [ -e /run/sl1-settings-ready ]; then
+        profile=/run/sl1-config/wpa.conf
+    fi
+    if [ ! -f "$profile" ]; then
+        (umask 077; printf '%s\n' 'ctrl_interface=/run/wpa_supplicant' > "$profile")
+    fi
+    ip link set wlan0 up || return
+    if ! wpa_cli -i wlan0 ping 2>/dev/null | grep -q PONG; then
+        wpa_supplicant -B -P /run/cmcc-wpa.pid -D nl80211 -i wlan0 -c "$profile" || return
+    fi
+    if grep -q '^network=' "$profile"; then
+        /opt/sl1-web/dhcp-client start
+    fi
+}
+
+case "$1" in
+    wifi-start)
+        start_wifi
+        ;;
+    start)
+        start_wifi || logger -t cmcc-web "Wi-Fi station startup failed"
+        start-stop-daemon -S -q -b -m -p /run/cmcc-web.pid -x /usr/bin/cmcc-web -O /run/cmcc-web.log
+        ;;
+    stop)
+        start-stop-daemon -K -q -p /run/cmcc-web.pid -x /usr/bin/cmcc-web
+        ;;
+    restart)
+        "$0" stop
+        "$0" start
+        ;;
+    *) exit 1 ;;
+esac
