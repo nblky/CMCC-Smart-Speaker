@@ -16,16 +16,30 @@ cat > "$work/init" <<'INIT'
 set -eu
 export PATH=/bin:/sbin
 /bin/busybox --install -s /bin
+export PATH=/sbin:/bin
 mount -t devtmpfs none /dev
 mount -t proc proc /proc
 mount -t sysfs sys /sys
 test "$(cat /sys/class/mtd/mtd0/name)" = 'NAND simulator partition 0'
-test "$(cat /sys/class/mtd/mtd0/size)" = 47185920
+test "$(cat /sys/class/mtd/mtd0/size)" = 6029312
+test "$(cat /sys/class/mtd/mtd1/name)" = 'NAND simulator partition 1'
+test "$(cat /sys/class/mtd/mtd1/size)" = 47185920
+flash_erase /dev/mtd0 0 0
+nandwrite -q -p /dev/mtd0 /boot.itb
+size=$(wc -c </boot.itb)
+nanddump -q --omitoob --length "$size" -f /tmp/nand-pages /dev/mtd0
+head -c "$size" /tmp/nand-pages >/tmp/boot-readback
+cmp /boot.itb /tmp/boot-readback
+rm /boot.itb /tmp/nand-pages /tmp/boot-readback
+echo CMCC_SL1_BOOTIMG2_READBACK_OK
 test "$(cat /sys/block/vda/ro)" = 1
 dd if=/dev/vda of=/tmp/image bs=131072
-ubiformat /dev/mtd0 -q -y -O 2048 -f /tmp/image
+ubiformat /dev/mtd1 -q -y -O 2048 -f /tmp/image
 rm /tmp/image
-ubiattach /dev/ubi_ctrl -m 0 -O 2048
+ubiattach /dev/ubi_ctrl -m 1 -O 2048
+ubinfo /dev/ubi0_0
+ubidetach /dev/ubi_ctrl -m 1
+ubiattach /dev/ubi_ctrl -m 1 -O 2048
 test "$(cat /sys/class/ubi/ubi0_0/type)" = static
 test "$(cat /sys/class/ubi/ubi0_0/name)" = rootfs
 ubiblock --create /dev/ubi0_0
@@ -78,13 +92,18 @@ echo CMCC_SL1_BUILDROOT_VERIFIED
 poweroff -f
 INIT
 chmod +x "$work/init"
-docker run --rm --network none --platform linux/arm64 -v "$work:/out" cmcc-speaker-sl1-ubi:local sh -ec '
+docker run --rm --network none --platform linux/arm64 -v "$work:/out" \
+    -v "$out/tools/sl1-flash-tools-arm64.tar.gz:/flash-tools.tar.gz:ro" \
+    -v "$out/firmware/BOOTIMG2.itb:/boot.itb:ro" cmcc-speaker-sl1-ubi:local sh -ec '
     mkdir /stage && cd /stage
     mkdir bin sbin dev sys proc lib tmp rootfs
     cp /bin/busybox bin/
     cp /lib/ld-musl-aarch64.so.1 lib/
     ln -s ld-musl-aarch64.so.1 lib/libc.musl-aarch64.so.1
-    cp /usr/sbin/ubiattach /usr/sbin/ubiformat /usr/sbin/ubiblock sbin/
+    tar -xzf /flash-tools.tar.gz -C /tmp
+    (cd /tmp/sl1-flash-tools && sha256sum -c SHA256SUMS)
+    cp /tmp/sl1-flash-tools/flash_erase /tmp/sl1-flash-tools/nand* /tmp/sl1-flash-tools/ubi* sbin/
+    cp /boot.itb .
     cp /out/init .
     mknod dev/console c 5 1
     find . | cpio -o -H newc | gzip -1 > /out/init.gz'
@@ -95,7 +114,7 @@ kernel,initrd,image=sys.argv[1:]
 with open(image,"rb") as volume:
     result=subprocess.run(["qemu-system-aarch64","-M","virt","-cpu","cortex-a53","-m","512M",
         "-nographic","-nic","none","-monitor","none","-no-reboot","-kernel",kernel,"-initrd",initrd,
-        "-append","console=ttyAMA0 rdinit=/init panic=-1 nandsim.parts=360 nandsim.id_bytes=0xec,0xf1,0x00,0x95,0x40",
+        "-append","console=ttyAMA0 rdinit=/init panic=-1 nandsim.parts=46,360 nandsim.id_bytes=0xec,0xf1,0x00,0x95,0x40",
         "-drive",f"file=/dev/fd/{volume.fileno()},if=none,format=raw,readonly=on,id=input",
         "-device","virtio-blk-device,drive=input"], pass_fds=(volume.fileno(),),stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,stderr=subprocess.STDOUT,timeout=180)

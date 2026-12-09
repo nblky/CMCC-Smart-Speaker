@@ -99,6 +99,9 @@ Path('/out/UBOOT-cold.gfh').write_bytes(gfh)
 print(f'GFH {size} bytes, SRAM [{base:#x},{base+size:#x}), entry {base+entry:#x}')
 PY
 cp spl.bin spl.elf stage.lzma /out/
+if [ "${CMCC_SPL_REHEARSAL:-1}" = 0 ]; then
+    exit 0
+fi
 # Small USB rehearsal image uses the identical DDR sequence and decoder.
 gcc $flags -DCMCC_USB_REHEARSAL -I. -I/reader -I"$src" -I"$src/.." -c "$src/cold.c" -o rehearsal.o
 gcc $link start.o rehearsal.o LzmaDec.o -o rehearsal.elf

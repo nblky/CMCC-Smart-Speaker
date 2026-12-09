@@ -38,9 +38,42 @@ images: rootfs sl1-ubi-builder
 	$(SL1_BOARD)/package.sh "$(OUTPUT)" "$(SL1_UBI_IMAGE)"
 
 .PHONY: verify-firmware
-verify-firmware: $(OUTPUT)/nandsim-Image
+verify-firmware: $(OUTPUT)/nandsim-Image flash-tools sl1-ubi-builder
 	$(SL1_BOARD)/verify-firmware.sh
 
 $(OUTPUT)/nandsim-Image: $(SL1_BOARD)/linux/build-simulator.sh $(SL1_BOARD)/linux/base.config tools/sources.lock | sources kernel-builder
 	docker run --rm --network none --platform linux/arm64 -e JOBS="$(JOBS)" -v "$(CURDIR):/project" \
 		$(KBUILDER) /project/$(SL1_BOARD)/linux/build-simulator.sh
+
+SL1_UBOOT_IMAGE := cmcc-speaker-sl1-uboot:2026.01
+SL1_TOOLS_LOCK := $(SL1_BOARD)/bootloader/sources.lock
+SL1_UBOOT_ARCHIVE := $(shell awk '$$2 ~ /^u-boot-/ {print $$2}' $(SL1_TOOLS_LOCK))
+
+.PHONY: bootloader sl1-bootloader-sources sl1-bootloader-builder verify-bootloader
+sl1-bootloader-sources:
+	SOURCES_LOCK="$(SL1_TOOLS_LOCK)" ./tools/fetch-sources.sh u-boot
+
+sl1-bootloader-builder:
+	docker build --platform linux/arm64 -t $(SL1_UBOOT_IMAGE) $(SL1_BOARD)/bootloader
+
+bootloader: sl1-bootloader-sources sl1-bootloader-builder
+	mkdir -p "$(OUTPUT)/bootloader"
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR)/.cache/sources/$(SL1_UBOOT_ARCHIVE):/source.tar.gz:ro" \
+		-v "$(CURDIR)/$(SL1_BOARD):/project:ro" -v "$(CURDIR)/$(OUTPUT)/bootloader:/out" \
+		$(SL1_UBOOT_IMAGE) sh /project/bootloader/build.sh
+
+verify-bootloader:
+	cd "$(OUTPUT)/bootloader" && shasum -a 256 -c "$(CURDIR)/$(SL1_BOARD)/bootloader/cold-boot.sha256"
+
+SL1_MTD_ARCHIVE := $(shell awk '$$2 ~ /^mtd-utils-/ {print $$2}' $(SL1_TOOLS_LOCK))
+.PHONY: flash-tools sl1-mtd-sources
+sl1-mtd-sources:
+	SOURCES_LOCK="$(SL1_TOOLS_LOCK)" ./tools/fetch-sources.sh mtd-utils
+
+flash-tools: sl1-mtd-sources sl1-bootloader-builder
+	mkdir -p "$(OUTPUT)/tools"
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR)/.cache/sources/$(SL1_MTD_ARCHIVE):/mtd-utils.tar.bz2:ro" \
+		-v "$(CURDIR)/$(SL1_BOARD)/tools:/tools:ro" -v "$(CURDIR)/$(OUTPUT)/tools:/out" \
+		$(SL1_UBOOT_IMAGE) sh /tools/build-flash-tools.sh

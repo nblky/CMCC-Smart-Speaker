@@ -158,7 +158,7 @@ for setting in CONFIG_ARM64=y CONFIG_ARM64_CRC32=y CONFIG_LINUX_KERNEL_IMAGE_HEA
 done
 ! grep -Eq '^CONFIG_(FASTBOOT_FLASH|ENV_IS_IN_MMC|MMC|MTD)=y$' "$build/.config"
 
-make O="$build" -j"$(nproc)" u-boot.bin
+make O="$build" -j"${JOBS:-$(nproc)}" u-boot.bin
 cp "$build/u-boot.bin" /out/u-boot-cmcc-sl1.bin
 cp "$build/dts/dt.dtb" /out/u-boot-cmcc-sl1.dtb
 cp "$build/.config" /out/u-boot.config

@@ -20,4 +20,4 @@ while read -r hash name url; do
         trap - EXIT
     fi
     printf '%s  %s\n' "$hash" "$file" | shasum -a 256 -c -
-done < tools/sources.lock
+done < "${SOURCES_LOCK:-tools/sources.lock}"
