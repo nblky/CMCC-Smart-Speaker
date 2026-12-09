@@ -1,0 +1,4 @@
+.fail
+load-module module-native-protocol-unix socket=/run/cmcc-ha/pulse-native auth-anonymous=1
+load-module module-alsa-sink sink_name=cmcc_speaker device=cmcc_speaker rate=44100 channels=2 format=s16le tsched=0
+set-default-sink cmcc_speaker

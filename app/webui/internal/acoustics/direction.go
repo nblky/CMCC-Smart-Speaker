@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-only
 package acoustics
 
-import "math"
+import (
+	"math"
+	"slices"
+)
 
 const Rate = 16000
 
@@ -122,4 +125,56 @@ func NearMicrophone(pcm []int16, stride, microphones int) (int, bool) {
 		}
 	}
 	return best, votes[best] >= 3 && votes[best]*3 >= total*2
+}
+
+// MeasureAxis estimates each microphone's projected position relative to channel
+// zero from a far-field voice on a known axis. A positive projection reaches
+// that microphone earlier than the same wavefront reaches channel zero.
+func MeasureAxis(pcm []int16, stride, microphones int) ([]float64, bool) {
+	const width, maxLag = 320, 12
+	if stride < microphones || microphones < 3 {
+		return nil, false
+	}
+	result := make([]float64, microphones)
+	for ch := 1; ch < microphones; ch++ {
+		var delays []float64
+		for start := 0; start+width <= len(pcm)/stride; start += width {
+			var scores [2*maxLag + 1]float64
+			best := 0
+			for lag := -maxLag; lag <= maxLag; lag++ {
+				var aa, bb, ab float64
+				for i := maxLag + 1; i < width-maxLag; i += 2 {
+					a, b := (start+i)*stride, (start+i+lag)*stride+ch
+					x := float64(pcm[a]) - .85*float64(pcm[a-stride])
+					y := float64(pcm[b]) - .85*float64(pcm[b-stride])
+					aa += x * x
+					bb += y * y
+					ab += x * y
+				}
+				if min(aa, bb) > width*35*35/2 {
+					scores[maxLag+lag] = ab / math.Sqrt(aa*bb)
+				}
+				if scores[maxLag+lag] > scores[best] {
+					best = maxLag + lag
+				}
+			}
+			if best == 0 || best == len(scores)-1 || scores[best] < .65 {
+				continue
+			}
+			l, m, r := scores[best-1], scores[best], scores[best+1]
+			delta := (r - l) / (2 * (2*m - l - r))
+			if !math.IsNaN(delta) {
+				delays = append(delays, float64(best-maxLag)+delta)
+			}
+		}
+		if len(delays) < 15 {
+			return nil, false
+		}
+		slices.Sort(delays)
+		if delays[3*len(delays)/4]-delays[len(delays)/4] > 1 {
+			return nil, false
+		}
+		result[ch] = -delays[len(delays)/2] * 343 / Rate
+	}
+	return result, true
 }

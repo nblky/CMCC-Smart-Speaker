@@ -1,0 +1,10 @@
+#!/bin/sh
+case "$1" in
+    start)
+        chgrp audio /dev/snd/pcmC0D2p /dev/snd/controlC0 /dev/snd/timer
+        chmod 660 /dev/snd/pcmC0D2p /dev/snd/controlC0 /dev/snd/timer
+        amixer -q -D sl1 cset 'name=Audio Amp Playback Volume' 1,1
+        start-stop-daemon -S -q -b -m -p /run/sl1-panel.pid -x /usr/bin/sl1-panel -O /run/sl1-panel.log
+        ;;
+    stop) start-stop-daemon -K -q -p /run/sl1-panel.pid -x /usr/bin/sl1-panel ;;
+esac

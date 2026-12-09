@@ -1,0 +1,31 @@
+#!/bin/sh
+# Device identity and calibration belong to this speaker's NAND.
+[ "$1" = start ] || exit 0
+mkdir -p -m 0700 /run/sl1-web /run/sl1-config
+mkdir -p /var/lib/bluetooth /run/sl1-bt /run/sl1-airplay
+for mtd in /sys/class/mtd/mtd[0-9]*; do
+    [ "$(cat "$mtd/name" 2>/dev/null)" = USRDATA ] || continue
+    ubiattach -m "${mtd##*mtd}" -O 2048 /dev/ubi_ctrl && /usr/sbin/prepare-settings
+    break
+done
+[ ! -e /run/sl1-settings-ready ] || ln -snf /run/sl1-config /run/sl1-receiver-settings
+load() (
+    module=$1
+    shift
+    insmod "/lib/modules/$module.ko" "$@" || logger -t sl1 "Could not load $module"
+)
+for m in nvmem_mtk-efuse mtk-socinfo i2c-algo-bit i2c-gpio sl1-es7210 snd-soc-mtk-common snd-soc-mt8516-afe sl1-sound gpio_keys pwm-mediatek leds-pwm; do load "$m"; done
+if /usr/sbin/sl1-radio-nvram; then
+    load sl1_radio
+    load wlan_gen2 probe_pause_ms=900 poll_events=0
+fi
+# Keep the USB management link available during Wi-Fi setup.
+(/usr/sbin/usb-login) </dev/null >/run/sl1-usb.log 2>&1 &
+load auxadc_thermal
+(
+    sleep 15
+    for zone in /sys/class/thermal/thermal_zone*; do
+        [ "$(cat "$zone/type" 2>/dev/null)" = cpu-thermal ] || continue
+        [ "$(cat "$zone/temp" 2>/dev/null)" -gt 0 ] && load mediatek-cpufreq
+    done
+) </dev/null >/run/sl1-cpufreq.log 2>&1 &

@@ -46,8 +46,7 @@ int main(int argc, char **argv)
     if (player == 0) {
         if (dup2(pcm[0], STDIN_FILENO) < 0) _exit(1);
         close(pcm[0]); close(pcm[1]);
-        execl(ROOT "/lib/ld-linux-aarch64.so.1", "ld-linux-aarch64.so.1",
-              "--library-path", ROOT "/lib", ROOT "/bin/aplay", "-q", "-D", "spk",
+        execl("/usr/bin/aplay", "aplay", "-q", "-D", "spk",
               "-B", "80000", "-F", "20000", "-t", "raw", "-r", "44100", "-c", "2",
               "-f", "S16_LE", (char *)NULL);
         _exit(127);

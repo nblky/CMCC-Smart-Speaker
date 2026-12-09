@@ -244,7 +244,7 @@ func (s *improvSession) register() error {
 	}
 	s.appReady = true
 	err := adapter.CallWithContext(ctx, "org.bluez.LEAdvertisingManager1.RegisterAdvertisement", 0, improvAdvert, improvProperties{}).Err
-	if failure, ok := err.(dbus.Error); ok && failure.Name == "org.bluez.Error.Failed" &&
+	if failure, ok := err.(dbus.Error); ok && failure.Name == "org.bluez.Error.Failed" && model == "CMCC-S1" &&
 		s.recoverAdvertising(adapter) == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

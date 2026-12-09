@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+. /etc/default/cmcc-web
 
 run=/run/cmcc-ha
 voice=/usr/bin/linux-voice-assistant-cpp
@@ -34,10 +35,10 @@ start() {
     for attempt in $(seq 1 30); do
         if [ -S "$run/pulse-native" ] && [ -S /run/sl1-media-volume.sock ]; then
             start-stop-daemon -S -q -b -m -p "$run/voice.pid" -x "$voice" \
-                -O "$run/voice.log" -- --name CMCC-S1 --port 6053 \
+                -O "$run/voice.log" -- --name "$CMCC_MODEL" --port 6053 \
                 --preferences-file "$prefs" --audio-device pulse/cmcc_speaker \
                 --capture-backend alsa --capture-alsa-device cmcc_array \
-                --capture-mic-channel 0 --capture-ref-channels 8,9 \
+                --capture-channels "$CMCC_CAPTURE_CHANNELS" --capture-mic-channel 0 --capture-ref-channels "$CMCC_REF_CHANNELS" \
                 --voice-backend ha --wakeword-models hemiaohemiao 9>&-
             for check in $(seq 1 40); do
                 if [ -S /tmp/lva-control.sock ]; then

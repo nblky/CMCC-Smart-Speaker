@@ -25,21 +25,21 @@ func s1DefaultReceiverName() string {
 	if name, err := command(2, "/opt/sl1-web/default-receiver-name"); err == nil && validName(name) {
 		return name
 	}
-	return "CMCC-S1"
+	return model
 }
 
 func receiverOption(key string) string {
 	if v := read(filepath.Join(receiverDir, key)); v != "" {
 		return v
 	}
-	if model == "CMCC-S1" && (key == "airplay.name" || key == "dlna.name") {
+	if sharedVoiceBoard() && (key == "airplay.name" || key == "dlna.name") {
 		return s1DefaultReceiverName()
 	}
 	return receiverDefaults[key]
 }
 func receiverSettings() map[string]any {
 	prefs := map[string]any{"dlnaInstalled": exists("/opt/sl1-dlna/service")}
-	if model == "CMCC-S1" {
+	if sharedVoiceBoard() {
 		prefs["defaultName"] = s1DefaultReceiverName()
 	}
 	for k := range receiverDefaults {

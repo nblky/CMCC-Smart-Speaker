@@ -458,6 +458,21 @@ func s1AudioClient(args []string) error {
 	default:
 		return errors.New("usage: tr-volume set <0–100>, tr-volume mic <0|1>, or tr-volume sync")
 	}
+	if model == "CMCC-SL1" {
+		if action == "sync" {
+			action = "state"
+		}
+		reply, err := panel(action)
+		if err != nil {
+			return err
+		}
+		var state struct{ SliderPercent, Percent int }
+		if err := json.Unmarshal(reply, &state); err != nil {
+			return err
+		}
+		sendS1HAState(s1AudioState{Level: state.SliderPercent, Percent: state.Percent})
+		return nil
+	}
 	temp, err := os.MkdirTemp("/run", "cmcc-volume-")
 	if err != nil {
 		return err

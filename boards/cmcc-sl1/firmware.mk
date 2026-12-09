@@ -1,28 +1,46 @@
 SL1_BOARD := boards/cmcc-sl1
 SL1_UBI_IMAGE := cmcc-speaker-sl1-ubi:local
-UBI_EXTRACT ?= ubireader_extract_files
-
-.PHONY: firmware images sources rootfs-builder sl1-web sl1-ubi-builder sl1-check-inputs
+SL1_KERNEL := $(OUTPUT)/kernel
+SL1_BSP := .cache/sl1-bsp
+.PHONY: firmware images sources rootfs-builder kernel-builder sl1-ubi-builder rootfs kernel sl1-check-inputs
 firmware: images
 
 sources:
-	./tools/fetch-sources.sh buildroot arm-gnu-toolchain
+	./tools/fetch-sources.sh buildroot arm-gnu-toolchain linux
+
+sl1-check-inputs:
+	cd $(SL1_BSP) && shasum -a 256 -c "$(CURDIR)/$(SL1_BOARD)/assets.sha256"
+	cd .cache/cmcc-factory-wake && shasum -a 256 -c "$(CURDIR)/package/cmcc-factory-wake/assets.sha256"
 
 rootfs-builder:
 	docker build --platform linux/arm64 -t $(BUILDER) -f tools/docker/buildroot.Dockerfile tools/docker
 
-sl1-web: sources rootfs-builder
-	mkdir -p "$(OUTPUT)/buildroot" "$(DOWNLOADS)"
-	docker run --rm --platform linux/arm64 -e JOBS="$(JOBS)" \
+kernel-builder:
+	docker build --platform linux/arm64 -t $(KBUILDER) -f tools/docker/kernel.Dockerfile tools/docker
+
+kernel: $(SL1_KERNEL)/.built
+$(SL1_KERNEL)/.built: $(SL1_BOARD)/linux/build.sh $(SL1_BOARD)/linux/base.config $(SL1_BOARD)/linux/buildroot.dtsi $(wildcard $(SL1_BOARD)/firmware/nand/*) $(SL1_BOARD)/mainline/mt8516-cmcc-sl1.dts tools/sources.lock tools/docker/kernel.Dockerfile | sources sl1-check-inputs kernel-builder
+	mkdir -p "$(SL1_KERNEL)"
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" -v "$(CURDIR):/project" \
+		$(KBUILDER) /project/$(SL1_BOARD)/linux/build.sh
+	touch "$@"
+
+rootfs: kernel rootfs-builder
+	mkdir -p "$(OUTPUT)" "$(DOWNLOADS)"
+	docker run --rm --platform linux/arm64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \
 		-v "$(CURDIR):/project" -v cmcc-speaker-sl1-arm64:/build -v "$(DOWNLOADS):/downloads" \
-		$(BUILDER) /project/$(SL1_BOARD)/build-web.sh
+		$(BUILDER) /project/tools/build-rootfs.sh cmcc-sl1
 
 sl1-ubi-builder:
 	docker build --platform linux/arm64 -t $(SL1_UBI_IMAGE) -f $(SL1_BOARD)/userdata/Containerfile $(SL1_BOARD)/userdata
 
-sl1-check-inputs:
-	@$(SL1_BOARD)/package.sh --check-inputs "$(SL1_BOOT_FIT)" "$(SL1_ROOTFS_UBI)"
+images: rootfs sl1-ubi-builder
+	$(SL1_BOARD)/package.sh "$(OUTPUT)" "$(SL1_UBI_IMAGE)"
 
-images: sl1-check-inputs sl1-web sl1-ubi-builder
-	UBI_EXTRACT="$(UBI_EXTRACT)" SL1_UBI_IMAGE="$(SL1_UBI_IMAGE)" \
-		$(SL1_BOARD)/package.sh "$(SL1_BOOT_FIT)" "$(SL1_ROOTFS_UBI)" "$(OUTPUT)"
+.PHONY: verify-firmware
+verify-firmware: $(OUTPUT)/nandsim-Image
+	$(SL1_BOARD)/verify-firmware.sh
+
+$(OUTPUT)/nandsim-Image: $(SL1_BOARD)/linux/build-simulator.sh $(SL1_BOARD)/linux/base.config tools/sources.lock | sources kernel-builder
+	docker run --rm --network none --platform linux/arm64 -e JOBS="$(JOBS)" -v "$(CURDIR):/project" \
+		$(KBUILDER) /project/$(SL1_BOARD)/linux/build-simulator.sh

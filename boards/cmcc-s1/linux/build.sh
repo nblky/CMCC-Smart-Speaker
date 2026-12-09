@@ -6,8 +6,9 @@ release=/project/out/cmcc-s1/kernel
 revision=14cedf3a9fec1aa8c500fa52f3e3acc433cbcf08
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-tar -xJf "$sources/linux-7.3.8.tar.xz" -C "$work"
-cd "$work/linux-7.3.8"
+archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.lock)
+tar -xJf "$sources/$archive" --strip-components=1 -C "$work"
+cd "$work"
 patch -p1 < "$board/linux/meson-nand-cmcc-s1.patch"
 patch -p1 < "$board/linux/cmcc-s1-audio-wifi.patch"
 patch -p1 < "$board/linux/cmcc-s1-adc-keys.patch"

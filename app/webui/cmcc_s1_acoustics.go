@@ -16,14 +16,29 @@ import (
 )
 
 const (
-	s1ArraySocket   = "/run/cmcc-ha-data/array.sock"
-	s1ArrayChannels = 10
-	s1ArrayPeriod   = 160
-	s1DirectionSize = 4 * s1ArrayPeriod * 4
-	s1DirectionAge  = 1100 * time.Millisecond
+	s1ArraySocket = "/run/cmcc-ha-data/array.sock"
+
+	s1ArrayPeriod = 160
+
+	s1DirectionAge = 1100 * time.Millisecond
 )
 
+// SL1 measures its front/right baselines on the installed six-channel array.
+func arrayStride() int {
+	if model == "CMCC-SL1" {
+		return 8
+	}
+	return 10
+}
+func arrayMicCount() int {
+	if model == "CMCC-SL1" {
+		return 6
+	}
+	return 4
+}
+
 type s1AcousticProfile struct {
+	Axes        [2][]float64           `json:"axes,omitempty"`
 	Orientation [4]int                 `json:"orientation"`
 	Room        *acoustics.RoomProfile `json:"room,omitempty"`
 }
@@ -33,7 +48,7 @@ var s1Array struct {
 	profile    s1AcousticProfile
 	record     chan []int16
 	last       time.Time
-	micPower   [4]float64
+	micPower   [6]float64
 	music      acoustics.PlaybackMeter
 	musicAt    time.Time
 	directions s1DirectionHistory
@@ -120,11 +135,14 @@ func listenS1Array() {
 		_ = json.Unmarshal(data, &s1Array.profile)
 	}
 	s1Array.Unlock()
-	frame := make([]byte, s1ArrayPeriod*s1ArrayChannels*2)
+	stride, mics := arrayStride(), arrayMicCount()
+	ref := stride - 2
+	frame := make([]byte, s1ArrayPeriod*stride*2)
 	samples := make([]int16, len(frame)/2)
-	positions := [4][2]float64{{0, .035}, {.035, 0}, {0, -.035}, {-.035, 0}}
-	analysis := make([]int16, 0, s1DirectionSize)
-	var filtered [s1DirectionSize]int16
+	positions := [][2]float64{{0, .035}, {.035, 0}, {0, -.035}, {-.035, 0}}
+	analysis := make([]int16, 0, 4*s1ArrayPeriod*mics)
+	filtered := make([]int16, cap(analysis))
+	var lastAxes [6][2]float64
 	analysisOrder := [4]int{-1, -1, -1, -1}
 	var analysisPower float64
 	var audioPresent bool
@@ -142,8 +160,9 @@ func listenS1Array() {
 			samples[i] = int16(binary.LittleEndian.Uint16(frame[2*i:]))
 		}
 		now := time.Now()
-		var framePower [4]float64
-		for row := 0; row < len(samples); row += s1ArrayChannels {
+		var powers [6]float64
+		framePower := powers[:mics]
+		for row := 0; row < len(samples); row += stride {
 			for channel := range framePower {
 				sample := float64(samples[row+channel]) / 32768
 				framePower[channel] += sample * sample
@@ -152,7 +171,17 @@ func listenS1Array() {
 		s1Array.Lock()
 		gap := now.Sub(s1Array.last) > 120*time.Millisecond
 		order := s1Array.profile.Orientation
-		if gap || order != analysisOrder {
+		channels := order[:]
+		geometry := positions
+		orientationReady := validS1Orientation(order)
+		var axes [6][2]float64
+		if model == "CMCC-SL1" {
+			channels = []int{0, 1, 2, 3, 4, 5}
+			axes, orientationReady = sl1Geometry(s1Array.profile.Axes)
+			geometry = axes[:]
+		}
+		if gap || order != analysisOrder || axes != lastAxes {
+			lastAxes = axes
 			analysis = analysis[:0]
 			analysisOrder = order
 			analysisPower = 0
@@ -180,7 +209,6 @@ func listenS1Array() {
 			default:
 			}
 		}
-		orientationReady := validS1Orientation(order)
 		if orientationReady {
 			for _, sum := range framePower {
 				analysisPower += sum
@@ -191,9 +219,9 @@ func listenS1Array() {
 		if !analyzeMusic {
 			playbackCount = 0
 		}
-		for row := 0; row < len(samples); row += s1ArrayChannels {
+		for row := 0; row < len(samples); row += stride {
 			if analyzeMusic {
-				playback[playbackCount] = [2]int16{samples[row+8], samples[row+9]}
+				playback[playbackCount] = [2]int16{samples[row+ref], samples[row+ref+1]}
 				playbackCount++
 				if playbackCount == len(playback) {
 					meter := acoustics.MeasurePlayback(&playback)
@@ -204,9 +232,9 @@ func listenS1Array() {
 				}
 			}
 			audioPresent = audioPresent ||
-				math.Abs(float64(samples[row+8])) > 32 || math.Abs(float64(samples[row+9])) > 32
+				math.Abs(float64(samples[row+ref])) > 32 || math.Abs(float64(samples[row+ref+1])) > 32
 			if orientationReady {
-				for _, channel := range order {
+				for _, channel := range channels {
 					analysis = append(analysis, samples[row+channel])
 				}
 			}
@@ -217,14 +245,15 @@ func listenS1Array() {
 		if !audioPresent {
 			// Smooth each microphone independently. High-frequency phase
 			// differences can skew the delay estimate by a fraction of a sample.
-			for i := 8; i < len(analysis)-8; i++ {
-				sum := int(analysis[i-8]) + 4*int(analysis[i-4]) + 6*int(analysis[i]) +
-					4*int(analysis[i+4]) + int(analysis[i+8])
+			for i := 2 * mics; i < len(analysis)-2*mics; i++ {
+				sum := int(analysis[i-2*mics]) + 4*int(analysis[i-mics]) + 6*int(analysis[i]) +
+					4*int(analysis[i+mics]) + int(analysis[i+2*mics])
 				filtered[i] = int16(sum / 16)
 			}
-			angle, ok := acoustics.Direction(filtered[8:len(analysis)-8], 4, positions[:])
+			angle, ok := acoustics.Direction(filtered[2*mics:len(analysis)-2*mics], mics, geometry)
 			s1Array.Lock()
-			if order == s1Array.profile.Orientation {
+			currentAxes, _ := sl1Geometry(s1Array.profile.Axes)
+			if order == s1Array.profile.Orientation && axes == currentAxes {
 				s1Array.directions.add(s1DirectionFrame{at: now, power: analysisPower, angle: angle, valid: ok})
 			}
 			s1Array.Unlock()
@@ -287,7 +316,7 @@ func validS1Orientation(order [4]int) bool {
 
 func s1CaptureAcoustics(seconds int, during func() error) ([]int16, error) {
 	audio, _ := s1Snapshot()
-	if audio.MicMuted || s1VoicePhase() != "idle" {
+	if (audio.MicMuted || exists("/run/sl1-mic-muted")) || s1VoicePhase() != "idle" {
 		return nil, errors.New("voice service must be idle with microphones enabled")
 	}
 	s1Array.Lock()
@@ -314,7 +343,7 @@ func s1CaptureAcoustics(seconds int, during func() error) ([]int16, error) {
 	}
 	deadline := time.NewTimer(time.Duration(seconds+1) * time.Second)
 	defer deadline.Stop()
-	total := seconds * acoustics.Rate * s1ArrayChannels
+	total := seconds * acoustics.Rate * arrayStride()
 	samples := make([]int16, 0, total)
 	for len(samples) < total || played != nil {
 		select {
@@ -371,12 +400,12 @@ func calibrateS1Room() error {
 	if err != nil {
 		return err
 	}
-	frames := len(capture) / s1ArrayChannels
+	frames := len(capture) / arrayStride()
 	mic, ref := make([]int16, frames), make([]int16, frames)
 	for i := range mic {
-		row := i * s1ArrayChannels
+		row := i * arrayStride()
 		mic[i] = capture[row]
-		ref[i] = int16((int(capture[row+8]) + int(capture[row+9])) / 2)
+		ref[i] = int16((int(capture[row+arrayStride()-2]) + int(capture[row+arrayStride()-1])) / 2)
 	}
 	room, err := acoustics.MeasureRoom(mic, ref)
 	if err != nil {
@@ -390,6 +419,9 @@ func calibrateS1Room() error {
 }
 
 func calibrateS1Orientation(position int) error {
+	if model == "CMCC-SL1" {
+		return calibrateSL1Axis(position)
+	}
 	if position < 0 || position >= 4 {
 		return errors.New("invalid position")
 	}
@@ -397,7 +429,7 @@ func calibrateS1Orientation(position int) error {
 	if err != nil {
 		return err
 	}
-	strongest, ok := acoustics.NearMicrophone(capture, s1ArrayChannels, 4)
+	strongest, ok := acoustics.NearMicrophone(capture, arrayStride(), 4)
 	if !ok {
 		return errors.New("orientation signal unclear")
 	}
@@ -410,5 +442,44 @@ func calibrateS1Orientation(position int) error {
 		}
 	}
 	profile.Orientation[position] = strongest
+	return saveS1Acoustics(profile)
+}
+
+func sl1Geometry(axes [2][]float64) (pos [6][2]float64, ready bool) {
+	if len(axes[0]) != len(pos) || len(axes[1]) != len(pos) {
+		return
+	}
+	var xx, yy, xy float64
+	for i := range pos {
+		x, y := axes[1][i], axes[0][i]
+		pos[i] = [2]float64{x, y}
+		xx += x * x
+		yy += y * y
+		xy += x * y
+	}
+	return pos, xx > .0004 && yy > .0004 && xx*yy-xy*xy > .15*xx*yy
+}
+
+func calibrateSL1Axis(axis int) error {
+	if axis < 0 || axis > 1 {
+		return errors.New("select front or right")
+	}
+	pcm, err := s1CaptureAcoustics(2, nil)
+	if err != nil {
+		return err
+	}
+	values, ok := acoustics.MeasureAxis(pcm, 8, 6)
+	if !ok {
+		return errors.New("no consistent voice direction")
+	}
+	s1Array.Lock()
+	defer s1Array.Unlock()
+	profile := s1Array.profile
+	profile.Axes[axis] = values
+	if len(profile.Axes[1-axis]) > 0 {
+		if _, ok := sl1Geometry(profile.Axes); !ok {
+			return errors.New("front and right must be distinct directions")
+		}
+	}
 	return saveS1Acoustics(profile)
 }

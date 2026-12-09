@@ -116,7 +116,7 @@ func s1RecentVoiceDirection(now time.Time) *float64 {
 func s1VoiceStatus() map[string]any {
 	phase := s1VoicePhase()
 	audio, _ := s1Snapshot()
-	if audio.MicMuted && phase != "offline" {
+	if (audio.MicMuted || exists("/run/sl1-mic-muted")) && phase != "offline" {
 		phase = "muted"
 	}
 	var direction *float64
@@ -129,11 +129,24 @@ func s1VoiceStatus() map[string]any {
 	s1Ring.Unlock()
 	s1Array.Lock()
 	defer s1Array.Unlock()
+	ready := validS1Orientation(s1Array.profile.Orientation)
+	var axesSaved []bool
+	if model == "CMCC-SL1" {
+		_, ready = sl1Geometry(s1Array.profile.Axes)
+		for _, axis := range s1Array.profile.Axes {
+			axesSaved = append(axesSaved, len(axis) == 6)
+		}
+		if phase != "muted" && phase != "offline" {
+			if angle, ok := s1Array.directions.direction(time.Now()); ok {
+				direction = &angle
+			}
+		}
+	}
 	arrayReady := time.Since(s1Array.last) < time.Second
 	var micLevels []float64
 	if arrayReady && phase != "muted" && phase != "offline" {
-		micLevels = make([]float64, len(s1Array.micPower))
-		for channel, power := range s1Array.micPower {
+		micLevels = make([]float64, arrayMicCount())
+		for channel, power := range s1Array.micPower[:arrayMicCount()] {
 			micLevels[channel] = 10 * math.Log10(math.Max(power, 1e-10))
 		}
 	}
@@ -147,7 +160,7 @@ func s1VoiceStatus() map[string]any {
 		"ringLights":       lights,
 		"microphoneMap":    s1Array.profile.Orientation,
 		"microphoneDbfs":   micLevels,
-		"orientationReady": validS1Orientation(s1Array.profile.Orientation),
-		"profile":          s1Array.profile.Room,
+		"orientationReady": ready, "axesSaved": axesSaved,
+		"profile": s1Array.profile.Room,
 	}
 }

@@ -1,10 +1,10 @@
 # CMCC-Smart-Speaker
 
-CMCC-S1 和 CMCC-SL1 共用 `app/webui`。按 `BOARD` 选择构建目标，板级源码和打包脚本分别放在 `boards/cmcc-s1`、`boards/cmcc-sl1`。[整合方案](整合方案.md)
+本仓库按 `BOARD` 构建智能音箱固件。CMCC-S1 和 CMCC-SL1 使用同一份 Linux 7.3.8、Buildroot 2026.02.3、Web UI、原厂「和苗和苗」唤醒包、声学算法、ESPHome／Sendspin 和配网流程。公共服务位于 `boards/common` 和 `package`，网页和声学算法位于 `app/webui`。每款设备在 `boards/<型号>` 配置设备树、驱动、ALSA 通道、面板与分区格式。两套固件按型号独立生成。
 
 ## 构建 CMCC-SL1
 
-在 `cmcc-sl1` 分支使用 `make firmware BOARD=cmcc-sl1`。当前使用 Buildroot 编译共用 Web，并以 SL1 的 Linux 7.3.0 FIT 和已实测的服务卷为基础打包。构建所需的两份基线文件、校验值、命令和输出目录见板级说明。[CMCC-SL1 构建说明](boards/cmcc-sl1/README.md)
+在 `cmcc-sl1` 分支先导入 SL1 板级资源和 S1 唤醒资源，再运行 `make firmware BOARD=cmcc-sl1`。新内核 FIT 与 Buildroot 根文件系统输出到 `out/cmcc-sl1/firmware/`，适用于已安装 SL1 自制 U-Boot 的测试机。[CMCC-SL1 构建及验证](boards/cmcc-sl1/README.md)
 
 ## 构建 CMCC-S1
 

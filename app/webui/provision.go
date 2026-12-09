@@ -28,7 +28,8 @@ var s1Provision struct {
 }
 
 func provisionS1AtBoot() {
-	if configDir != "/run/sl1-config" || !s1upgrade.KernelOption("root=ubi0:rootfs") {
+	nand := s1upgrade.KernelOption("root=ubi0:rootfs") || (model == "CMCC-SL1" && s1upgrade.KernelOption("root=/dev/ubiblock0_0"))
+	if configDir != "/run/sl1-config" || !nand {
 		return
 	}
 	profile := filepath.Join(configDir, "wpa.conf")
@@ -59,11 +60,14 @@ func setupClient(r *http.Request) bool {
 
 // The AP and station share one radio. Restore the AP if joining the new
 // network fails, including when submission came over the USB cable.
-func switchWifi(ssid, pass string) error {
-	program := setupProgram
+func boardSetupProgram() string {
 	if model == "CMCC-S1" {
-		program = s1SetupProgram
+		return s1SetupProgram
 	}
+	return setupProgram
+}
+func switchWifi(ssid, pass string) error {
+	program := boardSetupProgram()
 	viaAP := exists(setupReady)
 	if viaAP {
 		if _, err := command(15, program, "stop"); err != nil {
@@ -96,7 +100,7 @@ func startS1Provisioning() error {
 		}
 	}
 	networks, _ := scanWifi()
-	_, apErr := command(15, s1SetupProgram, "start")
+	_, apErr := command(15, boardSetupProgram(), "start")
 	bleErr := startS1Improv()
 	if apErr != nil {
 		if bleErr != nil {
@@ -119,7 +123,7 @@ func startS1Provisioning() error {
 		radioMu.Lock()
 		defer radioMu.Unlock()
 		if exists(setupReady) {
-			if _, err := command(15, s1SetupProgram, "stop"); err != nil {
+			if _, err := command(15, boardSetupProgram(), "stop"); err != nil {
 				log.Printf("S1 setup AP timeout: %v", err)
 			}
 		}

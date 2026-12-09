@@ -68,6 +68,9 @@ var lidarPages = func() map[string]string {
 			`const goal = wakeRing.targets?.[i] ?? 0;`,
 			"showVolume(v.percent,", "showVolume(v.muted ? 0 : v.percent,",
 		).Replace(js)
+	} else if model == "CMCC-SL1" {
+		// The six-microphone array uses the calibrated front as zero.
+		js = strings.Replace(js, "const a = (deg - 210) * Math.PI / 180;", "const a = deg * Math.PI / 180;", 1)
 	}
 	return map[string]string{"/": page, "/lidar-head.js": head, "/lidar.js": js}
 }()

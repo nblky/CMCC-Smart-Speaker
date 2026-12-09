@@ -368,7 +368,7 @@ func scanWifi() ([]map[string]any, error) {
 	return rows, nil
 }
 func serve(w http.ResponseWriter, r *http.Request) {
-	if model == "CMCC-S1" && setupClient(r) {
+	if sharedVoiceBoard() && setupClient(r) {
 		serveS1Provision(w, r)
 		return
 	}
@@ -381,7 +381,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "use the device IP address")
 		return
 	}
-	if model == "CMCC-S1" && s1WebScope() == "usb" && !usbClient(r) {
+	if sharedVoiceBoard() && s1WebScope() == "usb" && !usbClient(r) {
 		fail(w, 403, "Web access is limited to USB")
 		return
 	}
@@ -425,14 +425,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		listen := "all"
 		manageLogin := session(r)
-		if model == "CMCC-S1" {
+		if sharedVoiceBoard() {
 			listen = s1WebScope()
 			manageLogin = manageLogin && usbClient(r)
 		}
 		reply(w, 200, map[string]any{"admin": session(r), "need_login": !bypass, "logged_in": session(r) && !bypass, "auth": scope, "auth_kind": kind, "done": true, "listen": listen, "manageLogin": manageLogin})
 		return
 	}
-	if action == "security" && r.Method == "GET" && model == "CMCC-S1" {
+	if action == "security" && r.Method == "GET" && sharedVoiceBoard() {
 		s1Security(w, r)
 		return
 	}
@@ -448,7 +448,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if action == "voice" && r.Method == "GET" && model == "CMCC-S1" {
+	if action == "voice" && r.Method == "GET" && sharedVoiceBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -456,7 +456,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, s1VoiceStatus())
 		return
 	}
-	if action == "integrations" && r.Method == "GET" && model == "CMCC-S1" {
+	if action == "integrations" && r.Method == "GET" && sharedVoiceBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -512,7 +512,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "login required")
 		return
 	}
-	if action == "security" && model == "CMCC-S1" {
+	if action == "security" && sharedVoiceBoard() {
 		s1Security(w, r)
 		return
 	}
@@ -563,7 +563,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		authMu.Unlock()
 	case "set-auth", "usb-auto", "password":
-		if model == "CMCC-S1" && !usbClient(r) {
+		if sharedVoiceBoard() && !usbClient(r) {
 			fail(w, 403, "open the USB management address to change Web login")
 			return
 		}
@@ -599,7 +599,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		err = setLogin(cfg)
 	case "voice-calibrate", "voice-orient":
-		if model != "CMCC-S1" {
+		if !sharedVoiceBoard() {
 			fail(w, 404, "microphone array is unavailable")
 			return
 		}
@@ -663,7 +663,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		err = setS1RingSetting(in.ID, in.Name)
 	case "set-integration":
-		if model != "CMCC-S1" {
+		if !sharedVoiceBoard() {
 			fail(w, 404, "integration controls unavailable")
 			return
 		}
@@ -787,13 +787,19 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
-		if model == "CMCC-S1" {
+		if sharedVoiceBoard() {
 			err = setS1BluetoothName(in.Name)
 			break
 		}
 		if _, err = command(4, "hciconfig", "hci0", "name", in.Name); err == nil {
 			err = os.WriteFile("/run/sl1-web/bt-name", []byte(in.Name), 0600)
 		}
+	case "wifi-provision":
+		if !sharedVoiceBoard() || !usbClient(r) {
+			fail(w, 403, "open the USB management address to start provisioning")
+			return
+		}
+		err = startS1Provisioning()
 	case "wifi-join":
 		viaAP := setupClient(r)
 		if !usbClient(r) && !viaAP {
@@ -825,7 +831,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		defer radioMu.Unlock()
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
-			if model == "CMCC-S1" {
+			if sharedVoiceBoard() {
 				stopS1Improv()
 			}
 			playS1Prompt("net_connected")
@@ -880,6 +886,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 	reply(w, 200, result)
 }
+func sharedVoiceBoard() bool { return model == "CMCC-S1" || model == "CMCC-SL1" }
+
 func main() {
 	if filepath.Base(os.Args[0]) == "tr-volume" {
 		if err := s1AudioClient(os.Args[1:]); err != nil {
@@ -910,6 +918,10 @@ func main() {
 	if model == "CMCC-S1" {
 		loadS1EQ()
 		startS1Audio()
+	} else if model == "CMCC-SL1" {
+		go listenS1Array()
+		go publishS1HABoard()
+		go provisionS1AtBoot()
 	}
 
 	s := http.Server{Addr: listenAddress, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}

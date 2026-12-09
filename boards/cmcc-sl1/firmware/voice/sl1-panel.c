@@ -23,7 +23,6 @@
 #include <unistd.h>
 
 #define ROOT "/opt/sl1-voice"
-#define LOADER ROOT "/lib/ld-linux-aarch64.so.1"
 static volatile sig_atomic_t stopping;
 static pid_t voice, player, transport;
 static unsigned queued_toggles;
@@ -120,7 +119,7 @@ static void prompt(const char *name)
         const char *cached = startup ? getenv("SL1_STARTUP_WAV") : NULL;
         bool fixed = startup || !strcmp(name, "go_to_sleep_hand_1") ||
                      !strcmp(name, "cancel_sleep");
-        execl(LOADER, LOADER, "--library-path", ROOT "/lib", ROOT "/bin/aplay",
+        execl("/usr/bin/aplay", "aplay",
               "-q", "-D", fixed ? "fixed_prompt" : "spk", "-B", "80000", "-F", "20000",
               cached ? cached : wav, (char *)NULL);
         _exit(127);
@@ -180,6 +179,16 @@ static void publish_media(void)
     if (ok) ok = fprintf(f, " %d 2\n", !!(eq_mode & EQ_ENABLED)) > 0;
     if (fclose(f) || !ok || chmod("/run/sl1-speaker.state.new", 0644) ||
         rename("/run/sl1-speaker.state.new", "/run/sl1-speaker.state")) return;
+    if (percent != published_percent) {
+        struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/tmp/lva-control.sock"};
+        int socket_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        if (socket_fd >= 0) {
+            char message[48];
+            int length = snprintf(message, sizeof(message), "CMCC_VOLUME_STATE:%d,%d", percent, gain);
+            sendto(socket_fd, message, length, 0, (struct sockaddr *)&address, sizeof(address));
+            close(socket_fd);
+        }
+    }
     published_mode = eq_mode;
     published_percent = percent;
     memcpy(published_trim, tone_trim, sizeof(tone_trim));
@@ -215,7 +224,7 @@ static void stream_command(bool tick)
             snprintf(setting, sizeof(setting), "%d", gain);
             if (dup2(ctl[0], STDIN_FILENO) < 0) _exit(1);
             close(ctl[0]); close(ctl[1]);
-            execl(LOADER, LOADER, "--library-path", ROOT "/lib", ROOT "/bin/sl1-keytone",
+            execl("/usr/bin/sl1-keytone", "sl1-keytone",
                   setting, track, (char *)NULL);
             _exit(127);
         }

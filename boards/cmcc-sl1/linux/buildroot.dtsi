@@ -1,0 +1,16 @@
+&afe { mediatek,apmixedsys = <&apmixedsys>; };
+&sl1_wlan {
+    compatible = "cmcc,sl1-wlan";
+    cmcc,btif = <&sl1_btif>;
+    power-domains = <&sl1_conn_pd MT8167_POWER_DOMAIN_CONN>;
+};
+&{/soc/nand-controller@11001000/nand@0/partitions} {
+    partition@c0000 {
+        label = "UBOOT";
+        reg = <0xc0000 0x80000>;
+        read-only;
+    };
+};
+&{/chosen} {
+    bootargs = "console=ttynull clk_ignore_unused pd_ignore_unused ubi.mtd=ROOTFS2,2048 ubi.block=0,0 root=/dev/ubiblock0_0 rootfstype=squashfs ro rootwait";
+};

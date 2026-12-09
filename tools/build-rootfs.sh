@@ -2,8 +2,11 @@
 set -eu
 buildroot=buildroot-2026.02.3
 src=/build/$buildroot
-out=/build/cmcc-s1
-images=/project/out/cmcc-s1/rootfs
+board=${1:-cmcc-s1}
+case "$board" in cmcc-s1|cmcc-sl1) ;; *) exit 2 ;; esac
+config=$(echo "$board" | tr - _)_defconfig
+out=/build/$board
+images=/project/out/$board/rootfs
 mkdir -p /build "$images"
 if [ ! -d "$src" ]; then
     tar -xJf "/project/.cache/sources/$buildroot.tar.xz" -C /build
@@ -16,12 +19,23 @@ if [ ! -x /build/toolchain/bin/aarch64-none-linux-gnu-gcc ]; then
     mv "$unpack" /build/toolchain
     trap - EXIT
 fi
-if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/cmcc_s1_defconfig "$out/cmcc_s1_defconfig.input"; then
-    make -C "$src" O="$out" BR2_EXTERNAL=/project cmcc_s1_defconfig
-    cp /project/configs/cmcc_s1_defconfig "$out/cmcc_s1_defconfig.input"
+if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.input"; then
+    make -C "$src" O="$out" BR2_EXTERNAL=/project "$config"
+    cp /project/configs/$config "$out/$config.input"
 fi
+# Reapply downstream patches when reusing a Docker build volume.
+voice_input=$(cat /project/package/linux-voice-assistant-cpp/*.patch | sha256sum)
+if [ -d "$(echo "$out"/build/linux-voice-assistant-cpp-*)" ] && [ "$voice_input" != "$(cat "$out/voice.input" 2>/dev/null || :)" ]; then
+    make -C "$out" linux-voice-assistant-cpp-dirclean
+fi
+printf '%s\n' "$voice_input" > "$out/voice.input"
 if [ -d "$out/build/cmcc-web-1" ]; then
     make -C "$out" -j "${JOBS:-9}" BR2_DL_DIR=/downloads cmcc-web-rebuild
+fi
+if [ "$board" = cmcc-sl1 ]; then
+    make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
+    cp "$out/images/rootfs.squashfs" "$out/.config" "$images/"
+    exit
 fi
 # A 64 MiB XZ dictionary exhausts the S1 during full initramfs extraction.
 make -C "$out" -j "${JOBS:-9}" BR2_DL_DIR=/downloads \

@@ -1,0 +1,7 @@
+#!/bin/sh
+for service in sl1-bt-volume sl1-airplay-keys; do
+    case "$1" in
+        start) start-stop-daemon -S -q -b -m -p "/run/$service.pid" -x "/usr/bin/$service" -O "/run/$service.log" ;;
+        stop) start-stop-daemon -K -q -p "/run/$service.pid" -x "/usr/bin/$service" ;;
+    esac
+done

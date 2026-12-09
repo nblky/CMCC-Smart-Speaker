@@ -17,7 +17,7 @@ import (
 )
 
 func btName() string {
-	if model == "CMCC-S1" {
+	if sharedVoiceBoard() {
 		if name := read(filepath.Join(configDir, "bluetooth.name")); validName(name) {
 			return name
 		}

@@ -44,6 +44,8 @@ function playerState(s) {
   };
 }
 const s1Speaker = document.title === "CMCC-S1";
+const sl1Buildroot = document.title === "CMCC-SL1";
+const sharedVoice = s1Speaker || sl1Buildroot;
 function cmccS1Top(parent, scale) {
   const id = "cmcc-s1-" + echoes++;
   const cover = parent.appendChild(svg("g", {
@@ -361,7 +363,7 @@ api = async function (query, post) {
     case "pending":
       return { pending: [] };
     case "voice":
-      if (s1Speaker) {
+      if (sharedVoice) {
         const board = await boardRequest("voice");
         const available = board.phase !== "offline" && board.phase !== "muted";
         return {
@@ -951,6 +953,8 @@ if (s1Speaker) {
   }
   $("wz-name").placeholder = "S1-Souds-XXXX";
 
+}
+if (sharedVoice) {
   const security = $("view-security");
   $("auth-box").hidden = true;
   const webCard = security.querySelector('[data-switch="webui"]').closest(".card");
@@ -1128,6 +1132,8 @@ if (s1Speaker) {
     $("auth-msg").hidden = !!auth?.manageLogin;
     await refreshS1Security();
   };
+}
+if (s1Speaker) {
   const updateCard = $("upd-card");
   for (const content of updateCard.children) content.hidden = true;
   const firmware = el("div");
@@ -1248,6 +1254,33 @@ if (s1Speaker) {
     STRINGS.en["s1.firmware." + key] = en;
     STRINGS.zh["s1.firmware." + key] = zh;
   }
+}
+if (sharedVoice) {
+  const usbAddress = s1Speaker ? "192.168.78.1" : "192.168.77.1";
+  if (location.hostname === usbAddress) {
+    STRINGS.en["wf.provision"] = "Open Wi-Fi setup";
+    STRINGS.zh["wf.provision"] = "开启配网模式";
+    STRINGS.de["wf.provision"] = "WLAN-Einrichtung öffnen";
+    STRINGS.en["wf.provisioned"] = "Wi-Fi setup is open";
+    STRINGS.zh["wf.provisioned"] = "配网模式已开启";
+    STRINGS.de["wf.provisioned"] = "WLAN-Einrichtung ist geöffnet";
+    const setup = el("button", "ghost");
+    setup.type = "button";
+    setup.dataset.admin = "";
+    setup.dataset.i18n = "wf.provision";
+    setup.onclick = async () => {
+      setup.disabled = true;
+      try {
+        await boardRequest("wifi-provision", {}, 30000);
+        toast(t("wf.provisioned"), true);
+      } catch (error) {
+        toast(describe(error));
+      } finally {
+        setup.disabled = !isAdmin();
+      }
+    };
+    $("wifi-other").after(setup);
+  }
   const smartHome = $("view-home");
   const previousHomeCards = smartHome.querySelector(".cols");
   previousHomeCards.hidden = true;
@@ -1291,9 +1324,9 @@ if (s1Speaker) {
     ["s1.integrationOffline", "Service offline", "服务未运行"],
     ["s1.integrationDisabled", "Off", "已关闭"],
   ]) {
-    STRINGS.en[key] = en;
-    STRINGS.zh[key] = zh;
-    STRINGS.de[key] = en;
+    STRINGS.en[key] = en.replaceAll("CMCC-S1", document.title);
+    STRINGS.zh[key] = zh.replaceAll("CMCC-S1", document.title);
+    STRINGS.de[key] = STRINGS.en[key];
   }
   const integrationNames = ["esphome", "sendspin"];
   let integrationWrites = 0;
@@ -1336,6 +1369,8 @@ if (s1Speaker) {
   }
   every(1600, () => view === "home" && !document.hidden && isAdmin(), refreshIntegrations);
 
+}
+if (s1Speaker) {
   const soundCard = el("div", "card");
   const soundHeading = el("h3", "ct"), soundRows = el("ul", "rows");
   soundHeading.dataset.i18n = "s1.sounds";
@@ -1442,6 +1477,8 @@ if (s1Speaker) {
   STRINGS.en["lr.red"] = "Orange segments show the volume step. Cyan segments point toward the voice during wake-up.";
   STRINGS.zh["lr.red"] = "橘色灯段显示音量档位。唤醒时，青色灯段指示识别到的方向。";
   STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
+}
+if (sharedVoice) {
   for (const [key, en, zh] of [
     ["s1.echo", "Echo cancellation", "回声消除"],
     ["s1.calibration", "Acoustic calibration", "声学校准"],
@@ -1473,9 +1510,23 @@ if (s1Speaker) {
     STRINGS.en[key] = en;
     STRINGS.zh[key] = zh;
   }
+  if (sl1Buildroot) {
+    for (const [angle, key, en, zh, de] of [
+      [0, "front", "Front", "正前方", "Vorne"], [90, "right", "Right", "右侧", "Rechts"],
+      [180, "back", "Back", "后方", "Hinten"], [270, "left", "Left", "左侧", "Links"],
+    ]) {
+      const label = "sl1.near." + key;
+      STRINGS.en[label] = en;
+      STRINGS.zh[label] = zh;
+      STRINGS.de[label] = de;
+      BEAM_BUTTONS[angle / 90] = [angle, label];
+    }
+    Object.assign(STRINGS.zh, {"s1.front":"正前方 · 0°", "s1.right":"右侧 · 90°", "s1.orientHelp":"选定机身正面，在正前方约半米处点击测量并说两秒，再移至右侧重复。", "s1.hint":"0° 为校准时选定的正面，角度顺时针增加。"});
+    Object.assign(STRINGS.en, {"s1.front":"Front · 0°", "s1.right":"Right · 90°", "s1.orientHelp":"Face the speaker from half a metre away. Measure two seconds of speech from the front, then from the right.", "s1.hint":"Angles increase clockwise from the calibrated front."});
+  }
   STRINGS.en["vc.hint"] = STRINGS.en["s1.hint"];
   STRINGS.zh["vc.hint"] = STRINGS.zh["s1.hint"];
-  BEAM_BUTTONS.splice(0, BEAM_BUTTONS.length,
+  if (s1Speaker) BEAM_BUTTONS.splice(0, BEAM_BUTTONS.length,
     [0, "s1.nearPlay"], [90, "vc.near.down"], [180, "vc.near.mic"], [270, "vc.near.up"]);
   $("vc-listen").append(micDetail, microphones);
 
@@ -1483,7 +1534,7 @@ if (s1Speaker) {
   snrValue.hidden = snrValue.previousElementSibling.hidden = true;
   for (const key of ["vc.lgLevel", "vc.lgBeam"])
     $("vc-listen").querySelector('[data-i18n="' + key + '"]').parentElement.hidden = true;
-  const micLevels = Array.from({length: 4}, () => {
+  const micLevels = Array.from({length: sl1Buildroot ? 6 : 4}, () => {
     const label = el("dt"), reading = el("dd", "", DASH);
     snrValue.before(label, reading);
     return {label, reading};
@@ -1524,7 +1575,7 @@ if (s1Speaker) {
   const positions = el("div", "s1-mic-positions");
   positions.setAttribute("role", "group");
   positions.dataset.i18nAria = "s1.orientation";
-  const micSides = ["front", "right", "bottom", "left"];
+  const micSides = sl1Buildroot ? ["front", "right"] : ["front", "right", "bottom", "left"];
   let selectedPosition;
   const positionButtons = micSides.map((side, index) => {
     const button = el("button", "ghost");
@@ -1581,7 +1632,7 @@ if (s1Speaker) {
 
   const upstreamWakeState = wakeState;
   wakeState = function(data) {
-    if (!data.board) return upstreamWakeState(data);
+    if (!data.board || !s1Speaker) return upstreamWakeState(data);
     const modes = {listening:"wake", thinking:"think", speaking:"speak"};
     const mode = modes[data.board.phase] || "";
     if (wakeRing.mode !== mode) wakeRing.since = performance.now() / 1000;
@@ -1624,13 +1675,13 @@ if (s1Speaker) {
     }
     const map = status.microphoneMap;
     for (const [channel, {label, reading}] of micLevels.entries()) {
-      const side = status.orientationReady ? map.indexOf(channel) : -1;
+      const side = s1Speaker && status.orientationReady ? map.indexOf(channel) : -1;
       label.textContent = side >= 0 ? t("s1." + micSides[side]) : t("s1.micChannel", [channel]);
       const level = status.microphoneDbfs?.[channel];
       reading.textContent = Number.isFinite(level) ? fix(level, 1) + " dBFS" : DASH;
     }
     if (selectedPosition == null && map) {
-      selectPosition(Math.max(0, map.indexOf(-1)));
+      selectPosition(Math.max(0, sl1Buildroot ? status.axesSaved.indexOf(false) : map.indexOf(-1)));
     }
     setText("s1-voice-echo", t(status.echoCancellation ? "s1.enabled" : "s1.noReference"));
     const profile = status.profile;
@@ -1639,7 +1690,8 @@ if (s1Speaker) {
       : t("s1.uncalibrated"));
     for (const [index, button] of positionButtons.entries()) {
       const side = t(button.dataset.i18n);
-      const title = map?.[index] >= 0 ? side + " · " + t("s1.mapped") : side;
+      const saved = sl1Buildroot ? status.axesSaved?.[index] : map?.[index] >= 0;
+      const title = saved ? side + " · " + t("s1.mapped") : side;
       if (button.textContent !== title) button.textContent = title;
     }
     calibrate.disabled = measuring || !isAdmin() || !status.arrayReady || status.phase !== "idle";

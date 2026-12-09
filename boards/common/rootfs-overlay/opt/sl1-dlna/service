@@ -1,5 +1,6 @@
 #!/bin/sh
 set -eu
+. /etc/default/cmcc-web
 
 run=/run/cmcc-dlna
 pidfile=$run/renderer.pid
@@ -65,8 +66,8 @@ stop
 mkdir -p "$run/home"
 chown cmccdlna:audio "$run/home"
 : >> /run/sl1-cast-focus
-chgrp audio /run/sl1-cast-focus /dev/snd/pcmC0D0p /dev/snd/controlC0 /dev/snd/timer
-chmod 660 /run/sl1-cast-focus /dev/snd/pcmC0D0p /dev/snd/controlC0 /dev/snd/timer
+chgrp audio /run/sl1-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
+chmod 660 /run/sl1-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
 mac=$(tr -d ':\n' </sys/class/net/wlan0/address)
 export XDG_CACHE_HOME="$run/home"
 export GST_REGISTRY_FORK=no

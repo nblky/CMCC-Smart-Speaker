@@ -80,3 +80,48 @@ func TestNearMicrophoneIgnoresBriefInterference(t *testing.T) {
 		t.Fatal("accepted a recording without a dominant channel")
 	}
 }
+
+func TestSixMicrophoneCalibrationUsesOnlyTheMicrophoneSlots(t *testing.T) {
+	const stride, count, frames = 8, 6, Rate
+	// Coordinates in samples, deliberately wired out of physical order.
+	points := [count][2]int{{-2, -1}, {2, -1}, {0, 2}, {-2, 1}, {2, 1}, {0, -2}}
+	random := rand.New(rand.NewSource(31))
+	voice := make([]int16, frames+10)
+	for i := range voice {
+		voice[i] = int16(random.Intn(8000) - 4000)
+	}
+	var geometry [count][2]float64
+	for axis := 0; axis < 2; axis++ {
+		pcm := make([]int16, frames*stride)
+		for i := 0; i < frames; i++ {
+			for channel, p := range points {
+				pcm[i*stride+channel] = voice[i+5+p[axis]]
+			}
+			pcm[i*stride+6], pcm[i*stride+7] = 24000, -24000
+		}
+		got, ok := MeasureAxis(pcm, stride, count)
+		if !ok {
+			t.Fatal("failed to calibrate axis", axis)
+		}
+		for channel, p := range points {
+			want := float64(p[axis]-points[0][axis]) * 343 / Rate
+			if math.Abs(want-got[channel]) > .003 {
+				t.Fatalf("axis %d channel %d: got %f want %f", axis, channel, got[channel], want)
+			}
+			geometry[channel][axis] = got[channel]
+		}
+	}
+	pcm := make([]int16, 640*stride)
+	for i := range 640 {
+		for ch, p := range points {
+			pcm[i*stride+ch] = voice[i+5-p[0]]
+		}
+	}
+	angle, ok := Direction(pcm, stride, geometry[:])
+	if !ok || math.Abs(angle-270) > 10 {
+		t.Fatalf("left-side voice: angle %.1f valid %t", angle, ok)
+	}
+	if _, ok := MeasureAxis(make([]int16, frames*stride), stride, count); ok {
+		t.Fatal("accepted silence")
+	}
+}

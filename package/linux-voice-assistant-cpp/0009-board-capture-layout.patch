@@ -1,0 +1,129 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.h
+@@ -20,6 +20,7 @@
+     std::string capture_backend = "alsa";
+     std::string capture_alsa_device = "hw:0,4";
+     int capture_mic_channel = 0;
++    int capture_channels = 0;
+     std::string capture_ref_channels = "2,3";
+     std::string capture_afe = "legacy";
+     std::filesystem::path afe_config;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.cpp
+@@ -23,6 +23,7 @@
+         "  --audio-device <dev>     PulseAudio device name\n"
+         "  --capture-backend <b>    Capture backend: alsa|pulse (default: alsa)\n"
+         "                           alsa enables hardware-loopback AEC.\n"
++        "  --capture-channels       Number of interleaved ALSA input channels (1-32)\n"
+         "  --capture-alsa-device    ALSA capture device for the alsa backend\n"
+         "                           (default: hw:0,4)\n"
+         "  --capture-mic-channel    0-based mic channel within the alsa\n"
+@@ -72,7 +73,7 @@
+ }  // namespace
+ 
+ bool ParseCli(int argc, char** argv, CliOptions& out) {
+-    enum { kAfeTestCaptureDir = 256, kAfeTestCaptureSeconds, kSttDumpDir };
++    enum { kAfeTestCaptureDir = 256, kAfeTestCaptureSeconds, kSttDumpDir, kCaptureChannels };
+     static const struct option long_options[] = {
+         {"name", required_argument, nullptr, 'n'},
+         {"port", required_argument, nullptr, 'p'},
+@@ -83,6 +84,7 @@
+         {"wakeword-models", required_argument, nullptr, 'm'},
+         {"capture-backend", required_argument, nullptr, 'B'},
+         {"capture-alsa-device", required_argument, nullptr, 'A'},
++        {"capture-channels", required_argument, nullptr, kCaptureChannels},
+         {"capture-mic-channel", required_argument, nullptr, 'M'},
+         {"capture-ref-channels", required_argument, nullptr, 'R'},
+         {"capture-afe", required_argument, nullptr, 'F'},
+@@ -135,6 +137,14 @@
+             case 'A':
+                 out.capture_alsa_device = optarg;
+                 break;
++            case kCaptureChannels: {
++                char* end = nullptr;
++                const long channels = std::strtol(optarg, &end, 10);
++                if (end == optarg || *end != '\0' || channels < 1 || channels > 32)
++                    return false;
++                out.capture_channels = static_cast<int>(channels);
++                break;
++            }
+             case 'M': {
+                 char* end = nullptr;
+                 const long value = std::strtol(optarg, &end, 10);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
+@@ -96,6 +96,7 @@
+         cap_opts.alsa_device = cli.capture_alsa_device;
+         const bool cmcc_array = cli.capture_alsa_device == "cmcc_array";
+         cap_opts.alsa_channels = cmcc_array ? 10 : (cli.capture_alsa_device == "cmcc_mic" ? 8 : 4);
++        if (cli.capture_channels) cap_opts.alsa_channels = cli.capture_channels;
+         if (cmcc_array) {
+             cap_opts.reference_activity = true;
+             cap_opts.array_tap = "/run/cmcc-ha-data/array.sock";
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+@@ -248,7 +248,7 @@
+             resp.set_project_version(state_.version);
+             resp.set_esphome_version(state_.esphome_version);
+             resp.set_manufacturer("ThirdReality");
+-            resp.set_model(state_.name == "CMCC-S1" ? "CMCC-S1" : "Linux Voice Assistant");
++            resp.set_model((state_.name == "CMCC-S1" || state_.name == "CMCC-SL1") ? state_.name : "Linux Voice Assistant");
+ 
+             constexpr std::uint32_t kVoiceFeatureFlags =
+                 (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+@@ -122,6 +122,11 @@
+         }) {
+         state.entities.push_back(std::make_unique<BoardSensor>(
+             key++, sensor.id, sensor.name, sensor.unit, sensor.device_class, sensor.decimals));
++    }
++    // The SL1 panel owns its RGB indicator and feedback sounds.
++    if (cli.device_name == "CMCC-SL1") {
++        PublishCmccBoardState();
++        return;
+     }
+     struct Switch {
+         const char* id;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -194,7 +194,7 @@
+         }
+     }
+     if (cmd.starts_with("CMCC_VOLUME_STATE:")) {
+-        if (cli.capture_alsa_device != "cmcc_mic" || !media_player_entity) return false;
++        if ((cli.capture_alsa_device != "cmcc_mic" && cli.capture_alsa_device != "cmcc_array") || !media_player_entity) return false;
+         const auto separator = cmd.find(',');
+         if (separator == std::string::npos) return false;
+         const auto level = ParseControlInteger(cmd.substr(0, separator), "CMCC_VOLUME_STATE:");
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+@@ -191,7 +191,7 @@
+     if (state.mac_address.empty()) {
+         state.mac_address = ReadMacFromDeviceJson("/data/conf/device.json");
+     }
+-    if (cli.capture_alsa_device == "cmcc_mic") {
++    if (cli.capture_alsa_device == "cmcc_mic" || cli.capture_alsa_device == "cmcc_array") {
+         std::ifstream mac("/sys/class/net/wlan0/address");
+         std::getline(mac, state.mac_address);
+     }
+@@ -211,7 +211,7 @@
+ 
+     if (state.preferences.volume.has_value()) {
+         state.volume.store(*state.preferences.volume, std::memory_order_relaxed);
+-        if (cli.capture_alsa_device != "cmcc_mic")
++        if (cli.capture_alsa_device != "cmcc_mic" && cli.capture_alsa_device != "cmcc_array")
+             lva::tr::SetSystemVolumeSilent(static_cast<int>(*state.preferences.volume * 100.0 + 0.5));
+     }
+     state.mic_muted.store(state.preferences.is_mic_muted(), std::memory_order_relaxed);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -268,7 +268,7 @@
+         home_button_entity = RegisterEntity(state, std::move(ev));
+     }
+ 
+-    if (cli.capture_alsa_device != "cmcc_mic") {
++    if (cli.capture_alsa_device != "cmcc_mic" && cli.capture_alsa_device != "cmcc_array") {
+         supervisor = std::make_unique<lva::tr::Supervisor>(state.network_policy);
+         auto upd = std::make_unique<lva::entities::UpdateEntity>(next_key++, state, *supervisor);
+         update_entity_ptr = RegisterEntity(state, std::move(upd));
