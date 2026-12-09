@@ -1,0 +1,15 @@
+#!/bin/busybox sh
+set -eu
+bb=/bin/busybox
+$bb mount -t devtmpfs devtmpfs /dev
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sysfs /sys
+test "$($bb cat /sys/class/mtd/mtd0/name)" = 'NAND simulator partition 0'
+test "$($bb cat /sys/class/mtd/mtd0/size)" = 47185920
+test "$($bb cat /sys/block/vda/ro)" = 1
+$bb dd if=/dev/vda of=/candidate.ubi bs=131072
+/sbin/ubiformat /dev/mtd0 -q -y -O 2048 -f /candidate.ubi
+/sbin/ubiattach /dev/ubi_ctrl -m 0 -O 2048
+$bb mount -t ubifs ubi0:aud8516p1v2-consys-slc-128-rootfs /newroot
+for path in dev proc sys; do $bb mount -o move "/$path" "/newroot/$path"; done
+exec $bb switch_root /newroot /sbin/init

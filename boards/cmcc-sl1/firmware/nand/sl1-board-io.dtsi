@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+
+/ {
+	aliases {
+		i2c0 = &i2c0;
+		i2c1 = &i2c1;
+		i2c2 = &i2c2;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&sl1_key_pins>;
+
+		mic-mute {
+			label = "micmute";
+			gpios = <&pio 29 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_MICMUTE>;
+			debounce-interval = <50>;
+		};
+
+		power {
+			label = "powerkey";
+			gpios = <&pio 50 GPIO_ACTIVE_LOW>;
+			/* The SL1 factory device tree assigns input code 249. */
+			linux,code = <249>;
+			debounce-interval = <50>;
+			wakeup-source;
+		};
+
+		bluetooth {
+			label = "Bluetooth";
+			gpios = <&pio 51 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_BLUETOOTH>;
+			debounce-interval = <50>;
+		};
+
+		play-pause {
+			label = "play-pause";
+			gpios = <&pio 67 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_PLAYPAUSE>;
+			debounce-interval = <50>;
+		};
+	};
+
+	/* The factory keypad drives KPROW0 and senses KPCOL0 and KPCOL1.
+	 * gpio-matrix-keypad names its driven lines columns and its inputs rows.
+	 */
+	matrix-keypad {
+		compatible = "gpio-matrix-keypad";
+		pinctrl-names = "default";
+		pinctrl-0 = <&sl1_matrix_pins>;
+		col-gpios = <&pio 40 GPIO_ACTIVE_LOW>;
+		row-gpios = <&pio 42 GPIO_ACTIVE_LOW>, <&pio 43 GPIO_ACTIVE_LOW>;
+		gpio-activelow;
+		debounce-delay-ms = <32>;
+		col-scan-delay-us = <10>;
+		linux,no-autorepeat;
+		linux,keymap = <MATRIX_KEY(0, 0, KEY_VOLUMEDOWN)
+				MATRIX_KEY(1, 0, KEY_VOLUMEUP)>;
+	};
+};
+
+&pio {
+	sl1_matrix_pins: sl1-matrix-pins {
+		input-pins {
+			pinmux = <MT8516_PIN_42_KPCOL0__FUNC_GPIO42
+				  MT8516_PIN_43_KPCOL1__FUNC_GPIO43>;
+			input-enable;
+			bias-pull-up;
+		};
+		drive-pins {
+			pinmux = <MT8516_PIN_40_KPROW0__FUNC_GPIO40>;
+			bias-disable;
+		};
+	};
+	sl1_i2c0_pins: sl1-i2c0-pins {
+		pins {
+			pinmux = <MT8516_PIN_58_SDA0__FUNC_SDA0_0 MT8516_PIN_59_SCL0__FUNC_SCL0_0>;
+			bias-disable;
+		};
+	};
+	sl1_i2c1_pins: sl1-i2c1-pins {
+		pins {
+			pinmux = <MT8516_PIN_52_SDA1__FUNC_SDA1_0 MT8516_PIN_53_SCL1__FUNC_SCL1_0>;
+			bias-disable;
+		};
+	};
+	sl1_i2c2_pins: sl1-i2c2-pins {
+		pins {
+			pinmux = <MT8516_PIN_60_SDA2__FUNC_SDA2_0 MT8516_PIN_61_SCL2__FUNC_SCL2_0>;
+			bias-disable;
+		};
+	};
+	sl1_key_pins: sl1-key-pins {
+		pins {
+			pinmux = <(MTK_PIN_NO(29) | 0)
+				  (MTK_PIN_NO(50) | 0)
+				  (MTK_PIN_NO(51) | 0)
+				  (MTK_PIN_NO(67) | 0)>;
+			bias-pull-up;
+			input-enable;
+		};
+	};
+};
+
+&i2c0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sl1_i2c0_pins>;
+	status = "okay";
+};
+
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sl1_i2c1_pins>;
+	status = "okay";
+};
+
+&i2c2 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sl1_i2c2_pins>;
+	status = "okay";
+};

@@ -1,0 +1,92 @@
+#!/bin/sh
+set -eu
+umask 022
+# Open without truncating an active receiver's ownership record.
+: >> /run/sl1-cast-focus
+chgrp audio /run/sl1-cast-focus
+chmod 660 /run/sl1-cast-focus
+base=/run/sl1-airplay
+prefs=/run/sl1-receiver-settings
+# The outer supervisor calls start again after Wi-Fi reconnects or the switch changes.
+while [ "$(cat "$prefs/airplay.enabled" 2>/dev/null)" = off ]; do sleep 2; done
+receiver_name=$(cat "$prefs/airplay.name" 2>/dev/null || echo "CMCC SL1 AirPlay")
+receiver_name=$(printf '%s' "$receiver_name" | sed 's/[\\"]/\\&/g')
+chmod 755 "$base" "$base/lib"
+export LD_LIBRARY_PATH="$base/lib"
+ip link set lo up
+ip addr replace 127.0.0.1/8 dev lo
+grep -q "^127.0.0.1[[:space:]].*localhost" /etc/hosts 2>/dev/null || echo "127.0.0.1 localhost" >> /etc/hosts
+chmod 644 /etc/hosts
+mkdir -p /dev/shm
+mountpoint -q /dev/shm || mount -t tmpfs -o mode=1777,size=1m tmpfs /dev/shm
+grep -q '^avahi:' /etc/group || addgroup -S avahi
+grep -q '^avahi:' /etc/passwd || adduser -S -D -H -G avahi avahi
+grep -q '^shairport:' /etc/passwd || adduser -S -D -H -G audio shairport
+grep -q '^netdev:' /etc/group || addgroup -S netdev
+chmod 755 /run/dbus
+cp "$base"/dbus/*.conf /usr/share/dbus-1/system.d/
+chmod 644 /usr/share/dbus-1/system.d/avahi-dbus.conf /usr/share/dbus-1/system.d/shairport-sync.conf
+dbus-send --system --print-reply --dest=org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus.ReloadConfig >/dev/null
+mkdir -p /etc/avahi/services /run/avahi-daemon
+chown avahi:avahi /run/avahi-daemon
+chmod 755 /etc/avahi /etc/avahi/services
+cat > "$base/avahi.conf" <<'CONF'
+[server]
+host-name=cmcc-sl1
+use-ipv4=yes
+use-ipv6=no
+allow-interfaces=wlan0
+[wide-area]
+enable-wide-area=no
+[publish]
+publish-hinfo=no
+publish-workstation=no
+CONF
+id=$(tr -d ':\n' < /sys/class/net/wlan0/address)
+cat > "$base/receiver.conf" <<CONF
+general = {
+ name = "$receiver_name";
+ service_type = "airplay2";
+ output_backend = "alsa";
+ mdns_backend = "avahi";
+ interface = "wlan0";
+ airplay_device_id = 0x${id}L;
+ ap2_buffer_mib = 4;
+ six_channel_mode = "off";
+ eight_channel_mode = "off";
+ interpolation = "vernier";
+ ignore_volume_control = "yes";
+ dbus_service_bus = "system";
+};
+metadata = { include_cover_art = "no"; };
+alsa = { output_device = "media_speaker"; output_rate = 44100; output_format = "S16_LE"; output_channels = 2; };
+CONF
+chmod 644 "$base/receiver.conf" "$base/avahi.conf" /opt/sl1-bt/asound.conf
+chgrp audio /dev/snd/pcmC0D2p /dev/snd/timer /dev/snd/controlC0
+chmod 660 /dev/snd/pcmC0D2p /dev/snd/timer /dev/snd/controlC0
+if ! grep -q 'ipc_gid audio' /opt/sl1-bt/asound.conf; then
+    sed 's/ipc_perm 0600/ipc_perm 0660\n    ipc_gid audio/' /opt/sl1-bt/asound.conf > "$base/asound.new"
+    cp "$base/asound.new" /opt/sl1-bt/asound.conf
+    if pidof bluealsa-aplay >/dev/null; then
+        kill $(pidof bluealsa-aplay)
+        sleep 1
+        ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf bluealsa-aplay --profile-a2dp --single-audio --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D bt_speaker </dev/null >/run/sl1-bt/aplay.log 2>&1 &
+    fi
+fi
+voice_conf=/opt/sl1-voice/asound.conf
+if [ -f "$voice_conf" ] && grep -Fqx 'pcm.spk { type hw card 0 device 2 }' "$voice_conf"; then
+    # Factory aplay uses an older ALSA library and needs the numeric IPC group.
+    audio_gid=$(id -g shairport)
+    {
+        sed -n '1,/^pcm\.spk /p' /opt/sl1-bt/asound.conf | sed "s/ipc_gid audio/ipc_gid $audio_gid/"
+        sed '/^pcm\.spk { type hw card 0 device 2 }$/d' "$voice_conf"
+    } > "$voice_conf.airplay"
+    mv "$voice_conf.airplay" "$voice_conf"
+fi
+if [ -f "$voice_conf" ] && grep -q '^pcm\.sl1_mix ' "$voice_conf" && ! grep -q '^timer\.hw ' "$voice_conf"; then
+    sed -n '/^timer\.hw {/,/^}/p' /opt/sl1-bt/asound.conf >> "$voice_conf"
+fi
+export ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf
+mkdir -p "$base/home"
+chown shairport:audio "$base/home"
+exec sh "$base/supervise"

@@ -1,0 +1,159 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -420,6 +420,33 @@
+ /* protects transport_values, and service-specific state */
+ 
+ static pthread_mutex_t transport_mutex;
++static pthread_cond_t handoff_changed;
++static in_addr_t source_peer, paused_peer;
++static guint64 play_revision;
++static struct timespec handoff_deadline;
++
++static in_addr_t controller_address(struct action_event *event)
++{
++	const struct sockaddr_storage *addr = UpnpActionRequest_get_CtrlPtIPAddr(event->request);
++	if (!addr || addr->ss_family != AF_INET)
++		return 0;
++	return ((const struct sockaddr_in *)addr)->sin_addr.s_addr;
++}
++
++/* All handoff state is protected by transport_mutex. */
++static void finish_handoff(void)
++{
++	if (paused_peer) {
++		paused_peer = 0;
++		pthread_cond_broadcast(&handoff_changed);
++	}
++}
++
++static void cancel_pending_play(void)
++{
++	++play_revision;
++	finish_handoff();
++}
+ 
+ static void begin_change(void)
+ {
+@@ -639,6 +666,17 @@
+ 		service_unlock();
+ 		return -1;
+ 	}
++	const in_addr_t peer = controller_address(event);
++	cancel_pending_play();
++	if (*uri && transport_state_ == TRANSPORT_PAUSED_PLAYBACK &&
++	    source_peer && peer && source_peer != peer) {
++		/* Allow one poll from the paused phone before starting the new track. */
++		const gint64 until = g_get_monotonic_time() + 1200 * G_TIME_SPAN_MILLISECOND;
++		paused_peer = source_peer;
++		handoff_deadline.tv_sec = until / G_TIME_SPAN_SECOND;
++		handoff_deadline.tv_nsec = (until % G_TIME_SPAN_SECOND) * 1000;
++	}
++	source_peer = *uri ? peer : 0;
+ 	/* An explicitly replaced current source starts a new playback sequence. */
+ 	set_next_track("", "");
+ 	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
+@@ -695,13 +733,20 @@
+ 		return -1;
+ 	}
+ 
+-	upnp_append_variable(event, TRANSPORT_VAR_TRANSPORT_STATE,
+-			     "CurrentTransportState");
+-	upnp_append_variable(event, TRANSPORT_VAR_TRANSPORT_STATUS,
+-			     "CurrentTransportStatus");
+-	upnp_append_variable(event, TRANSPORT_VAR_TRANSPORT_PLAY_SPEED,
+-			     "CurrentSpeed");
+-	return 0;
++	service_lock();
++	int rc = upnp_add_response(event, "CurrentTransportState",
++				   get_var(TRANSPORT_VAR_TRANSPORT_STATE));
++	if (rc == 0)
++		rc = upnp_add_response(event, "CurrentTransportStatus",
++				       get_var(TRANSPORT_VAR_TRANSPORT_STATUS));
++	if (rc == 0)
++		rc = upnp_add_response(event, "CurrentSpeed",
++				       get_var(TRANSPORT_VAR_TRANSPORT_PLAY_SPEED));
++	if (rc == 0 && paused_peer && transport_state_ == TRANSPORT_STOPPED &&
++	    controller_address(event) == paused_peer)
++		finish_handoff();
++	service_unlock();
++	return rc;
+ }
+ 
+ static int get_current_transportactions(struct action_event *event)
+@@ -810,6 +855,7 @@
+ 	}
+ 
+ 	service_lock();
++	cancel_pending_play();
+ 	switch (transport_state_) {
+ 	case TRANSPORT_STOPPED:
+ 		// nothing to change.
+@@ -871,7 +917,21 @@
+ 	}
+ 
+ 	int rc = 0;
+-	service_lock();
++	pthread_mutex_lock(&transport_mutex);
++	const guint64 revision = play_revision;
++	while (paused_peer && revision == play_revision) {
++		if (pthread_cond_timedwait(&handoff_changed, &transport_mutex, &handoff_deadline) != 0) {
++			if (revision == play_revision)
++				finish_handoff();
++			break;
++		}
++	}
++	if (revision != play_revision) {
++		pthread_mutex_unlock(&transport_mutex);
++		upnp_set_error(event, UPNP_TRANSPORT_E_TRANSITION_NA, "Play superseded");
++		return -1;
++	}
++	begin_change();
+ 	switch (transport_state_) {
+ 	case TRANSPORT_PLAYING:
+ 		// Nothing to change.
+@@ -925,6 +985,7 @@
+ 
+ 	int rc = 0;
+ 	service_lock();
++	cancel_pending_play();
+ 	switch (transport_state_) {
+         case TRANSPORT_PAUSED_PLAYBACK:
+ 		// Nothing to change.
+@@ -980,14 +1041,12 @@
+ 		const char *target = upnp_get_string(event, "Target");
+ 		if (!target) return -1;
+ 		gint64 nanos = parse_upnp_time(target);
+-		const struct sockaddr_storage *address = UpnpActionRequest_get_CtrlPtIPAddr(event->request);
+-		const struct sockaddr_in *peer = address && address->ss_family == AF_INET
+-			? (const struct sockaddr_in *)address : NULL;
++		const in_addr_t peer = controller_address(event);
+ 		service_lock();
+ 		const gboolean opening = peer && g_get_monotonic_time() < opening_seek.until_us
+ 			&& strspn(target, "0123456789:") == strlen(target);
+ 		if (opening && opening_seek.target_ns == nanos &&
+-		    opening_seek.peer == peer->sin_addr.s_addr) {
++		    opening_seek.peer == peer) {
+ 			gint64 duration, pos;
+ 			if (output_get_position(&duration, &pos) == 0 && pos >= nanos &&
+ 			    pos - nanos <= 2 * G_GINT64_CONSTANT(1000000000)) {
+@@ -1002,7 +1061,7 @@
+ 		if (rc == 0) {
+ 			if (first && opening_seek.until_us) {
+ 				opening_seek.target_ns = nanos;
+-				opening_seek.peer = peer->sin_addr.s_addr;
++				opening_seek.peer = peer;
+ 				opening_seek.until_us = g_get_monotonic_time() + 1500 * G_TIME_SPAN_MILLISECOND;
+ 			}
+ 			replace_var(TRANSPORT_VAR_REL_TIME_POS, target);
+@@ -1125,6 +1184,11 @@
+ 	};
+ 
+ 	if (transport_service_.variable_container == NULL) {
++		pthread_condattr_t attr;
++		pthread_condattr_init(&attr);
++		pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
++		pthread_cond_init(&handoff_changed, &attr);
++		pthread_condattr_destroy(&attr);
+ 		state_variables_ = VariableContainer_new(TRANSPORT_VAR_COUNT,
+ 							 transport_var_meta);
+ 		transport_service_.variable_container = state_variables_;

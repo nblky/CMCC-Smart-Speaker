@@ -1,0 +1,9 @@
+[Unit]
+Description=CMCC SL1 Dropbear SSH
+ConditionFileNotEmpty=/data/root/.ssh/authorized_keys
+
+[Service]
+MountFlags=slave
+ExecStart=/data/cmcc-sl1/bin/stock-service ssh
+Restart=on-failure
+RestartSec=3s

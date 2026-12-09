@@ -1,0 +1,73 @@
+--- a/drivers/pmdomain/mediatek/mtk-pm-domains.c
++++ b/drivers/pmdomain/mediatek/mtk-pm-domains.c
+@@ -84,6 +84,30 @@
+ 	struct generic_pm_domain *domains[];
+ };
+ 
++static void sl1_conn_trace(struct scpsys_domain *pd, const char *step)
++{
++	struct scpsys *scpsys = pd->scpsys;
++	u32 ctl, first, second;
++	int ret;
++
++	if (!pd->data || !pd->data->name || strcmp(pd->data->name, "conn") ||
++	    !of_machine_is_compatible("cmcc,sl1"))
++		return;
++
++	ret = regmap_read(scpsys->base, pd->data->ctl_offs, &ctl);
++	if (!ret)
++		ret = regmap_read(scpsys->base, pd->data->pwr_sta_offs, &first);
++	if (!ret)
++		ret = regmap_read(scpsys->base, pd->data->pwr_sta2nd_offs, &second);
++	if (ret) {
++		dev_info(scpsys->dev, "CONN %s read failed: %d\n", step, ret);
++		return;
++	}
++
++	dev_info(scpsys->dev, "CONN %s ctl[%#x]=%#x status=%#x/%#x\n",
++		 step, pd->data->ctl_offs, ctl, first, second);
++}
++
+ #define to_scpsys_domain(gpd) container_of(gpd, struct scpsys_domain, genpd)
+ 
+ static bool scpsys_domain_is_on(struct scpsys_domain *pd)
+@@ -699,6 +723,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
+ 	struct scpsys *scpsys = pd->scpsys;
+ 	int ret;
+ 
++	sl1_conn_trace(pd, "power-on entry");
+ 	ret = scpsys_regulator_enable(pd->supply);
+ 	if (ret)
+ 		return ret;
+@@ -720,6 +745,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
+ 	else
+ 		ret = scpsys_ctl_pwrseq_on(pd);
+ 
++	sl1_conn_trace(pd, "after power request");
+ 	if (ret)
+ 		goto err_pwr_ack;
+ 
+@@ -763,6 +789,7 @@ static int scpsys_power_on(struct generic_pm_domain *genpd)
+ 			goto err_enable_bus_protect;
+ 	}
+ 
++	sl1_conn_trace(pd, "power-on complete");
+ 	return 0;
+ 
+ err_enable_bus_protect:
+@@ -786,6 +813,7 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
+ 	struct scpsys *scpsys = pd->scpsys;
+ 	int ret;
+ 
++	sl1_conn_trace(pd, "power-off entry");
+ 	ret = scpsys_bus_protect_enable(pd, 0);
+ 	if (ret < 0)
+ 		return ret;
+@@ -831,6 +859,7 @@ static int scpsys_power_off_internal(struct scpsys_domain *pd)
+ 
+ 	scpsys_regulator_disable(pd->supply);
+ 
++	sl1_conn_trace(pd, "power-off complete");
+ 	return 0;
+ }
+ 

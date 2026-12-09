@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include <dt-bindings/power/mt8167-power.h>
+
+&{/reserved-memory} {
+	sl1_conn_emi: consys {};
+};
+
+&{/soc} {
+	syscon@10006000 {
+		compatible = "mediatek,mt8167-scpsys", "syscon", "simple-mfd";
+		reg = <0 0x10006000 0 0x1000>;
+
+		sl1_conn_pd: power-controller {
+			compatible = "mediatek,mt8167-power-controller";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			#power-domain-cells = <1>;
+
+			power-domain@3 {
+				reg = <MT8167_POWER_DOMAIN_CONN>;
+				#power-domain-cells = <0>;
+				mediatek,infracfg = <&infracfg>;
+			};
+		};
+	};
+
+	connectivity@18070000 {
+		compatible = "cmcc,sl1-connsys-probe";
+		reg = <0 0x18070000 0 0x200>;
+		power-domains = <&sl1_conn_pd MT8167_POWER_DOMAIN_CONN>;
+	};
+
+	sl1_btif: btif@1100e000 {
+		compatible = "cmcc,sl1-btif-probe";
+		reg = <0 0x1100e000 0 0x1000>;
+		memory-region = <&sl1_conn_emi>;
+		mediatek,infracfg = <&infracfg>;
+		cmcc,wlan-hif = <&sl1_wlan>;
+		clocks = <&topckgen CLK_TOP_BTIF>;
+		clock-names = "btif";
+		power-domains = <&sl1_conn_pd MT8167_POWER_DOMAIN_CONN>;
+	};
+
+	sl1_wlan: wifi@180f0000 {
+		compatible = "mediatek,wifi";
+		reg = <0 0x180f0000 0 0x5c>;
+		interrupts = <GIC_SPI 196 IRQ_TYPE_LEVEL_LOW>;
+	};
+};

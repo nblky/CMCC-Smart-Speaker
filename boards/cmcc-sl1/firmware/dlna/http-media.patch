@@ -1,0 +1,24 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -559,6 +559,10 @@
+ 	if (uri == NULL) {
+ 		return -1;
+ 	}
++	if (*uri && !g_str_has_prefix(uri, "http://") && !g_str_has_prefix(uri, "https://")) {
++		upnp_set_error(event, UPNP_TRANSPORT_E_RES_NOT_FOUND, "HTTP media URI required");
++		return -1;
++	}
+ 
+ 	service_lock();
+ 	const char *meta = upnp_get_string(event, "CurrentURIMetaData");
+@@ -590,6 +594,10 @@
+ 
+ 	const char *next_uri = upnp_get_string(event, "NextURI");
+ 	if (next_uri == NULL) {
++		return -1;
++	}
++	if (*next_uri && !g_str_has_prefix(next_uri, "http://") && !g_str_has_prefix(next_uri, "https://")) {
++		upnp_set_error(event, UPNP_TRANSPORT_E_RES_NOT_FOUND, "HTTP media URI required");
+ 		return -1;
+ 	}
+ 

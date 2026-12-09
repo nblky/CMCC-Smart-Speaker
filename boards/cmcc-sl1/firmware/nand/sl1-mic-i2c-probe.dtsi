@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* Inspect the ADCs without enabling the APDMA controller on this RAM build. */
+/ {
+	aliases { i2c0 = &sl1_mic_gpio_bus; i2c2 = &sl1_codec_gpio_bus; };
+	sl1_mic_gpio_bus: i2c-microphones {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 58 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&pio 59 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <10>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&sl1_i2c0_gpio_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+	sl1_codec_gpio_bus: i2c-playback {
+		compatible = "i2c-gpio";
+		sda-gpios = <&pio 60 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&pio 61 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <10>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+	};
+};
+
+&i2c0 { status = "disabled"; };
+&i2c2 { status = "disabled"; };
+&pio {
+	sl1_i2c0_gpio_pins: sl1-i2c0-gpio-pins {
+		pins {
+			pinmux = <MT8516_PIN_58_SDA0__FUNC_GPIO58 MT8516_PIN_59_SCL0__FUNC_GPIO59>;
+			input-enable;
+			bias-disable;
+		};
+	};
+};

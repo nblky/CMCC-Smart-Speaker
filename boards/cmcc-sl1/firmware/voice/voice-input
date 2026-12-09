@@ -1,0 +1,21 @@
+#!/bin/sh
+set -eu
+v=/opt/sl1-voice
+w="$v/wake"
+export ALSA_CONFIG_PATH="$v/asound.conf"
+run() { prog=$1; shift; "$v/lib/ld-linux-aarch64.so.1" --library-path "$v/lib" "$v/bin/$prog" "$@"; }
+capture() { run arecord -q -D mic -t raw -c 8 -r 16000 -f S16_LE; }
+case "${1:-factory}" in
+    factory)
+        capture | run sl1-cae --xiaoyan "$v/ivw/sl1.jet"
+        ;;
+    sherpa)
+        model="$w/model"
+        export SL1_KWS_PROVIDER="cpu:$w/cpu.conf"
+        capture | run sl1-aec --mono | \
+            "$v/lib/ld-linux-aarch64.so.1" --library-path "$w/lib:$v/lib" "$w/sl1-kws" \
+            "$model/encoder.int8.onnx" "$model/decoder.onnx" "$model/joiner.int8.onnx" \
+            "$model/tokens.txt" "$model/keywords.txt"
+        ;;
+    *) echo "Unknown wake backend: $1" >&2; exit 2 ;;
+esac

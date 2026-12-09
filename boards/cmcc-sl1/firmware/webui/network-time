@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+exec 8>/run/sl1-ntp.lock
+flock -x 8
+peer=$(cat /run/sl1-receiver-settings/ntp.server 2>/dev/null || echo ntp.aliyun.com)
+ip -4 addr show wlan0 2>/dev/null | grep -q 'inet ' || exit 0
+pids=$(pidof ntpd || :)
+if [ -n "$pids" ]; then
+    [ "$(cat /run/sl1-ntp-peer 2>/dev/null)" != "$peer" ] || exit 0
+    kill $pids
+    for i in $(seq 1 20); do pidof ntpd >/dev/null || break; sleep 0.1; done
+    if pidof ntpd >/dev/null; then exit 1; fi
+fi
+ntpd -p "$peer" 8>&-
+printf '%s\n' "$peer" >/run/sl1-ntp-peer

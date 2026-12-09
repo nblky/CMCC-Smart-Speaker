@@ -1,0 +1,71 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+
+# Link each directory in a batch. Existing initramfs files take precedence.
+link_tree() (
+    src=$1
+    dst=$2
+    mkdir -p "$dst"
+    set --
+    for file in "$src"/* "$src"/.[!.]* "$src"/..?*; do
+        [ -e "$file" ] || [ -L "$file" ] || continue
+        target="$dst/${file##*/}"
+        if [ -d "$file" ] && [ ! -L "$file" ]; then
+            link_tree "$file" "$target" || exit 1
+        elif [ ! -e "$target" ] && [ ! -L "$target" ]; then
+            set -- "$@" "$file"
+        fi
+    done
+    if [ "$#" -gt 0 ]; then ln -s "$@" "$dst/"; fi
+)
+case "$1" in
+    prepare)
+        umask 022
+        services=/run/sl1-services
+        mkdir -p "$services"
+        [ -d /sys/module/loop ] || insmod /lib/modules/loop.ko
+        mount -t squashfs -o loop,ro "$2" "$services"
+
+        # Keep executable files and libraries on flash. Copy settings used by
+        # Wi-Fi, Bluetooth and AirPlay into their usual writable locations.
+        for path in lib/firmware sbin usr/bin usr/lib usr/sbin opt run/sl1-airplay; do
+            link_tree "$services/$path" "/$path"
+        done
+        cp -a "$services/etc/." /etc/
+        mkdir -p /var /usr/share
+        cp -a "$services/var/." /var/
+        cp -a "$services/usr/share/." /usr/share/
+        mkdir -p /run/sl1-web
+        chmod 700 /run/sl1-web
+        # Private recovery bundles may carry settings. Factory builds omit them.
+        for path in sl1-web sl1-wpa.conf; do
+            if [ -e "$services/run/$path" ]; then cp -a "$services/run/$path" /run/; fi
+        done
+
+        # AirPlay normalizes this file's mode at startup.
+        unlink /opt/sl1-bt/asound.conf
+        cp "$services/opt/sl1-bt/asound.conf" /opt/sl1-bt/asound.conf
+        grep -q '^audio:' /etc/group || addgroup -S audio
+        audio_gid=$(awk -F: '$1 == "audio" { print $3 }' /etc/group)
+        sed "s/ipc_gid audio/ipc_gid $audio_gid/" /opt/sl1-bt/asound.conf >/run/sl1-voice-asound.conf
+        mount --bind /run/sl1-voice-asound.conf /opt/sl1-voice/asound.conf
+        touch /run/sl1-airplay-prepared
+        ;;
+    airplay)
+        until ip -4 addr show dev wlan0 2>/dev/null | grep -q 'inet '; do sleep 5; done
+        grep -q '^messagebus:' /etc/group || addgroup -S messagebus
+        grep -q '^messagebus:' /etc/passwd || adduser -S -D -H -G messagebus messagebus
+        mkdir -p /run/dbus /var/lib/dbus /usr/share/dbus-1/system.d
+        dbus-uuidgen --ensure=/var/lib/dbus/machine-id
+        [ -S /run/dbus/system_bus_socket ] ||
+            dbus-daemon --config-file=/usr/share/dbus-1/system.conf --fork --nopidfile
+        if [ ! -S /dev/log ]; then syslogd -C64; fi
+        while :; do
+            until ip -4 addr show dev wlan0 2>/dev/null | grep -q 'inet '; do sleep 5; done
+            sh /run/sl1-airplay/start || logger -t airplay "receiver group stopped; retrying"
+            sleep 5
+        done
+        ;;
+    *) exit 2 ;;
+esac

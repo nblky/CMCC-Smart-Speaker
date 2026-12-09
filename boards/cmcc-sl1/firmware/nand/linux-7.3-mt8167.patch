@@ -1,0 +1,243 @@
+--- a/drivers/mtd/nand/raw/mtk_nand.c
++++ b/drivers/mtd/nand/raw/mtk_nand.c
+@@ -84,6 +84,10 @@
+ #define		MAX_STROBE_DLY		(3)
+ #define NFI_MASTER_STA		(0x224)
+ #define		MASTER_STA_MASK		(0x0FFF)
++#define NFI_RANDOM_CFG		(0x238)
++#define		RANDOM_ENCODE(seed)	(((u32)(seed) << 1) | BIT(0))
++#define		RANDOM_DECODE(seed)	(((u32)(seed) << 17) | BIT(16))
++#define		CNFG_RANDOM_SECTOR	(BIT(5) | BIT(4))
+ #define NFI_EMPTY_THRESH	(0x23C)
+ 
+ #define MTK_NAME		"mtk-nand"
+@@ -105,6 +109,7 @@
+ 	u8 nfi_clk_div;
+ 	u8 max_sector;
+ 	u32 max_sector_size;
++	bool mt8167_layout;
+ };
+ 
+ struct mtk_nfc_bad_mark_ctl {
+@@ -142,6 +147,7 @@
+ struct mtk_nfc {
+ 	struct nand_controller controller;
+ 	struct mtk_ecc_config ecc_cfg;
++	u32 page_random_cfg;
+ 	struct mtk_nfc_clk clk;
+ 	struct mtk_ecc *ecc;
+ 
+@@ -162,6 +168,18 @@
+  * order should be the same with the spare size bitfiled defination of
+  * register NFI_PAGEFMT.
+  */
++/* MT8167 boot firmware selects the seed by physical page within the block. */
++static const u16 mt8167_seeds[] = {
++	0x576a, 0x05e8, 0x629d, 0x45a3, 0x649c, 0x4bf0, 0x2342, 0x272e,
++	0x7358, 0x4ff3, 0x73ec, 0x5f70, 0x7a60, 0x1ad8, 0x3472, 0x3612,
++	0x224f, 0x0454, 0x030e, 0x70a5, 0x7809, 0x2521, 0x484f, 0x5a2d,
++	0x492a, 0x043d, 0x7f61, 0x3969, 0x517a, 0x3b42, 0x769d, 0x0647,
++	0x7e2a, 0x1383, 0x49d9, 0x07b8, 0x2578, 0x4eec, 0x4423, 0x352f,
++	0x5b22, 0x72b9, 0x367b, 0x24b6, 0x7e8e, 0x2318, 0x6bd0, 0x5519,
++	0x1783, 0x18a7, 0x7b6e, 0x7602, 0x4b7f, 0x3648, 0x2c53, 0x6b99,
++	0x0c23, 0x67cf, 0x7e0e, 0x4d8c, 0x5079, 0x209d, 0x244a, 0x747b,
++};
++
+ static const u8 spare_size_mt2701[] = {
+ 	16, 26, 27, 28, 32, 36, 40, 44,	48, 49, 50, 51, 52, 62, 63, 64
+ };
+@@ -255,12 +273,23 @@
+ 	return readb_relaxed(nfc->regs + reg);
+ }
+ 
++static void mt8167_set_randomizer(struct mtk_nfc *nfc, u32 random_cfg)
++{
++	u16 cfg = nfi_readw(nfc, NFI_CNFG);
++
++	nfi_writew(nfc, cfg | CNFG_RANDOM_SECTOR, NFI_CNFG);
++	nfi_writel(nfc, random_cfg, NFI_RANDOM_CFG);
++}
++
+ static void mtk_nfc_hw_reset(struct mtk_nfc *nfc)
+ {
+ 	struct device *dev = nfc->dev;
+ 	u32 val;
+ 	int ret;
+ 
++	if (nfc->caps->mt8167_layout)
++		nfi_writel(nfc, 0, NFI_RANDOM_CFG);
++
+ 	/* reset all registers and force the NFI master to terminate */
+ 	nfi_writel(nfc, CON_FIFO_FLUSH | CON_NFI_RST, NFI_CON);
+ 
+@@ -520,6 +549,8 @@
+ 	mtk_nfc_hw_reset(nfc);
+ 	nfi_writew(nfc, CNFG_OP_CUST, NFI_CNFG);
+ 	mtk_nfc_select_target(chip, op->cs);
++	if (nfc->page_random_cfg)
++		mt8167_set_randomizer(nfc, nfc->page_random_cfg);
+ 
+ 	for (i = 0; i < op->ninstrs; i++) {
+ 		ret = mtk_nfc_exec_instr(chip, &op->instrs[i]);
+@@ -833,7 +864,17 @@
+ 	int ret;
+ 
+ 	mtk_nfc_select_target(chip, chip->cur_cs);
+-	nand_prog_page_begin_op(chip, page, 0, NULL, 0);
++	/* The first sector seed is latched when the page command is issued. */
++	if (nfc->caps->mt8167_layout && !raw)
++		nfc->page_random_cfg = RANDOM_ENCODE(
++			mt8167_seeds[page % ARRAY_SIZE(mt8167_seeds)]);
++	ret = nand_prog_page_begin_op(chip, page, 0, NULL, 0);
++	nfc->page_random_cfg = 0;
++	if (ret) {
++		if (nfc->caps->mt8167_layout)
++			nfi_writel(nfc, 0, NFI_RANDOM_CFG);
++		return ret;
++	}
+ 
+ 	if (!raw) {
+ 		/* OOB => FDM: from register,  ECC: from HW */
+@@ -848,7 +889,8 @@
+ 			reg = nfi_readw(nfc, NFI_CNFG);
+ 			reg &= ~(CNFG_AUTO_FMT_EN | CNFG_HW_ECC_EN);
+ 			nfi_writew(nfc, reg, NFI_CNFG);
+-
++			if (nfc->caps->mt8167_layout)
++				nfi_writel(nfc, 0, NFI_RANDOM_CFG);
+ 			return ret;
+ 		}
+ 
+@@ -864,6 +906,8 @@
+ 
+ 	len = mtd->writesize + (raw ? mtd->oobsize : 0);
+ 	ret = mtk_nfc_do_write_page(mtd, chip, bufpoi, page, len);
++	if (nfc->caps->mt8167_layout)
++		nfi_writel(nfc, 0, NFI_RANDOM_CFG);
+ 
+ 	if (!raw)
+ 		mtk_ecc_disable(nfc->ecc);
+@@ -960,7 +1004,14 @@
+ 	len = sectors * chip->ecc.size + (raw ? sectors * spare : 0);
+ 	buf = bufpoi + start * chip->ecc.size;
+ 
+-	nand_read_page_op(chip, page, column, NULL, 0);
++	/* MT8167 latches the first sector seed during the NAND read command. */
++	if (nfc->caps->mt8167_layout && !raw)
++		nfc->page_random_cfg = RANDOM_DECODE(
++			mt8167_seeds[page % ARRAY_SIZE(mt8167_seeds)]);
++	rc = nand_read_page_op(chip, page, column, NULL, 0);
++	nfc->page_random_cfg = 0;
++	if (rc)
++		return rc;
+ 
+ 	addr = dma_map_single(nfc->dev, buf, len, DMA_FROM_DEVICE);
+ 	rc = dma_mapping_error(nfc->dev, addr);
+@@ -1017,7 +1068,9 @@
+ 		rc = mtk_ecc_wait_done(nfc->ecc, ECC_DECODE);
+ 		bitflips = rc < 0 ? -ETIMEDOUT :
+ 			mtk_nfc_update_ecc_stats(mtd, buf, start, sectors);
+-		mtk_nfc_read_fdm(chip, start, sectors);
++		if (!nfc->caps->mt8167_layout ||
++		    !(nfi_readl(nfc, NFI_STA) & STA_EMP_PAGE))
++			mtk_nfc_read_fdm(chip, start, sectors);
+ 	}
+ 
+ 	dma_unmap_single(nfc->dev, addr, len, DMA_FROM_DEVICE);
+@@ -1030,6 +1083,8 @@
+ 	if (clamp(mtk_nand->bad_mark.sec, start, end) == mtk_nand->bad_mark.sec)
+ 		mtk_nand->bad_mark.bm_swap(mtd, bufpoi, raw);
+ done:
++	if (nfc->caps->mt8167_layout)
++		nfi_writel(nfc, 0, NFI_RANDOM_CFG);
+ 	nfi_writel(nfc, 0, NFI_CON);
+ 
+ 	return bitflips;
+@@ -1084,6 +1139,20 @@
+ 	return mtk_nfc_read_page_raw(chip, NULL, 1, page);
+ }
+ 
++static int mt8167_read_oob(struct nand_chip *chip, int page)
++{
++	void *buf;
++	int ret;
++
++	/* Use a separate buffer because the DMA mapping owns it until completion. */
++	buf = kmalloc(nand_to_mtd(chip)->writesize, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	ret = mtk_nfc_read_page_hwecc(chip, buf, 1, page);
++	kfree(buf);
++	return ret;
++}
++
+ static inline void mtk_nfc_hw_init(struct mtk_nfc *nfc)
+ {
+ 	/*
+@@ -1092,6 +1161,8 @@
+ 	 * 7:4: timeout register for polling the NAND busy/ready signal
+ 	 * 0  : poll the status of the busy/ready signal after [7:4]*16 cycles.
+ 	 */
++	if (nfc->caps->mt8167_layout)
++		nfi_writel(nfc, 40, NFI_EMPTY_THRESH);
+ 	nfi_writew(nfc, 0xf1, NFI_CNRNB);
+ 	nfi_writel(nfc, PAGEFMT_8K_16K, NFI_PAGEFMT);
+ 
+@@ -1320,7 +1391,20 @@
+ 		return ret;
+ 
+ 	mtk_nfc_set_fdm(&mtk_nand->fdm, mtd);
+-	mtk_nfc_set_bad_mark_ctl(&mtk_nand->bad_mark, mtd);
++	if (nfc->caps->mt8167_layout) {
++		if (mtd->writesize != 2048 || mtd->oobsize != 64 ||
++		    mtd->erasesize != 131072 || chip->ecc.size != 1024 ||
++		    chip->ecc.strength != 12 || mtk_nand->fdm.reg_size != 8)
++			return -EINVAL;
++
++		/* Vendor SLC pages carry eight BCH-protected FDM bytes per sector. */
++		mtk_nand->fdm.ecc_size = 8;
++		mtk_nand->bad_mark.bm_swap = mtk_nfc_no_bad_mark_swap;
++		chip->ecc.read_oob = mt8167_read_oob;
++		chip->options |= NAND_NO_SUBPAGE_WRITE;
++	} else {
++		mtk_nfc_set_bad_mark_ctl(&mtk_nand->bad_mark, mtd);
++	}
+ 
+ 	len = mtd->writesize + mtd->oobsize;
+ 	nfc->buffer = devm_kzalloc(dev, len, GFP_KERNEL);
+@@ -1489,8 +1573,22 @@
+ 	.max_sector_size = 512,
+ };
+ 
++static const struct mtk_nfc_caps mtk_nfc_caps_mt8167 = {
++	.spare_size = spare_size_mt2701,
++	.num_spare_size = ARRAY_SIZE(spare_size_mt2701),
++	.pageformat_spare_shift = 4,
++	.nfi_clk_div = 1,
++	.max_sector = 16,
++	.max_sector_size = 1024,
++	.mt8167_layout = true,
++};
++
+ static const struct of_device_id mtk_nfc_id_table[] = {
+ 	{
++		.compatible = "mediatek,mt8167-nfc",
++		.data = &mtk_nfc_caps_mt8167,
++	},
++	{
+ 		.compatible = "mediatek,mt2701-nfc",
+ 		.data = &mtk_nfc_caps_mt2701,
+ 	}, {
+--- a/drivers/mtd/nand/ecc-mtk.c
++++ b/drivers/mtd/nand/ecc-mtk.c
+@@ -518,6 +518,10 @@
+ 
+ static const struct of_device_id mtk_ecc_dt_match[] = {
+ 	{
++		.compatible = "mediatek,mt8167-ecc",
++		.data = &mtk_ecc_caps_mt2701,
++	},
++	{
+ 		.compatible = "mediatek,mt2701-ecc",
+ 		.data = &mtk_ecc_caps_mt2701,
+ 	}, {

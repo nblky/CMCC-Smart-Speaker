@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+/* SL1 CPU frequency scaling. Retain the board's startup voltage. */
+&cpu0 {
+	clocks = <&infracfg CLK_IFR_MUX1_SEL>, <&topckgen CLK_TOP_CLK26M>;
+	clock-names = "cpu", "intermediate";
+	operating-points-v2 = <&sl1_cpu_opps>;
+	#cooling-cells = <2>;
+};
+&cpu1 {
+	clocks = <&infracfg CLK_IFR_MUX1_SEL>, <&topckgen CLK_TOP_CLK26M>;
+	clock-names = "cpu", "intermediate";
+	operating-points-v2 = <&sl1_cpu_opps>;
+	#cooling-cells = <2>;
+};
+&cpu2 {
+	clocks = <&infracfg CLK_IFR_MUX1_SEL>, <&topckgen CLK_TOP_CLK26M>;
+	clock-names = "cpu", "intermediate";
+	operating-points-v2 = <&sl1_cpu_opps>;
+	#cooling-cells = <2>;
+};
+&cpu3 {
+	clocks = <&infracfg CLK_IFR_MUX1_SEL>, <&topckgen CLK_TOP_CLK26M>;
+	clock-names = "cpu", "intermediate";
+	operating-points-v2 = <&sl1_cpu_opps>;
+	#cooling-cells = <2>;
+};
+
+/ {
+	sl1_cpu_opps: opp-table-sl1 {
+		compatible = "operating-points-v2";
+		opp-shared;
+		opp-598000000 { opp-hz = /bits/ 64 <598000000>; };
+		opp-747500000 { opp-hz = /bits/ 64 <747500000>; };
+		opp-1040000000 { opp-hz = /bits/ 64 <1040000000>; };
+		opp-1196000000 { opp-hz = /bits/ 64 <1196000000>; };
+		opp-1300000000 { opp-hz = /bits/ 64 <1300000000>; };
+
+	};
+};
+
+&{/thermal-zones/cpu-thermal} {
+	polling-delay-passive = <1000>;
+	polling-delay = <2000>;
+	trips {
+		sl1_passive: passive {
+			temperature = <70000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+	cooling-maps {
+		map0 {
+			trip = <&sl1_passive>;
+			cooling-device = <&cpu0 1 4>;
+		};
+	};
+};

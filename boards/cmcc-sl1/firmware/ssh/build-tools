@@ -1,0 +1,24 @@
+#!/bin/sh
+# Build the two on-demand network daemons for the service volume.
+set -eu
+archive=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
+mkdir -p "$2"
+out=$(cd "$2" && pwd)
+docker run --rm --platform linux/arm64 -v "$archive:/src.tar.bz2:ro" -v "$out:/out" alpine:3.22 sh -ec '
+    echo "e78936dffc395f2e0db099321d6be659190966b99712b55c530dd0a1822e0a5e  /src.tar.bz2" | sha256sum -c -
+    apk add --no-cache build-base bzip2 hostapd >/dev/null
+    tar -xjf /src.tar.bz2
+    cd dropbear-2024.86
+    ./configure --disable-zlib --enable-static
+    make -j8 PROGRAMS="dropbear dropbearkey" MULTI=1 STATIC=1
+    strip dropbearmulti
+    install -Dm755 dropbearmulti /out/usr/sbin/dropbearmulti
+    mkdir -p /out/usr/bin /out/usr/share/licenses/dropbear /out/opt/sl1-web/ap-lib
+    cp LICENSE /out/usr/share/licenses/dropbear/
+    ln -sf dropbearmulti /out/usr/sbin/dropbear
+    ln -sf ../sbin/dropbearmulti /out/usr/bin/dropbearkey
+    h=$(command -v hostapd)
+    install -m755 "$h" /out/opt/sl1-web/hostapd
+    ldd "$h" | awk "\$2 == \"=>\" && \$3 !~ /ld-musl/ {print \$3}" | while read -r lib; do
+        cp -L "$lib" /out/opt/sl1-web/ap-lib/
+    done'

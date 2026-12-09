@@ -3,6 +3,13 @@ set -eu
 cd "$(dirname "$0")/.."
 mkdir -p .cache/sources
 while read -r hash name url; do
+    if [ "$#" -gt 0 ]; then
+        matched=no
+        for prefix in "$@"; do
+            case "$name" in "$prefix"-*) matched=yes ;; esac
+        done
+        [ "$matched" = yes ] || continue
+    fi
     file=".cache/sources/$name"
     if [ ! -f "$file" ]; then
         temporary=$(mktemp ".cache/sources/$name.XXXXXX")

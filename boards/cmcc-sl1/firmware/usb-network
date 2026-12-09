@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Called around the configfs UDC bind. Keep DHCP confined to the USB cable.
+set -eu
+g=/sys/kernel/config/usb_gadget/cmcc-sl1
+f="$g/functions/ncm.usb0"
+case "$1" in
+    prepare)
+        command -v udhcpd >/dev/null || exit 1
+        mkdir -p "$f"
+        if [ -s /run/sl1-radio-nvram/BT_Addr ]; then
+            suffix=$(od -An -j1 -N5 -tx1 /run/sl1-radio-nvram/BT_Addr | awk 'NF==5 {print $1":"$2":"$3":"$4":"$5}')
+            if [ -n "$suffix" ]; then
+                echo "02:$suffix" > "$f/dev_addr"
+                echo "06:$suffix" > "$f/host_addr"
+            fi
+        fi
+        [ -L "$g/configs/c.1/ncm.usb0" ] || ln -s "$f" "$g/configs/c.1/ncm.usb0"
+        echo 0xef > "$g/bDeviceClass"
+        echo 0x02 > "$g/bDeviceSubClass"
+        echo 0x01 > "$g/bDeviceProtocol"
+        ;;
+    up)
+        iface=$(cat "$f/ifname")
+        ip link set "$iface" up
+        ip addr replace 192.168.77.1/30 dev "$iface"
+        if [ -r /run/sl1-usb-dhcp.pid ] && kill -0 "$(cat /run/sl1-usb-dhcp.pid)" 2>/dev/null; then exit 0; fi
+        cat > /run/sl1-usb-dhcp.conf <<CFG
+interface $iface
+start 192.168.77.2
+end 192.168.77.2
+opt subnet 255.255.255.252
+opt lease 3600
+max_leases 1
+lease_file /run/sl1-usb-dhcp.leases
+pidfile /run/sl1-usb-dhcp.pid
+CFG
+        touch /run/sl1-usb-dhcp.leases
+        udhcpd /run/sl1-usb-dhcp.conf
+        ;;
+    *) exit 2 ;;
+esac
+

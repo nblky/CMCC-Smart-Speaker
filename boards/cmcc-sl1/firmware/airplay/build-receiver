@@ -1,0 +1,37 @@
+#!/bin/sh
+# Native ARM64 Alpine builder. Inputs are Shairport Sync 5.6.3 and FFmpeg 8.1.3.
+set -eu
+sps=$(cd "$1" && pwd)
+ff=$(realpath "$2")
+mkdir -p "$3"
+dest=$(cd "$3" && pwd)
+src=$(cd "$(dirname "$0")/.." && pwd)
+docker run --rm --platform linux/arm64 -v "$sps:/sps:ro" -v "$ff:/ffmpeg.tar.xz:ro" \
+    -v "$src:/fw:ro" -v "$dest:/out" alpine:3.22 sh -ec '
+    apk add --no-cache build-base autoconf automake libtool pkgconf xxd glib-dev \
+        libplist-dev libplist-util libsodium-dev avahi-dev alsa-lib-dev openssl-dev libgcrypt-dev \
+        libconfig-dev popt-dev util-linux-dev linux-headers perl xz >/dev/null
+    mkdir /ff /s
+    tar -xJf /ffmpeg.tar.xz -C /ff --strip-components=1
+    cd /ff
+    ./configure --prefix=/opt/ff --disable-autodetect --disable-everything --disable-programs \
+        --disable-doc --disable-network --disable-avdevice --disable-avfilter --disable-swscale \
+        --disable-debug --enable-static --disable-shared --enable-pic --enable-small \
+        --enable-decoder=aac,alac,pcm_s16be --enable-swresample
+    make -j8 install
+    cp -a /sps/. /s/
+    cd /s
+    patch -p1 < /fw/airplay/shairport-sync-5.6.3.patch
+    patch -p1 < /fw/airplay/buffer-budget.patch
+    patch -p1 < /fw/airplay/metadata-artwork.patch
+    patch -p1 < /fw/airplay/event-timeout.patch
+    patch -p1 < /fw/airplay/cast-focus.patch
+    cp /fw/media/sl1-cast-focus.h .
+    cp /fw/airplay/sl1-airplay-volume.h /fw/voice/sl1-volume.h .
+    autoreconf -fi
+    export PKG_CONFIG_PATH=/opt/ff/lib/pkgconfig
+    ./configure --without-configfiles --with-alsa --with-avahi --with-ssl=openssl \
+        --with-airplay-2 --with-dbus-interface CFLAGS="-Os -mcpu=cortex-a35" LDFLAGS="-s"
+    make -j8
+    ./shairport-sync -V
+    install -m755 shairport-sync /out/shairport-sync'

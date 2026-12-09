@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-2.0-or-later OR MIT
+/dts-v1/;
+
+#include "mt8516.dtsi"
+
+/ {
+	model = "CMCC SL1 U-Boot RAM stage";
+	compatible = "cmcc,sl1", "mediatek,mt8516";
+
+	chosen { stdout-path = &uart0; };
+
+	memory@40000000 {
+		device_type = "memory";
+		/* Relocate below the secure OS region at 0x47d00000. */
+		reg = <0x40000000 0x07d00000>;
+	};
+
+	reserved-memory {
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges;
+
+		secmon@43000000 { reg = <0x43000000 0x30000>; no-map; };
+		ram-console@44400000 { reg = <0x44400000 0x10000>; no-map; };
+		minirdump@444f0000 { reg = <0x444f0000 0x10000>; no-map; };
+	};
+};
+
+&uart0 { status = "okay"; };
+&usb0 { dr_mode = "peripheral"; status = "okay"; };

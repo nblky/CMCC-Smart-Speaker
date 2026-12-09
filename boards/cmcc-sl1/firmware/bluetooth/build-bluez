@@ -1,0 +1,21 @@
+#!/bin/sh
+# Build inside the AArch64 Alpine builder. The AVRCP change accepts volume
+# commands from phones that omit the controller profile from their SDP record.
+set -eu
+dest=${1:?output binary}
+rev=44c327d5e62696dd47d245ee1e413fe733ff15b3
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+cd "$dir"
+apk add --quiet build-base linux-headers glib-dev dbus-dev eudev-dev ell-dev autoconf automake libtool curl
+curl -fsSL --retry 2 "https://codeload.github.com/bluez/bluez/tar.gz/$rev" -o source.tgz
+echo '8fe35370028a6e367fea9c9132f7bc98c2811c5639fb714849c2e5e8586be211  source.tgz' | sha256sum -c -
+tar -xzf source.tgz
+cd "bluez-$rev"
+./bootstrap
+./configure --prefix=/usr --sysconfdir=/etc --localstatedir=/var --with-dbusconfdir=/usr/share \
+    --enable-external-ell --disable-systemd --disable-cups --disable-manpages --disable-obex \
+    --disable-mesh --disable-tools --disable-client --disable-udev --disable-monitor --disable-test
+make src/builtin.h
+make -j8 src/bluetoothd
+install -s -m755 src/bluetoothd "$dest"

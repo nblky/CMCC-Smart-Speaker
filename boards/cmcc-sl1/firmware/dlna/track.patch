@@ -1,0 +1,103 @@
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -551,6 +551,8 @@
+ 
+ /* UPnP action handlers */
+ 
++static void inform_play_transition_from_output(enum PlayFeedback fb);
++
+ static int set_avtransport_uri(struct action_event *event)
+ {
+ 	if (!has_instance_id(event)) {
+@@ -568,6 +570,12 @@
+ 	service_lock();
+ 	const char *meta = upnp_get_string(event, "CurrentURIMetaData");
+ 	// Transport URI/Meta set now, current URI/Meta when it starts playing.
++	int resume = transport_state_ == TRANSPORT_PLAYING && *uri;
++	if (output_stop() != 0) {
++		upnp_set_error(event, 704, "Could not stop previous source");
++		service_unlock();
++		return -1;
++	}
+ 	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
+ 	replace_var(TRANSPORT_VAR_REL_TIME_POS, kZeroTime);
+ 	replace_var(TRANSPORT_VAR_ABS_TIME_POS, kZeroTime);
+@@ -575,18 +583,18 @@
+ 	replace_var(TRANSPORT_VAR_CUR_MEDIA_DUR, kZeroTime);
+ 	replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "OK");
+ 
+-	if (transport_state_ == TRANSPORT_PLAYING) {
+-		// Uh, wrong state.
+-		// Usually, this should not be called while we are PLAYING, only
+-		// STOPPED or PAUSED. But if actually some controller sets this
+-		// while playing, probably the best is to update the current
+-		// current URI/Meta as well to reflect the state best.
+-		replace_current_uri_and_meta(uri, meta);
+-	}
+-
+-	output_set_uri(uri, (requires_meta_update
+-			     ? update_meta_from_stream
+-			     : NULL));
++	output_set_uri(uri, requires_meta_update ? update_meta_from_stream : NULL);
++	replace_current_uri_and_meta(uri, meta);
++	change_transport_state(TRANSPORT_STOPPED);
++	if (resume) {
++		if (output_play(inform_play_transition_from_output) != 0) {
++			replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "ERROR_OCCURRED");
++			upnp_set_error(event, 704, "Could not start replacement source");
++			service_unlock();
++			return -1;
++		}
++		change_transport_state(TRANSPORT_PLAYING);
++	}
+ 	service_unlock();
+ 
+ 	return 0;
+@@ -818,7 +826,9 @@
+ 		/* >>> fall through */
+ 
+ 	case TRANSPORT_PAUSED_PLAYBACK:
+-		if (output_play(&inform_play_transition_from_output)) {
++		if (!*get_var(TRANSPORT_VAR_AV_URI) || output_play(&inform_play_transition_from_output)) {
++			replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "ERROR_OCCURRED");
++			change_transport_state(TRANSPORT_STOPPED);
+ 			upnp_set_error(event, 704, "Playing failed");
+ 			rc = -1;
+ 		} else {
+--- a/src/output_gstreamer.c
++++ b/src/output_gstreamer.c
+@@ -198,7 +198,6 @@
+ 
+ static void output_gstreamer_set_uri(const char *uri,
+ 				     output_update_meta_cb_t meta_cb) {
+-	GstState state = get_current_player_state();
+ 	Log_info("gstreamer", "Set uri to '%s'", uri);
+ 	free(gsuri_);
+ 	gsuri_ = (uri && *uri) ? strdup(uri) : NULL;
+@@ -206,11 +205,6 @@
+ 	last_known_time_ = (struct track_time_info){0, 0};
+ 	SongMetaData_clear(&song_meta_);
+ 
+-	// If already playing, update the playbin's URI
+-	if (state == GST_STATE_PLAYING)
+-		output_gstreamer_play(play_trans_callback_);
+-	else if (state == GST_STATE_PAUSED)
+-		output_gstreamer_stop();
+ }
+ 
+ #if 0
+@@ -518,10 +512,10 @@
+ 
+ 	Log_info("gstreamer", "about-to-finish cb: setting uri %s",
+ 		 gs_next_uri_);
+-	free(gsuri_);
+-	gsuri_ = gs_next_uri_;
+-	gs_next_uri_ = NULL;
+-	if (gsuri_ != NULL) {
++	if (gs_next_uri_ != NULL) {
++		free(gsuri_);
++		gsuri_ = gs_next_uri_;
++		gs_next_uri_ = NULL;
+ 		g_object_set(G_OBJECT(player_), "uri", gsuri_, NULL);
+ 		if (play_trans_callback_) {
+ 			// TODO(hzeller): can we figure out when we _actually_

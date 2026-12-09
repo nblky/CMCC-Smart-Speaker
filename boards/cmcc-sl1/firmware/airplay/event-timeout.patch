@@ -1,0 +1,156 @@
+--- a/ap2_event_receiver.c
++++ b/ap2_event_receiver.c
+@@ -41,7 +41,7 @@
+   ssize_t result = -1; // assume a problem
+   pthread_mutex_lock(&conn->event_sender_mutex);
+   pthread_cleanup_push(mutex_unlock, &conn->event_sender_mutex);
+-  if (conn->event_channel_fd != 0) {
++  if (conn->event_channel_fd > 0) {
+     result = write_encrypted(conn->event_channel_fd, &conn->ap2_pairing_context.event_cipher_bundle,
+                              data, data_length);
+     if ((result != -1) && ((size_t)result == data_length)) {
+@@ -80,9 +80,12 @@
+           }
+         }
+       } else {
+-        debug(2, "Connection %d: Event Port connection closed by client", conn->connection_number);
++        // A late response could otherwise be mistaken for the next command's reply.
++        debug(1, "Connection %d: event reply missing, closing event channel", conn->connection_number);
++        safe_socket_close(&conn->event_channel_fd);
+       }
+     } else {
++      safe_socket_close(&conn->event_channel_fd);
+       result = -1; // this covers a situation where the result is positive but not the same as the
+                    // data_length
+     }
+@@ -186,16 +189,23 @@
+   memset(&remote_addr, 0, sizeof(remote_addr));
+   socklen_t addr_size = sizeof(remote_addr);
+ 
++  // Volume and playback commands also take this mutex on the D-Bus dispatch thread.
++  // Publish the socket only once the sender has connected and I/O has timeouts.
++  int fd = eintr_checked_accept(conn->event_socket, (struct sockaddr *)&remote_addr, &addr_size);
++  if (fd > 0) {
++    struct timeval timeout = {.tv_sec = 1, .tv_usec = 0};
++    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
++        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0)
++      safe_socket_close(&fd);
++  }
+   pthread_mutex_lock(&conn->event_sender_mutex);
+-  pthread_cleanup_push(mutex_unlock, &conn->event_sender_mutex);
+-  conn->event_channel_fd =
+-      eintr_checked_accept(conn->event_socket, (struct sockaddr *)&remote_addr, &addr_size);
+-  pthread_cleanup_pop(1); // unlock the mutex
+-  if (conn->event_channel_fd > 0) {
++  conn->event_channel_fd = fd;
++  pthread_mutex_unlock(&conn->event_sender_mutex);
++  if (fd > 0) {
+     debug(2,
+           "Connection %d: ap2_event_receiver accepted a connection on socket %d and moved to a new "
+           "socket %d.",
+-          conn->connection_number, conn->event_socket, conn->event_channel_fd);
++          conn->connection_number, conn->event_socket, fd);
+     pthread_cleanup_push(ap2_event_receiver_cleanup_handler, arg);
+ 
+     ap2_event_send_update_info(conn);
+@@ -209,7 +219,6 @@
+     pthread_cleanup_pop(1); // do the cleanup
+   } else {
+     debug(1, "Connection %d: could not accept an event socket", conn->connection_number);
+-    conn->event_channel_fd = -1;
+   }
+   debug(2, "Connection %d: AP2 Event Receiver RTP thread \"normal\" exit.",
+         conn->connection_number);
+--- a/remote/remote.c
++++ b/remote/remote.c
+@@ -380,7 +380,8 @@
+   return result;
+ }
+ 
+-void ap2_remote_set_volume(double volume) {
++static int ap2_remote_set_volume(double volume) {
++  int delivered = 0;
+   pthread_rwlock_rdlock(&principal_conn_lock); // don't let the principal_conn be changed
+   pthread_cleanup_push(rwlock_unlock, (void *)&principal_conn_lock);
+   if ((principal_conn != NULL) && (principal_conn->airplay_type == ap_2)) {
+@@ -389,30 +390,34 @@
+     double present_unit_volume = airplayVolumeToUnitVolume(config.airplay_volume);
+     double desired_unit_volume = airplayVolumeToUnitVolume(volume);
+ 
+-    if (principal_conn != NULL) {
+-      // It seems that a large change of the notified volume, e.g. from 1.0 to 0.0, evokes
+-      // a bug in Apple Music on macOS Tahoe, causing the local (mac) volume to jump.
+-      // So here, we notify changes in 0.09 increments with a short delay between them.
+-      // The last change can be up to 0.1.
+-      while (fabs(desired_unit_volume - present_unit_volume) > 1E-3) {
+-        if (fabs(desired_unit_volume - present_unit_volume) < 0.1) {
+-          present_unit_volume = desired_unit_volume;
+-        } else {
+-          if (desired_unit_volume > present_unit_volume)
+-            present_unit_volume += 0.09;
+-          else
+-            present_unit_volume -= 0.09;
+-        }
+-        ap2_event_send_unit_volume_notification(principal_conn, present_unit_volume);
+-        debug(4, "remote_set_airplay_volume set unit volume to %.3f.", present_unit_volume);
+-        usleep(10000);
+-      }
++    // It seems that a large change of the notified volume, e.g. from 1.0 to 0.0, evokes
++    // a bug in Apple Music on macOS Tahoe, causing the local (mac) volume to jump.
++    // So here, we notify changes in 0.09 increments with a short delay between them.
++    // The last change can be up to 0.1.
++    delivered = 1;
++    const uint64_t started = get_absolute_time_in_ns();
++    while (fabs(desired_unit_volume - present_unit_volume) > 1E-3) {
++      if (fabs(desired_unit_volume - present_unit_volume) < 0.1) {
++        present_unit_volume = desired_unit_volume;
++      } else {
++        if (desired_unit_volume > present_unit_volume)
++          present_unit_volume += 0.09;
++        else
++          present_unit_volume -= 0.09;
++      }
++      if (get_absolute_time_in_ns() - started >= 1000000000ULL ||
++          ap2_event_send_unit_volume_notification(principal_conn, present_unit_volume) <= 0) {
++        delivered = 0;
++        break;
++      }
++      debug(4, "remote_set_airplay_volume set unit volume to %.3f.", present_unit_volume);
++      usleep(10000);
++    }
++    if (delivered)
+       player_volume(volume, principal_conn);
+-    } else {
+-      config.airplay_volume = volume;
+-    }
+   }
+   pthread_cleanup_pop(1); // release the principal_conn lock
++  return delivered;
+ }
+ 
+ #endif
+@@ -522,7 +527,7 @@
+ #endif
+ #ifdef CONFIG_AIRPLAY_2
+   if (available == 0) {
+-    ap2_remote_set_volume(volume);
++    handled = ap2_remote_set_volume(volume);
+   }
+ #endif
+   return handled;
+--- a/dbus/dbus-service.c
++++ b/dbus/dbus-service.c
+@@ -492,8 +492,11 @@
+                                              __attribute__((unused)) gpointer user_data) {
+ 
+   debug(4, "D-Bus set airplay volume to %.3f.", volume);
+-  remote_set_airplay_volume(volume);
+-  shairport_sync_remote_control_complete_set_airplay_volume(skeleton, invocation);
++  if (remote_set_airplay_volume(volume))
++    shairport_sync_remote_control_complete_set_airplay_volume(skeleton, invocation);
++  else
++    g_dbus_method_invocation_return_error(invocation, G_DBUS_ERROR, G_DBUS_ERROR_FAILED,
++                                          "Sender did not acknowledge the volume change");
+   return TRUE;
+ }
+ 

@@ -1,0 +1,55 @@
+#!/bin/sh
+# Build the SL1 audio-only renderer from the upstream GMediaRender checkout.
+set -eu
+src=$(cd "$1" && pwd)
+out=$(mkdir -p "$2" && cd "$2" && pwd)
+[ "$(git -C "$src" rev-parse HEAD)" = 8a99c64f5e7f29ca4107f4cf283251c1cfcec0d1 ]
+here=$(cd "$(dirname "$0")" && pwd)
+docker run --rm --platform linux/arm64 -v "$src:/src:ro" -v "$here:/board:ro" -v "$here/../voice/sl1-volume.h:/sl1-volume.h:ro" -v "$here/../media/sl1-cast-focus.h:/sl1-cast-focus.h:ro" -v "$out:/out" alpine:3.22 sh -ec '
+    apk add --no-cache build-base alsa-lib-dev autoconf automake pkgconf glib-dev libupnp-dev gstreamer-dev gstreamer-tools gst-plugins-base gst-plugins-good gst-plugins-ugly gst-plugins-base-dev pax-utils lddtree libsoup3 glib-networking ca-certificates >/dev/null
+    cp -R /src /build && cd /build
+    while IFS= read -r name; do
+        patch -p1 <"/board/$name"
+    done </board/series
+    cp /sl1-cast-focus.h src/
+    cp /board/sl1-render-volume.inc /sl1-volume.h src/
+    sh autogen.sh
+    LIBS=-lasound ./configure --prefix=/opt/sl1-dlna
+    make -j8
+    make install
+    dst=/out
+    mkdir -p "$dst/bin" "$dst/lib" "$dst/plugins" "$dst/share"
+    install -m755 src/gmediarender "$dst/bin/"
+    cp -R /opt/sl1-dlna/share/gmediarender "$dst/share/"
+    plugins=/usr/lib/gstreamer-1.0
+    for plugin in coreelements playback typefindfunctions audioconvert audioresample volume alsa autodetect audioparsers icydemux id3demux wavparse flac mpg123 soup; do
+        test -f "$plugins/libgst$plugin.so" || { echo "Missing GST plugin $plugin"; exit 1; }
+        cp "$plugins/libgst$plugin.so" "$dst/plugins/"
+    done
+    mkdir -p "$dst/gio"
+    cp /usr/lib/gio/modules/libgiognutls.so "$dst/gio/"
+    cp /etc/ssl/certs/ca-certificates.crt "$dst/share/"
+    command -v lddtree >/dev/null
+    for file in "$dst/bin/gmediarender" "$dst"/plugins/*.so; do lddtree -l "$file"; done | sort -u >/tmp/deps
+    copy_lib() {
+        real=$(readlink -f "$1")
+        cp "$real" "$dst/lib/${real##*/}"
+        if [ "${real##*/}" != "${1##*/}" ]; then ln -sf "${real##*/}" "$dst/lib/${1##*/}"; fi
+    }
+    while IFS= read -r lib; do
+        case "$lib" in /usr/lib/*.so*|/lib/*.so*) case "$lib" in *ld-musl*|*libc.musl*) continue;; esac; copy_lib "$lib";; esac
+    done </tmp/deps
+    # libsoup is opened dynamically by the GStreamer HTTP source.
+    for lib in /usr/lib/libsoup-3.0.so.0 /usr/lib/gio/modules/libgiognutls.so; do
+        for dep in $(lddtree -l "$lib"); do
+            case "$dep" in /usr/lib/gio/modules/*) continue;; /usr/lib/*.so*|/lib/*.so*) case "$dep" in *ld-musl*|*libc.musl*) continue;; esac; copy_lib "$dep";; esac
+        done
+    done
+    test -s "$dst/lib/libupnp.so.17" || ls "$dst/lib"/libupnp.so.* >/dev/null
+    strip "$dst/bin/gmediarender"
+    cp /build/COPYING "$dst/"
+    install -m755 /board/service "$dst/"
+    mkdir -p "$dst/licenses"
+    apk info -v | sort > "$dst/licenses/build-packages.txt"
+    cp /build/COPYING "$dst/licenses/GMediaRender"
+'

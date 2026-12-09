@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&efuse {
+	sl1_thermal_calibration: thermal-calibration@180 {
+		reg = <0x180 0xc>;
+	};
+};
+
+&{/soc} {
+	sl1_thermal: thermal@1100d000 {
+		compatible = "mediatek,mt8516-thermal", "mediatek,mt2701-thermal";
+		reg = <0 0x1100d000 0 0x1000>;
+		interrupts = <GIC_SPI 77 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&topckgen CLK_TOP_THEM>, <&topckgen CLK_TOP_AUX_ADC>;
+		clock-names = "therm", "auxadc";
+		mediatek,auxadc = <&auxadc>;
+		mediatek,apmixedsys = <&apmixedsys>;
+		nvmem-cells = <&sl1_thermal_calibration>;
+		nvmem-cell-names = "calibration-data";
+		#thermal-sensor-cells = <0>;
+	};
+};
+
+&{/} {
+	thermal-zones {
+		cpu-thermal {
+			polling-delay-passive = <0>;
+			polling-delay = <0>;
+			thermal-sensors = <&sl1_thermal>;
+		};
+	};
+};

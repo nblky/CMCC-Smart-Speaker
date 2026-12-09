@@ -1,6 +1,10 @@
 # CMCC-Smart-Speaker
 
-CMCC-S1 的 Buildroot 构建入口。应用源码放在 `app/webui`，板级 Linux、设备树、服务配置和烧录清单放在 `boards/cmcc-s1`。CMCC-SL1 的 Buildroot 构建留待后续接入。[整合方案](整合方案.md)
+CMCC-S1 和 CMCC-SL1 共用 `app/webui`。按 `BOARD` 选择构建目标，板级源码和打包脚本分别放在 `boards/cmcc-s1`、`boards/cmcc-sl1`。[整合方案](整合方案.md)
+
+## 构建 CMCC-SL1
+
+在 `cmcc-sl1` 分支使用 `make firmware BOARD=cmcc-sl1`。当前使用 Buildroot 编译共用 Web，并以 SL1 的 Linux 7.3.0 FIT 和已实测的服务卷为基础打包。构建所需的两份基线文件、校验值、命令和输出目录见板级说明。[CMCC-SL1 构建说明](boards/cmcc-sl1/README.md)
 
 ## 构建 CMCC-S1
 

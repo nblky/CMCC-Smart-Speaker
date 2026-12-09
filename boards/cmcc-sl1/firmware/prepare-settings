@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+umask 077
+for dev in /sys/class/ubi/ubi[0-9]*; do
+    [ -r "$dev/mtd_num" ] || continue
+    mtd=$(cat "$dev/mtd_num")
+    [ "$(cat "/sys/class/mtd/mtd$mtd/name")" = USRDATA ] || continue
+    [ "$(cat "${dev}_0/name")" = useradata ] || exit 1
+    base=/mnt/sl1-userdata
+    mkdir -p "$base" /run/sl1-config
+    mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "${dev##*/}:useradata" "$base"
+    cfg=$base/cmcc-sl1-settings
+    [ ! -L "$cfg" ] || exit 1
+    mkdir -p "$cfg"
+    chmod 700 "$cfg"
+    mount --bind "$cfg" /run/sl1-config
+    # BlueZ stores new bonds on this unit. Recover the unit name from its own
+    # factory USRDATA when present (some stock names carry a leading "1").
+    if [ -d /var/lib/bluetooth ]; then
+        [ ! -L "$cfg/bluetooth" ] || exit 1
+        mkdir -p "$cfg/bluetooth"
+        mount --bind "$cfg/bluetooth" /var/lib/bluetooth
+    fi
+    namefile=$base/misc/bluetooth_name.txt
+    if [ -f "$namefile" ] && [ ! -L "$namefile" ]; then
+        name=$(head -c 64 "$namefile" | tr -d '\r\n')
+        name=${name#1}
+        case "$name" in
+            XiaoYan-[0-9][0-9][0-9]) printf '%s\n' "$name" > /run/sl1-web/bt-name ;;
+        esac
+    fi
+    touch /run/sl1-settings-ready
+    exit 0
+done
+exit 1

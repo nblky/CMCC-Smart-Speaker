@@ -1,0 +1,98 @@
+--- a/drivers/thermal/mediatek/auxadc_thermal.c
++++ b/drivers/thermal/mediatek/auxadc_thermal.c
+@@ -322,6 +322,7 @@
+ 	bool need_switch_bank;
+ 	struct thermal_bank_cfg bank_data[MAX_NUM_ZONES];
+ 	enum mtk_thermal_version version;
++	int (*extract_efuse)(struct mtk_thermal *mt, const u32 *buf);
+ 	u32 apmixed_buffer_ctl_reg;
+ 	u32 apmixed_buffer_ctl_mask;
+ 	u32 apmixed_buffer_ctl_set;
+@@ -540,6 +541,51 @@
+ 	.adcpnp = mt2701_adcpnp,
+ 	.sensor_mux_values = mt2701_mux_values,
+ 	.version = MTK_THERMAL_V1,
++};
++
++static int mt8516_extract_efuse(struct mtk_thermal *mt, const u32 *buf)
++{
++	if (!(buf[0] & CALIB_BUF0_VALID_V1))
++		return -ENODATA;
++
++	/* MT8516 stores TS3 in the third word and the slope ID in bit 2. */
++	mt->vts[VTS1] = CALIB_BUF0_VTS_TS1_V1(buf[0]);
++	mt->vts[VTS2] = CALIB_BUF0_VTS_TS2_V1(buf[0]);
++	mt->vts[VTS3] = (buf[2] >> 23) & 0x1ff;
++	mt->adc_ge = ((s32)CALIB_BUF1_ADC_GE_V1(buf[1]) - 512) * 10000 / 4096;
++	mt->degc_cali = CALIB_BUF0_DEGC_CALI_V1(buf[0]);
++	if (buf[1] & BIT(2)) {
++		mt->o_slope = CALIB_BUF0_O_SLOPE_V1(buf[0]);
++		if (CALIB_BUF0_O_SLOPE_SIGN_V1(buf[0]))
++			mt->o_slope = -mt->o_slope;
++	}
++
++	return 0;
++}
++
++static const int mt8516_sensors[] = { VTS1, VTS2, VTS3 };
++static const int mt8516_mux_values[] = { 0, 1, 2 };
++
++static const struct mtk_thermal_data mt8516_thermal_data = {
++	.auxadc_channel = 11,
++	.num_banks = 1,
++	.num_sensors = ARRAY_SIZE(mt8516_sensors),
++	.cali_val = 165,
++	.num_controller = 1,
++	.controller_offset = mt2701_tc_offset,
++	.bank_data = {
++		{
++			.num_sensors = ARRAY_SIZE(mt8516_sensors),
++			.sensors = mt8516_sensors,
++		},
++	},
++	.msr = mt2701_msr,
++	.adcpnp = mt2701_adcpnp,
++	.sensor_mux_values = mt8516_mux_values,
++	.version = MTK_THERMAL_V1,
++	.extract_efuse = mt8516_extract_efuse,
++	.apmixed_buffer_ctl_reg = APMIXED_SYS_TS_CON1,
++	.apmixed_buffer_ctl_mask = ~GENMASK_U32(5, 4),
+ };
+ 
+ /*
+@@ -1088,7 +1134,7 @@
+ 
+ 	cell = nvmem_cell_get(dev, "calibration-data");
+ 	if (IS_ERR(cell)) {
+-		if (PTR_ERR(cell) == -EPROBE_DEFER)
++		if (PTR_ERR(cell) == -EPROBE_DEFER || mt->conf->extract_efuse)
+ 			return PTR_ERR(cell);
+ 		return 0;
+ 	}
+@@ -1103,6 +1149,15 @@
+ 	if (len < 3 * sizeof(u32)) {
+ 		dev_warn(dev, "invalid calibration data\n");
+ 		ret = -EINVAL;
++		goto out;
++	}
++
++	if (mt->conf->extract_efuse) {
++		ret = mt->conf->extract_efuse(mt, buf);
++		if (ret)
++			dev_err(dev, "invalid temperature calibration data: %d\n", ret);
++		else
++			dev_info(dev, "loaded MT8516 temperature calibration from eFuse\n");
+ 		goto out;
+ 	}
+ 
+@@ -1134,6 +1189,10 @@
+ 
+ static const struct of_device_id mtk_thermal_of_match[] = {
+ 	{
++		.compatible = "mediatek,mt8516-thermal",
++		.data = &mt8516_thermal_data,
++	},
++	{
+ 		.compatible = "mediatek,mt8173-thermal",
+ 		.data = (void *)&mt8173_thermal_data,
+ 	},

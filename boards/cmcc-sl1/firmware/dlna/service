@@ -1,0 +1,72 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+base=/opt/sl1-dlna
+run=/run/sl1-dlna
+mkdir -p "$run"
+exec 9>"$run/control.lock"
+flock -x 9
+prefs=/run/sl1-receiver-settings
+stop_receiver() {
+    pids=$(pidof gmediarender || :)
+    [ -n "$pids" ] || return 0
+    kill $pids
+    for i in $(seq 1 30); do pidof gmediarender >/dev/null || return 0; sleep 0.1; done
+    return 1
+}
+case "$1" in
+    stop) stop_receiver; exit ;;
+    apply)
+        if [ "$(cat "$prefs/dlna.enabled" 2>/dev/null)" != on ]; then stop_receiver; exit; fi ;;
+    start) ;;
+    *) exit 2 ;;
+esac
+# Open without truncating an active receiver's ownership record.
+: >> /run/sl1-cast-focus
+chgrp audio /run/sl1-cast-focus
+chmod 660 /run/sl1-cast-focus
+address=$(ip -4 -o addr show wlan0 | awk '{print $4; exit}')
+if [ -z "$address" ] || ! wpa_cli -i wlan0 status | grep -qx 'wpa_state=COMPLETED'; then
+    stop_receiver
+    exit 0
+fi
+SL1_RENDERER_NAME=$(cat "$prefs/dlna.name" 2>/dev/null || echo "CMCC SL1 DLNA")
+export SL1_RENDERER_NAME
+export SL1_DLNA_HANDOFF_PCM=sl1_mix
+if pidof gmediarender >/dev/null; then
+    [ "$(cat "$run/name" 2>/dev/null)" != "$SL1_RENDERER_NAME" ] ||
+        [ "$(cat "$run/address" 2>/dev/null)" != "$address" ] || exit 0
+    stop_receiver
+fi
+# libsoup 3 uses the system certificate store for HTTPS radio streams.
+ca=/etc/ssl/certs/ca-certificates.crt
+if [ ! -e "$ca" ]; then
+    mkdir -p /etc/ssl/certs
+    ln -s "$base/share/ca-certificates.crt" "$ca"
+fi
+grep -q '^sl1dlna:' /etc/passwd || adduser -S -D -H -G audio sl1dlna
+mkdir -p "$run/home"
+chown sl1dlna:audio "$run/home"
+# The renderer shares the board's ALSA playback mixer with the panel and AirPlay.
+chgrp audio /dev/snd/pcmC0D2p /dev/snd/timer /dev/snd/controlC0
+chmod 660 /dev/snd/pcmC0D2p /dev/snd/timer /dev/snd/controlC0
+export ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf GST_PLUGIN_SYSTEM_PATH_1_0="$base/plugins"
+export GIO_EXTRA_MODULES="$base/gio"
+export GST_REGISTRY_1_0="$run/home/registry.bin" GST_REGISTRY_FORK=no
+export LD_LIBRARY_PATH="$base/lib" XDG_CACHE_HOME="$run/home"
+mac=$(tr -d ':\n' </sys/class/net/wlan0/address)
+export SL1_UUID="9d03a7ad-3775-4614-8781-$mac"
+su -s /bin/sh sl1dlna -c 'export HOME=/run/sl1-dlna/home; exec /opt/sl1-dlna/bin/gmediarender -I wlan0 -p 49494 -u "$SL1_UUID" -f "$SL1_RENDERER_NAME" --mime-filter "none,+audio/mpeg,+audio/wav,+audio/x-wav,+audio/flac,+audio/x-flac" --gstout-audiosink=alsasink --gstout-audiodevice=media_speaker --gstout-initial-volume-db=0' </dev/null >"$run/start.log" 2>&1 9>&- &
+worker=$!
+for attempt in $(seq 1 40); do
+    if grep -q 'Ready for rendering' "$run/start.log"; then
+        printf '%s\n' "$SL1_RENDERER_NAME" >"$run/name"
+        printf '%s\n' "$address" >"$run/address"
+        exit 0
+    fi
+    kill -0 "$worker" 2>/dev/null || break
+    sleep 0.2
+done
+kill "$worker" 2>/dev/null || :
+echo 'DLNA receiver failed to start'
+exit 1

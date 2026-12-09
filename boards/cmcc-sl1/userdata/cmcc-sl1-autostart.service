@@ -1,0 +1,12 @@
+[Unit]
+Description=CMCC SL1 USRDATA startup scripts
+After=systemd-remount-fs.service
+ConditionPathIsMountPoint=/data
+
+[Service]
+Type=oneshot
+ExecStart=/data/boot.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* SL1 visual test: PWM A blue, B green, C red. */
+/ {
+	pwm-leds {
+		compatible = "pwm-leds";
+		led-1 {
+			label = "red";
+			pwms = <&pwm 2 3125000>;
+			active-low;
+			max-brightness = <255>;
+			default-state = "off";
+		};
+		led-2 {
+			label = "green";
+			pwms = <&pwm 1 3125000>;
+			active-low;
+			max-brightness = <255>;
+			default-state = "off";
+		};
+		led-3 {
+			label = "blue";
+			pwms = <&pwm 0 3125000>;
+			active-low;
+			max-brightness = <255>;
+			default-state = "off";
+		};
+	};
+};
+
+&pio {
+	sl1_pwm_pins: sl1-pwm-pins {
+		pins {
+			pinmux = <MT8516_PIN_55_I2S_DATA_IN__FUNC_PWM_A
+				  MT8516_PIN_56_I2S_LRCK__FUNC_PWM_B
+				  MT8516_PIN_57_I2S_BCK__FUNC_PWM_C>;
+		};
+	};
+};
+
+&pwm {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sl1_pwm_pins>;
+	status = "okay";
+};

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: GPL-2.0-only
+
+&{/soc} {
+	sl1_chipid: chipid@8000000 {
+		compatible = "mediatek,mt8516-chipid", "syscon";
+		reg = <0 0x08000000 0 0x10>;
+	};
+};
+
+&efuse {
+	mediatek,chipid = <&sl1_chipid>;
+};

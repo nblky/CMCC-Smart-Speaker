@@ -1,0 +1,10 @@
+[Unit]
+Description=CMCC SL1 Wi-Fi
+ConditionPathExists=/data/etc/wpa_supplicant.conf
+
+[Service]
+RuntimeDirectory=cmcc-sl1-wpa
+RuntimeDirectoryMode=0700
+ExecStart=/data/cmcc-sl1/bin/stock-service wifi
+Restart=on-failure
+RestartSec=3s

@@ -1,0 +1,65 @@
+#!/bin/sh
+# Set up the ACM serial console and the optional CDC NCM Ethernet link.
+set -eu
+trace=/run/cmcc-bootlog
+step() {
+    if [ -d "$trace" ]; then printf '%s\n' "$1" > "$trace/step"; fi
+}
+snapshot() {
+    if [ -d "$trace" ]; then /usr/sbin/save-boot-log "$@" || :; fi
+}
+if [ -d "$trace" ]; then
+    exec 3>&2 2>"$trace/setup.stderr"
+    trap 'status=$?; if [ "$status" -ne 0 ]; then snapshot usb-error "$status"; sleep 2; fi' EXIT
+fi
+while [ -e /run/sl1-usb-switch ]; do sleep 1; done
+step waiting-for-udc
+while [ ! -d /sys/class/udc ]; do sleep 2; done
+while :; do
+    for controller in /sys/class/udc/*; do
+        [ ! -e "$controller" ] || break 2
+    done
+    sleep 2
+done
+step configuring-gadget
+mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config
+g=/sys/kernel/config/usb_gadget/cmcc-sl1
+mkdir -p "$g"
+if [ -z "$(cat "$g/UDC")" ]; then
+    echo 0x1d6b > "$g/idVendor"
+    echo 0x0104 > "$g/idProduct"
+    mkdir -p "$g/strings/0x409" "$g/configs/c.1" "$g/functions/acm.usb0"
+    echo CMCC-SL1-CUSTOM1 > "$g/strings/0x409/serialnumber"
+    echo 'CMCC SL1 development' > "$g/strings/0x409/manufacturer"
+    echo 'CMCC SL1 custom Linux console' > "$g/strings/0x409/product"
+    [ -L "$g/configs/c.1/acm.usb0" ] || ln -s "$g/functions/acm.usb0" "$g/configs/c.1/acm.usb0"
+    if [ -x /usr/sbin/usb-network ]; then
+        /usr/sbin/usb-network prepare || :
+    fi
+    step binding-udc
+    snapshot usb-before-bind
+    if ! echo "${controller##*/}" > "$g/UDC"; then
+        [ -L "$g/configs/c.1/ncm.usb0" ] || exit 1
+        rm "$g/configs/c.1/ncm.usb0"
+        echo 0 > "$g/bDeviceClass"
+        echo 0 > "$g/bDeviceSubClass"
+        echo 0 > "$g/bDeviceProtocol"
+        echo "${controller##*/}" > "$g/UDC"
+    fi
+    if [ -c /dev/kmsg ]; then
+        printf '<6>CMCC_SL1_ACM_BOUND udc=%s\n' "${controller##*/}" > /dev/kmsg || :
+    fi
+fi
+if [ -L "$g/configs/c.1/ncm.usb0" ]; then
+    /usr/sbin/usb-network up || echo 'SL1 USB network setup failed' > /dev/kmsg
+fi
+step waiting-for-ttyGS0
+if [ -d "$trace" ] && [ ! -e "$trace/timer-started" ]; then
+    touch "$trace/timer-started"
+    (sleep 30; snapshot usb-bind-30s) </dev/null &
+    snapshot usb-after-bind 0
+fi
+while [ ! -c /dev/ttyGS0 ]; do sleep 1; done
+step getty
+if [ -d "$trace" ]; then trap - EXIT; exec 2>&3 3>&-; fi
+exec /sbin/getty -w -L 115200 ttyGS0 vt100

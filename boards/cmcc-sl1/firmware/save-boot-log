@@ -1,0 +1,94 @@
+#!/bin/sh
+# Run after /run, proc, sysfs and all named UBI devices are available.
+set -eu
+umask 077
+stage=${1:-latest}
+case "$stage" in
+    latest|usb-startup-30s|usb-before-bind|usb-after-bind|usb-error|usb-bind-30s) ;;
+    *) exit 2 ;;
+esac
+trace=/run/cmcc-bootlog
+[ ! -f "$trace/$stage.saved" ] || exit 0
+
+usb_state() {
+    gadget=/sys/kernel/config/usb_gadget/cmcc-sl1
+    printf 'setup_step=%s\n' "$(cat "$trace/step" 2>/dev/null || echo not-started)"
+    if [ -r "$gadget/UDC" ]; then
+        bound=$(cat "$gadget/UDC")
+        printf 'gadget_udc=%s\n' "${bound:-unbound}"
+    else
+        echo 'gadget_udc=unavailable'
+    fi
+    found=0
+    for controller in /sys/class/udc/*; do
+        [ -e "$controller" ] || continue
+        found=1
+        printf 'controller=%s\n' "${controller##*/}"
+        for attr in state current_speed maximum_speed function; do
+            printf '%s=%s\n' "$attr" "$(cat "$controller/$attr" 2>/dev/null || echo unavailable)"
+        done
+    done
+    [ "$found" = 1 ] || echo 'controller=absent'
+    if [ -L "$gadget/configs/c.1/acm.usb0" ]; then echo 'acm_link=yes'; else echo 'acm_link=no'; fi
+    if [ -c /dev/ttyGS0 ]; then echo 'ttyGS0=present'; else echo 'ttyGS0=absent'; fi
+    for devpath in /sys/bus/platform/devices/*usb*; do
+        [ -e "$devpath" ] || continue
+        driver=$(readlink "$devpath/driver" || echo unbound)
+        printf 'platform=%s driver=%s\n' "${devpath##*/}" "${driver##*/}"
+        if [ -r "$devpath/ep0_counts" ]; then
+            cat "$devpath/ep0_counts"
+        fi
+    done
+    grep -Ei 'musb|arch_timer' /proc/interrupts || :
+    if [ -s "$trace/setup.stderr" ]; then tail -n 12 "$trace/setup.stderr"; fi
+}
+
+for dev in /sys/class/ubi/ubi[0-9]*; do
+    [ -r "$dev/mtd_num" ] || continue
+    mtd=$(cat "$dev/mtd_num")
+    [ "$(cat "/sys/class/mtd/mtd$mtd/name")" = USRDATA ] && break
+    mtd=
+done
+[ -n "${mtd:-}" ] || exit 1
+ubi=${dev##*/}
+[ "$(cat "/sys/class/ubi/${ubi}_0/name")" = useradata ] || exit 1
+
+mountpoint=$(mktemp -d /run/cmcc-bootlog.XXXXXX)
+cleanup() {
+    rm -f "$mountpoint.snapshot"
+    if [ -n "${temp_log:-}" ]; then rm -f "$temp_log"; fi
+    if mountpoint -q "$mountpoint"; then umount "$mountpoint"; fi
+    rmdir "$mountpoint"
+}
+trap cleanup EXIT
+# Capture the USB state before UBIFS mount, writeback and kernel mount messages.
+if [ "$stage" != latest ]; then
+    {
+        printf 'stage=%s\nuptime=%s\n' "$stage" "$(cat /proc/uptime)"
+        if [ "$#" -ge 2 ]; then printf 'setup_rc=%s\n' "$2"; fi
+        usb_state
+        dmesg | grep -Ei 'usb|musb|gadget|ttyGS|phy|vbus|defer|probe|configfs' || :
+    } > "$mountpoint.snapshot"
+fi
+mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "${ubi}:useradata" "$mountpoint"
+
+dir=$mountpoint/cmcc-sl1-bootlogs
+mkdir -p "$dir"
+[ ! -L "$dir" ] && [ -d "$dir" ] || exit 1
+temp_log=$(mktemp "$dir/.latest.XXXXXX")
+{
+    printf 'boot_id=%s\n' "$(cat "$trace/boot-id")"
+    printf 'kernel=%s\n' "$(uname -r)"
+    printf 'root=%s\n' "$(awk '$2 == "/" {print $1; exit}' /proc/mounts)"
+    printf 'cmdline=%s\n\n' "$(cat /proc/cmdline)"
+    if [ "$stage" = latest ]; then
+        printf 'uptime=%s\n' "$(cat /proc/uptime)"
+        dmesg
+    else
+        cat "$mountpoint.snapshot"
+    fi
+} > "$temp_log"
+mv -fT "$temp_log" "$dir/$stage.log"
+temp_log=
+sync -f "$dir"
+touch "$trace/$stage.saved"

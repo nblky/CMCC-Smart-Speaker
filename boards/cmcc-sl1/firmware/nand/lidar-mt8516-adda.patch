@@ -1,0 +1,42 @@
+--- a/mt8516-afe-common.h
++++ b/mt8516-afe-common.h
+@@ -23,6 +23,7 @@
+ 	MT8516_AFE_IO_I2S = MT8516_AFE_MEMIF_NUM,
+ 	MT8516_AFE_IO_TDM_IN,
+ 	MT8516_AFE_IO_DL_BE,
++	MT8516_AFE_IO_INT_ADDA,
+ };
+ 
+ enum {
+@@ -89,7 +90,18 @@
+ 	int apll;
+ };
+ 
++struct snd_soc_card;
++struct mtk_base_afe;
++int mt8516_adda_register(struct mtk_base_afe *afe);
++
+ struct mt8516_afe_private {
++	struct regmap *adda_analog;
++	int (*adda_set_speaker)(struct snd_soc_card *card, bool enable);
++	ktime_t hp_charge_ready;
++	u32 hp_charge_step;
++	unsigned int hp_gain;
++	unsigned int adda_rate;
++	bool adda_powered;
+ 	struct clk *clocks[MT8516_CLK_NUM];
+ 	/* protects the reference counters below */
+ 	struct mutex clk_lock;
+--- a/mt8516-afe-pcm.c
++++ b/mt8516-afe-pcm.c
+@@ -1158,6 +1158,10 @@
+ 	dai->num_dapm_routes = ARRAY_SIZE(mt8516_afe_routes);
+ 	list_add(&dai->list, &afe->sub_dais);
+ 
++	ret = mt8516_adda_register(afe);
++	if (ret)
++		return ret;
++
+ 	ret = mtk_afe_combine_sub_dai(afe);
+ 	if (ret)
+ 		return ret;

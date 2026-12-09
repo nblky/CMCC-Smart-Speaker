@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#include "mt8516-cmcc-sl1.dts"
+
+/ {
+	/* The standalone SPL and U-Boot boot this kernel without a PSCI provider. */
+	/delete-node/ psci;
+};
+
+&{/chosen} {
+	bootargs = "console=ttynull rdinit=/init clk_ignore_unused";
+};
+
+&{/timer} {
+	interrupts = <GIC_PPI 13 0xf08>, <GIC_PPI 14 0xf08>;
+};
+
+&usb0 {
+	/* NAND boot can leave MUSB on the 26 MHz oscillator. */
+	assigned-clocks = <&topckgen CLK_TOP_USB_78M_SEL>;
+	assigned-clock-parents = <&topckgen CLK_TOP_UNIVPLL_D16>;
+};
+
+&{/soc} {
+	bch: ecc@11002000 {
+		compatible = "mediatek,mt8167-ecc";
+		reg = <0 0x11002000 0 0x1000>;
+		interrupts = <GIC_SPI 86 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&topckgen CLK_TOP_NFIECC>;
+	};
+
+	nand-controller@11001000 {
+		compatible = "mediatek,mt8167-nfc";
+		reg = <0 0x11001000 0 0x1000>;
+		interrupts = <GIC_SPI 87 IRQ_TYPE_LEVEL_LOW>;
+		clocks = <&topckgen CLK_TOP_NFI_BUS>, <&topckgen CLK_TOP_NFI>;
+		clock-names = "nfi_clk", "pad_clk";
+		ecc-engine = <&bch>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&nfi_pins>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		nand@0 {
+			reg = <0>;
+			nand-ecc-mode = "hw";
+			nand-ecc-step-size = <1024>;
+			nand-ecc-strength = <12>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@140000 {
+					label = "NVRAM";
+					reg = <0x0140000 0x100000>;
+					read-only;
+				};
+
+				partition@240000 {
+					label = "BOOTIMG1";
+					reg = <0x0240000 0x5c0000>;
+					read-only;
+				};
+
+				partition@800000 {
+					label = "BOOTIMG2";
+					reg = <0x0800000 0x5c0000>;
+					read-only;
+				};
+
+				partition@3ec0000 {
+					label = "ROOTFS2";
+					reg = <0x3ec0000 0x2d00000>;
+					read-only;
+				};
+			};
+		};
+	};
+};
+
+&pio {
+	nfi_pins: nfi-default {
+		pins-data {
+			pinmux = <0x7204 0x7504 0x7805 0x7104 0x7004 0x7604 0x6f04 0x6e04 0x7704>;
+			input-enable;
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+
+		pins-command {
+			pinmux = <0x0e06 0x1106 0x1606 0x1706 0x7304 0x7404 0x0f06 0x1006 0x1501>;
+			drive-strength = <8>;
+			bias-pull-up;
+		};
+	};
+};

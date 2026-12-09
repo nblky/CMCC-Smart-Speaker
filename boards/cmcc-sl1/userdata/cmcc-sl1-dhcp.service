@@ -1,0 +1,10 @@
+[Unit]
+Description=CMCC SL1 WLAN DHCP client
+Requires=cmcc-sl1-wifi.service
+After=cmcc-sl1-wifi.service
+ConditionPathExists=/data/etc/wpa_supplicant.conf
+
+[Service]
+ExecStart=/sbin/udhcpc -f -i wlan0 -s /usr/share/udhcpc/default.script
+Restart=on-failure
+RestartSec=3s

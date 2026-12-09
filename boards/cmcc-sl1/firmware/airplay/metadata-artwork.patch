@@ -1,0 +1,58 @@
+--- a/metadata/metadata_hub_handle_command_plist.c
++++ b/metadata/metadata_hub_handle_command_plist.c
+@@ -114,6 +114,12 @@
+                   // now get the npi-text parameters themselves
+                   plist_t npi_params = plist_dict_get_item(command_params, "params");
+ 
++                  // This parsed command belongs to handle_command(). Drop disabled artwork
++                  // before either path copies the incoming metadata into the hub.
++                  const char *artwork_key = "kMRMediaRemoteNowPlayingInfoArtworkData";
++                  if (!config.get_coverart && plist_dict_get_item(npi_params, artwork_key))
++                    plist_dict_remove_item(npi_params, artwork_key);
++
+                   if (merge_policy_is_replace != 0) {
+                     debug(4, "replace metadata");
+                     if (metadata_store.npi.npi_plist != NULL) {
+@@ -134,16 +140,15 @@
+                     // If we have a kMRMediaRemoteNowPlayingInfoArtworkData item, which
+                     // contains the contents of the artwork file,
+                     // we need to save it in a file and add the file path to the plist.
+-                    plist_t pict_item = plist_dict_get_item(
+-                        metadata_store.npi.npi_plist, "kMRMediaRemoteNowPlayingInfoArtworkData");
++                    plist_t pict_item = plist_dict_get_item(metadata_store.npi.npi_plist, artwork_key);
+                     if (pict_item != NULL) {
+-                      char *buff = NULL;
+                       uint64_t length = 0;
+-                      plist_get_data_val(pict_item, &buff, &length);
+-                      size_t length_size = length;
+-                      if (metadata_hub_process_picture(buff, length_size) != 0) {
++                      // The node owns the bytes until it is removed below. Queues receiving
++                      // data without an RTSP carrier make their own copy before returning.
++                      const char *buff = plist_get_data_ptr(pict_item, &length);
++                      if (plist_get_node_type(pict_item) == PLIST_DATA &&
++                          metadata_hub_process_picture(buff, length) != 0) {
+                         metadata_changed |= 1;
+-                        // only send the picture to MQTT if it has changed...
+ #ifdef CONFIG_METADATA_PIPE
+                         send_metadata_to_pipe_queue('ssnc', 'PICT', buff, length, NULL, 0);
+ #endif
+@@ -151,12 +156,13 @@
+                         send_metadata_to_mqtt_queue('ssnc', 'PICT', buff, length, NULL, 0);
+ #endif
+                       }
+-                      plist_dict_set_item(metadata_store.npi.npi_plist,
+-                                          "kShairportSyncNowPlayingInfoArtworkFilePath",
+-                                          plist_new_string(metadata_store.npi.cover_art_pathname));
+-                      plist_dict_remove_item(
+-                          metadata_store.npi.npi_plist,
+-                          "kMRMediaRemoteNowPlayingInfoArtworkData"); // remove it
++                      const char *path_key = "kShairportSyncNowPlayingInfoArtworkFilePath";
++                      if (metadata_store.npi.cover_art_pathname != NULL)
++                        plist_dict_set_item(metadata_store.npi.npi_plist, path_key,
++                                            plist_new_string(metadata_store.npi.cover_art_pathname));
++                      else if (plist_dict_get_item(metadata_store.npi.npi_plist, path_key))
++                        plist_dict_remove_item(metadata_store.npi.npi_plist, path_key);
++                      plist_dict_remove_item(metadata_store.npi.npi_plist, artwork_key);
+                     }
+ 
+                     // look for album name

@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+v=/opt/sl1-voice
+export ALSA_CONFIG_PATH="$v/asound.conf"
+for m in gpio_keys pwm-mediatek leds-pwm; do
+    n=$(echo "$m" | tr - _)
+    [ -d "/sys/module/$n" ] || insmod "/lib/modules/$m.ko"
+done
+# Normal SL1 playback route uses analogue index 1 on both channels (0 dB).
+"$v/lib/ld-linux-aarch64.so.1" --library-path "$v/lib" "$v/bin/amixer" -q -D sl1 cset 'name=Audio Amp Playback Volume' 1,1
+if [ -z "${SL1_PANEL_RESUME+x}" ]; then
+    # Stage the cue before opening the PCM so NAND reads cannot interrupt it.
+    startup_wav=/run/sl1-startup.wav
+    if cp "$v/sounds/startup_ring.wav" "$startup_wav"; then
+        export SL1_STARTUP_WAV="$startup_wav"
+    else
+        rm -f "$startup_wav"
+    fi
+fi
+exec "$v/lib/ld-linux-aarch64.so.1" --library-path "$v/lib" "$v/bin/sl1-panel"

@@ -1,0 +1,87 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# The panel handles local tracks. Send each remaining press to one sender.
+ap=org.gnome.ShairportSync
+ap_path=/org/gnome/ShairportSync
+last_bt=/run/sl1-play-key-bt
+last_ap=/run/sl1-play-key-airplay
+
+call() {
+    dbus-send --system --print-reply --reply-timeout=800 --dest="$1" "$2" "$3" 2>/dev/null
+}
+property() {
+    dbus-send --system --print-reply --reply-timeout=800 --dest="$1" "$2" \
+        org.freedesktop.DBus.Properties.Get "string:$3" "string:$4" 2>/dev/null |
+        awk '$1=="variant" {gsub(/"/,"",$NF); print $NF; exit}'
+}
+airplay() {
+    call "$ap" "$ap_path" "$ap.RemoteControl.$1" >/dev/null || return 1
+    if [ "$1" = Pause ]; then printf '%s\n' "$peer" > "$last_ap"; else rm -f "$last_ap"; fi
+    echo "play_key=AirPlay state=$ap_state command=$1"
+}
+bluetooth() {
+    call org.bluez "$1" "$2.$3" >/dev/null || return 1
+    if [ "$3" = Pause ]; then printf '%s\n' "$4" > "$last_bt"; else rm -f "$last_bt"; fi
+    echo "play_key=Bluetooth command=$3"
+}
+
+dlna_call() {
+    urn='urn:schemas-upnp-org:service:AVTransport:1'
+    args='<InstanceID>0</InstanceID>'
+    [ "$1" != Play ] || args="$args<Speed>1</Speed>"
+    timeout=4
+    [ "$1" != GetTransportInfo ] || timeout=2
+    wget -q -O - -T "$timeout" --header 'Content-Type: text/xml; charset=utf-8' \
+        --header "SOAPAction: \"$urn#$1\"" \
+        --post-data "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Body><u:$1 xmlns:u=\"$urn\">$args</u:$1></s:Body></s:Envelope>" \
+        "http://$dlna_ip:49494/upnp/control/rendertransport1"
+}
+dlna_state=
+if pidof gmediarender >/dev/null; then
+    dlna_ip=$(ip -4 -o addr show wlan0 | awk '{ split($4,a,"/"); print a[1]; exit }')
+    if [ -n "$dlna_ip" ]; then
+        dlna_state=$(dlna_call GetTransportInfo | sed -n 's|.*<CurrentTransportState>\([^<]*\)</CurrentTransportState>.*|\1|p')
+    fi
+fi
+if [ "$dlna_state" = PLAYING ]; then dlna_call Pause >/dev/null && echo play_key=DLNA-pause; exit $?; fi
+
+ap_state=$(property "$ap" "$ap_path" "$ap.RemoteControl" PlayerState)
+peer=$(property "$ap" "$ap_path" "$ap.RemoteControl" Client)
+if [ "$ap_state" = Playing ]; then airplay Pause; exit $?; fi
+
+# BlueZ publishes MediaControl1 on the device and points Player to the selected AVRCP player.
+devices=$(call org.bluez / org.freedesktop.DBus.ObjectManager.GetManagedObjects |
+    sed -n 's|.*object path "\(/org/bluez/hci[0-9]*/dev_[0-9A-F_]*\)"$|\1|p' | sort -u)
+resume_path= resume_iface= resume_device=
+for device in $devices; do
+    [ "$(property org.bluez "$device" org.bluez.MediaControl1 Connected)" = true ] || continue
+    path=$(property org.bluez "$device" org.bluez.MediaControl1 Player)
+    iface=org.bluez.MediaPlayer1
+    state=
+    if [ -n "$path" ]; then state=$(property org.bluez "$path" "$iface" Status); fi
+    if [ -z "$state" ]; then
+        # Some phones expose only AVRCP passthrough and the BlueALSA stream.
+        path=$device
+        iface=org.bluez.MediaControl1
+        pcm=/org/bluealsa/${device#/org/bluez/}/a2dpsnk/source
+        if bluealsa-cli info "$pcm" 2>/dev/null | grep -iq 'Running:[[:space:]]*true'; then
+            state=playing
+        elif [ -r "$last_bt" ] && [ "$(cat "$last_bt")" = "$device" ]; then
+            state=paused
+        fi
+    fi
+    case $state in
+        playing|forward-seek|reverse-seek) bluetooth "$path" "$iface" Pause "$device"; exit $? ;;
+        paused) if [ -z "$resume_path" ]; then
+                    resume_path=$path; resume_iface=$iface; resume_device=$device
+                fi ;;
+    esac
+done
+if [ "$dlna_state" = PAUSED_PLAYBACK ]; then dlna_call Play >/dev/null && echo play_key=DLNA-play; exit $?; fi
+if [ "$ap_state" = Paused ]; then airplay Play; exit $?; fi
+if [ -n "$resume_path" ]; then bluetooth "$resume_path" "$resume_iface" Play "$resume_device"; exit $?; fi
+# iOS can report Stopped while the paused RTSP session is still connected.
+if [ "$ap_state" = Stopped ] && [ -n "$peer" ] && [ -r "$last_ap" ] &&
+   [ "$(cat "$last_ap")" = "$peer" ]; then airplay Play; exit $?; fi
+rm -f "$last_bt"
+echo "play_key=no session"

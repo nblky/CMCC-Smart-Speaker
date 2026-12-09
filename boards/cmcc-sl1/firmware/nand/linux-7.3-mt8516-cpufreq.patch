@@ -1,0 +1,226 @@
+--- a/drivers/cpufreq/mediatek-cpufreq.c
++++ b/drivers/cpufreq/mediatek-cpufreq.c
+@@ -8,6 +8,7 @@
+ #include <linux/cpu.h>
+ #include <linux/cpufreq.h>
+ #include <linux/cpumask.h>
++#include <linux/io.h>
+ #include <linux/minmax.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+@@ -23,6 +24,7 @@
+ 	int sram_min_volt;
+ 	int sram_max_volt;
+ 	bool ccifreq_supported;
++	bool clock_only;
+ };
+ 
+ /*
+@@ -37,6 +39,7 @@
+  * the original PLL becomes stable at target frequency.
+  */
+ struct mtk_cpu_dvfs_info {
++	struct clk *sl1_armpll;
+ 	struct cpumask cpus;
+ 	struct device *cpu_dev;
+ 	struct device *cci_dev;
+@@ -197,6 +200,118 @@
+ 	return true;
+ }
+ 
++/*
++ * SL1 factory LK and the working USB boot path both leave MCUCFG+0x640
++ * at 0x12. NAND power-on leaves 0x01, which locks up at the higher OPPs.
++ * Apply the observed board setting while the cluster runs on the crystal.
++ */
++#define SL1_MCU_BUS_CFG      0x10200640
++#define SL1_BUS_COLD         0x01
++#define SL1_BUS_FACTORY      0x12
++
++/* Linux inherits a running ARMPLL with zero framework references. Only
++ * release our reference after the cluster has a different clock source.
++ */
++static void sl1_release_armpll(struct mtk_cpu_dvfs_info *info)
++{
++	if (!info->sl1_armpll)
++		return;
++	if (clk_is_match(clk_get_parent(info->cpu_clk), info->sl1_armpll) &&
++	    clk_set_parent(info->cpu_clk, info->inter_clk)) {
++		dev_err(info->cpu_dev, "keeping ARMPLL enabled for the running CPU\n");
++		return;
++	}
++	clk_disable_unprepare(info->sl1_armpll);
++	info->sl1_armpll = NULL;
++}
++
++static int sl1_prepare_bus_clock(struct mtk_cpu_dvfs_info *info)
++{
++	struct clk *pll = clk_get_parent(info->cpu_clk);
++	void __iomem *reg;
++	u32 value;
++	int err, ret = 0;
++
++	if (IS_ERR_OR_NULL(pll) || clk_is_match(pll, info->inter_clk))
++		return -EINVAL;
++
++	reg = ioremap(SL1_MCU_BUS_CFG, sizeof(u32));
++	if (!reg)
++		return -ENOMEM;
++	value = readl(reg);
++	if (value != SL1_BUS_FACTORY &&
++	    (value != SL1_BUS_COLD || clk_get_rate(pll) != 598000000)) {
++		ret = -EINVAL;
++		goto unmap;
++	}
++
++	ret = clk_prepare_enable(pll);
++	if (ret)
++		goto unmap;
++	info->sl1_armpll = pll;
++	if (value == SL1_BUS_FACTORY)
++		goto unmap;
++	ret = clk_set_parent(info->cpu_clk, info->inter_clk);
++	if (!ret) {
++		if (clk_get_rate(info->cpu_clk) != 26000000) {
++			ret = -EIO;
++		} else {
++			writel(SL1_BUS_FACTORY, reg);
++			if (readl(reg) != SL1_BUS_FACTORY)
++				ret = -EIO;
++		}
++		err = clk_set_parent(info->cpu_clk, pll);
++		if (err)
++			ret = err;
++	}
++	if (ret)
++		sl1_release_armpll(info);
++unmap:
++	iounmap(reg);
++	if (ret)
++		dev_err(info->cpu_dev, "SL1 MCU bus setup failed (initial %#x): %d\n",
++			value, ret);
++	else
++		dev_info(info->cpu_dev, "SL1 MCU bus %#x -> %#x before CPUFreq\n",
++			 value, SL1_BUS_FACTORY);
++	return ret;
++}
++
++/*
++ * The SL1 leaves the board's startup supply in place. Switch to its 26 MHz
++ * crystal while changing ARMPLL and recover the old rate on failure.
++ */
++static int mtk_cpufreq_set_clock_only(struct mtk_cpu_dvfs_info *info,
++				     unsigned long rate)
++{
++	struct clk *mux = info->cpu_clk;
++	struct clk *pll = info->sl1_armpll;
++	unsigned long previous;
++	int ret;
++
++	if (IS_ERR_OR_NULL(pll) || clk_is_match(pll, info->inter_clk))
++		return -EINVAL;
++
++	previous = clk_get_rate(pll);
++	if (previous == rate)
++		return 0;
++	ret = clk_set_parent(mux, info->inter_clk);
++	if (ret)
++		return ret;
++
++	ret = clk_set_rate(pll, rate);
++	if (!ret) {
++		ret = clk_set_parent(mux, pll);
++		if (!ret) {
++			info->current_freq = clk_get_rate(mux);
++			return ret;
++		}
++	}
++	if (clk_set_rate(pll, previous) || clk_set_parent(mux, pll))
++		dev_err(info->cpu_dev, "CPU clock restoration failed\n");
++	return ret;
++}
++
+ static int mtk_cpufreq_set_target(struct cpufreq_policy *policy,
+ 				  unsigned int index)
+ {
+@@ -208,6 +323,10 @@
+ 	struct dev_pm_opp *opp;
+ 	long freq_hz, pre_freq_hz;
+ 	int vproc, pre_vproc, inter_vproc, target_vproc, ret;
++
++	if (info->soc_data->clock_only)
++		return mtk_cpufreq_set_clock_only(info,
++						freq_table[index].frequency * 1000UL);
+ 
+ 	inter_vproc = info->intermediate_voltage;
+ 
+@@ -417,6 +536,27 @@
+ 		goto out_free_mux_clock;
+ 	}
+ 
++	/* For SL1 the clock provider retains the CPU's running clock. */
++	if (info->soc_data->clock_only) {
++		if (clk_get_rate(info->inter_clk) != 26000000) {
++			ret = -EINVAL;
++			goto out_free_inter_clock;
++		}
++		ret = dev_pm_opp_of_get_sharing_cpus(cpu_dev, &info->cpus);
++		if (ret)
++			goto out_free_inter_clock;
++		ret = dev_pm_opp_of_cpumask_add_table(&info->cpus);
++		if (ret)
++			goto out_free_inter_clock;
++		ret = sl1_prepare_bus_clock(info);
++		if (ret) {
++			dev_pm_opp_of_cpumask_remove_table(&info->cpus);
++			goto out_free_inter_clock;
++		}
++		info->current_freq = clk_get_rate(info->cpu_clk);
++		return 0;
++	}
++
+ 	info->proc_reg = regulator_get_optional(cpu_dev, "proc");
+ 	if (IS_ERR(info->proc_reg)) {
+ 		ret = PTR_ERR(info->proc_reg);
+@@ -562,6 +702,13 @@
+ 
+ static void mtk_cpu_dvfs_info_release(struct mtk_cpu_dvfs_info *info)
+ {
++	if (info->soc_data->clock_only) {
++		sl1_release_armpll(info);
++		dev_pm_opp_of_cpumask_remove_table(&info->cpus);
++		clk_put(info->cpu_clk);
++		clk_put(info->inter_clk);
++		return;
++	}
+ 	regulator_disable(info->proc_reg);
+ 	regulator_put(info->proc_reg);
+ 	if (info->sram_reg) {
+@@ -603,6 +750,8 @@
+ 	policy->freq_table = freq_table;
+ 	policy->driver_data = info;
+ 	policy->clk = info->cpu_clk;
++	if (info->soc_data->clock_only)
++		policy->transition_delay_us = 1000;
+ 
+ 	return 0;
+ }
+@@ -741,6 +890,10 @@
+ 	.sram_min_volt = 0,
+ 	.sram_max_volt = 1310000,
+ 	.ccifreq_supported = false,
++};
++
++static const struct mtk_cpufreq_platform_data cmcc_sl1_platform_data = {
++	.clock_only = true,
+ };
+ 
+ /* List of machines supported by this driver */
+@@ -757,6 +910,7 @@
+ 	{ .compatible = "mediatek,mt8183", .data = &mt8183_platform_data },
+ 	{ .compatible = "mediatek,mt8186", .data = &mt8186_platform_data },
+ 	{ .compatible = "mediatek,mt8365", .data = &mt2701_platform_data },
++	{ .compatible = "cmcc,sl1", .data = &cmcc_sl1_platform_data },
+ 	{ .compatible = "mediatek,mt8516", .data = &mt8516_platform_data },
+ 	{ }
+ };

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/dts-v1/;
+#include "mt8516.dtsi"
+
+/ {
+	model = "CMCC SL1";
+	compatible = "cmcc,sl1", "mediatek,mt8516";
+	aliases { serial0 = &uart0; };
+	chosen {
+		stdout-path = "serial0:921600n8";
+		bootargs = "console=ttyS0,921600n8 earlycon=uart8250,mmio32,0x11005000 rdinit=/init clk_ignore_unused";
+	};
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0 0x40000000 0 0x08000000>;
+	};
+	reserved-memory {
+		ram-console@44400000 { reg = <0 0x44400000 0 0x10000>; no-map; };
+		minirdump@444f0000 { reg = <0 0x444f0000 0 0x10000>; no-map; };
+		trusted-os@47d00000 { reg = <0 0x47d00000 0 0x300000>; no-map; };
+		consys { size = <0 0x200000>; alignment = <0 0x200000>; no-map; };
+	};
+};
+
+&bl31_secmon_reserved { reg = <0 0x43000000 0 0x30000>; };
+&uart0 { status = "okay"; };
+&usb0 { dr_mode = "peripheral"; status = "okay"; };
+&usb_phy { status = "okay"; };

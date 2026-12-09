@@ -1,0 +1,25 @@
+#!/bin/sh
+# Standalone acoustic measurements on the SL1. Calibration takes five seconds.
+set -eu
+umask 077
+v=/opt/sl1-voice
+export ALSA_CONFIG_PATH="$v/asound.conf"
+run() { prog=$1; shift; "$v/lib/ld-linux-aarch64.so.1" --library-path "$v/lib" "$v/bin/$prog" "$@"; }
+[ ! -e /run/sl1-mic-muted ] || { echo 'Microphones muted' >&2; exit 1; }
+case "${1:-}" in
+    front|right)
+        dest=${SL1_CAL_DIR:-/run/sl1-cal}
+        mkdir -p "$dest"
+        run arecord -q -D mic -t raw -c 8 -r 16000 -f S16_LE -d 5 | run sl1-aec |
+            run sl1-spatial --calibrate "$dest/$1"
+        ;;
+    direction)
+        test "$#" -eq 2
+        run arecord -q -D mic -t raw -c 8 -r 16000 -f S16_LE -d "$2" | run sl1-aec |
+            run sl1-spatial --direction
+        ;;
+    *)
+        echo 'usage: acoustics front | right | direction SECONDS' >&2
+        exit 2
+        ;;
+esac

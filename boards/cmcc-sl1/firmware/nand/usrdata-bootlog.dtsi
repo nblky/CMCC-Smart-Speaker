@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+&{/soc/nand-controller@11001000/nand@0/partitions} {
+	partition@6bc0000 {
+		label = "USRDATA";
+		reg = <0x06bc0000 0x01320000>;
+	};
+};

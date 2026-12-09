@@ -1,0 +1,112 @@
+#!/bin/sh
+set -eu
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755 tmpfs /run
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+if [ -f /lib/modules/nvmem_mtk-efuse.ko ]; then
+    insmod /lib/modules/nvmem_mtk-efuse.ko || echo 'SL1 eFuse driver could not start' > /dev/kmsg
+fi
+if [ -f /lib/modules/mtk-socinfo.ko ]; then
+    insmod /lib/modules/mtk-socinfo.ko || echo 'SL1 SoC identification could not start' > /dev/kmsg
+fi
+if [ -f /lib/modules/sl1_radio.ko ] || [ -e /sys/bus/platform/devices/1100e000.btif/wlan_boot ]; then
+    /usr/sbin/sl1-radio-nvram || echo "SL1 factory radio records unavailable" > /dev/kmsg
+fi
+if [ -f /lib/modules/sl1_radio.ko ]; then
+    insmod /lib/modules/sl1_radio.ko || echo "SL1 radio module failed to load" > /dev/kmsg
+fi
+if [ -f /lib/modules/sl1-sound.ko ]; then
+    for module in i2c-algo-bit i2c-gpio sl1-es7210 snd-soc-mtk-common snd-soc-mt8516-afe sl1-sound; do
+        name=$(echo "$module" | tr - _)
+        [ -d "/sys/module/$name" ] || insmod "/lib/modules/$module.ko" ||
+            echo "SL1 audio module $module failed to load" > /dev/kmsg
+    done
+fi
+hostname cmcc-sl1
+rootfs=$(awk '$2 == "/" {print $3; exit}' /proc/mounts)
+message="CMCC_SL1_CUSTOM_INIT version=1 root=$rootfs pid1=$(cat /proc/1/comm) kernel=$(uname -r)"
+if [ -c /dev/kmsg ]; then printf '<6>%s\n' "$message" > /dev/kmsg || :; fi
+echo "$message"
+case " $(cat /proc/cmdline) " in
+    *' cmcc.bootlog=1 '*)
+        mkdir -m 700 /run/cmcc-bootlog
+        if [ -r /proc/sys/kernel/random/boot_id ]; then
+            cat /proc/sys/kernel/random/boot_id > /run/cmcc-bootlog/boot-id
+        else
+            od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > /run/cmcc-bootlog/boot-id
+        fi
+        /usr/sbin/save-boot-log || {
+            printf '<4>CMCC SL1: boot log could not be saved\n' > /dev/kmsg || :
+        }
+        (
+            sleep 30
+            [ -f /run/cmcc-bootlog/usb-after-bind.saved ] ||
+                /usr/sbin/save-boot-log usb-startup-30s
+        ) </dev/null &
+        ;;
+esac
+
+case " $(cat /proc/cmdline) " in
+    *' cmcc.wake_from_rootfs2=1 '*)
+        wake_mount=/mnt/sl1-rootfs2
+        mkdir -p "$wake_mount" /opt/sl1-voice
+        ubi_mtd=$(cat /sys/class/ubi/ubi0/mtd_num 2>/dev/null || :)
+        if [ -n "$ubi_mtd" ] &&
+            [ "$(cat "/sys/class/mtd/mtd$ubi_mtd/name" 2>/dev/null)" = ROOTFS2 ] &&
+            mount -t ubifs -o ro ubi0:aud8516p1v2-consys-slc-128-rootfs "$wake_mount" &&
+            [ -x "$wake_mount/sl1-wake-test/wake/sl1-kws" ] &&
+            mount --bind "$wake_mount/sl1-wake-test" /opt/sl1-voice; then
+            if [ -r "$wake_mount/sl1-services.squashfs" ]; then
+                /usr/sbin/sl1-wake-network prepare "$wake_mount/sl1-services.squashfs" >/run/sl1-wake-network.log 2>&1 || :
+            fi
+        else
+            echo "SL1 wake files could not be mounted from ROOTFS2" > /dev/kmsg
+        fi
+        ;;
+esac
+
+if [ -x /opt/sl1-voice/start ]; then
+    /opt/sl1-voice/start </dev/null >/run/sl1-panel.log 2>&1 &
+fi
+
+if [ -e /etc/sl1/persist-settings ]; then
+    /usr/sbin/prepare-settings || echo "SL1 settings unavailable; use USB for diagnostics" >/dev/kmsg
+fi
+
+if [ -x /opt/sl1-web/start ]; then
+    /opt/sl1-web/start </dev/null >/run/sl1-web.log 2>&1 &
+fi
+
+if [ -e /run/sl1-airplay-prepared ]; then
+    /usr/sbin/sl1-wake-network airplay </dev/null >>/run/sl1-wake-network.log 2>&1 &
+fi
+
+if [ -x /opt/sl1-bt/start ]; then
+    /opt/sl1-bt/start </dev/null >/run/sl1-bt-start.log 2>&1 &
+fi
+
+if [ -f /lib/modules/mediatek-cpufreq.ko ]; then
+    insmod /lib/modules/auxadc_thermal.ko || echo 'SL1 temperature sensor could not start' > /dev/kmsg
+fi
+case " $(cat /proc/cmdline) " in
+    *' cmcc.cpufreq=manual '*) exit 0 ;;
+esac
+if [ -f /lib/modules/mediatek-cpufreq.ko ]; then
+    (
+        # Keep bootloader clock settings while the boot services start.
+        sleep 15
+        for attempt in 1 2 3; do
+            for zone in /sys/class/thermal/thermal_zone*; do
+                [ "$(cat "$zone/type" 2>/dev/null)" = cpu-thermal ] || continue
+                temperature=$(cat "$zone/temp" 2>/dev/null) || continue
+                [ "$temperature" -gt 0 ] || continue
+                insmod /lib/modules/mediatek-cpufreq.ko
+                exit
+            done
+            [ "$attempt" = 3 ] || sleep 1
+        done
+        exit 1
+    ) </dev/null >/run/sl1-cpufreq-start.log 2>&1 &
+fi

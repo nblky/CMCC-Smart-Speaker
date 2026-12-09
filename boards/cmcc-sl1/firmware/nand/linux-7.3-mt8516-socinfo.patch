@@ -1,0 +1,57 @@
+--- a/drivers/soc/mediatek/mtk-socinfo.c
++++ b/drivers/soc/mediatek/mtk-socinfo.c
+@@ -3,6 +3,8 @@
+  * Copyright (c) 2023 MediaTek Inc.
+  */
+ #include <linux/kernel.h>
++#include <linux/mfd/syscon.h>
++#include <linux/regmap.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_platform.h>
+@@ -172,6 +174,32 @@
+ 	return match_socinfo_index;
+ }
+ 
++static int mtk_socinfo_read_mt8516_chipid(struct mtk_socinfo *info)
++{
++	static struct socinfo_data mt8516 = {
++		.soc_name = "MT8516",
++	};
++	struct device_node *node = info->dev->parent->of_node;
++	struct regmap *chipid;
++	unsigned int code;
++	int ret;
++
++	chipid = syscon_regmap_lookup_by_phandle(node, "mediatek,chipid");
++	if (IS_ERR(chipid))
++		return PTR_ERR(chipid);
++
++	ret = regmap_read(chipid, 0, &code);
++	if (ret)
++		return ret;
++	if (code != 0x8167) {
++		dev_warn(info->dev, "Unexpected MT8516 hardware code %#x\n", code);
++		return -ENODEV;
++	}
++
++	info->socinfo_data = &mt8516;
++	return 0;
++}
++
+ static int mtk_socinfo_probe(struct platform_device *pdev)
+ {
+ 	struct mtk_socinfo *mtk_socinfop;
+@@ -183,7 +211,11 @@
+ 
+ 	mtk_socinfop->dev = &pdev->dev;
+ 
+-	ret = mtk_socinfo_get_socinfo_data(mtk_socinfop);
++	if (of_machine_is_compatible("mediatek,mt8516") &&
++	    of_property_present(pdev->dev.parent->of_node, "mediatek,chipid"))
++		ret = mtk_socinfo_read_mt8516_chipid(mtk_socinfop);
++	else
++		ret = mtk_socinfo_get_socinfo_data(mtk_socinfop);
+ 	if (ret < 0)
+ 		return dev_err_probe(mtk_socinfop->dev, ret, "Failed to get socinfo data\n");
+ 

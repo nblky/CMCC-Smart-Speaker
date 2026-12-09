@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/* AUDIO_CODEC_CON04 at +0x710 contains the internal DAC clock gate. */
+&apmixedsys {
+	reg = <0 0x10018000 0 0x714>;
+};
+
+&{/soc} {
+	sl1_bsi: bsi@10210000 {
+		compatible = "mediatek,mt8516-bsi";
+		reg = <0 0x10210000 0 0x1000>;
+	};
+};
+
+&afe {
+	/* Charge-current selection from the SL1 factory codec probe. */
+	mediatek,headphone-cap-sel = <3>;
+};
+
+&SL1_ADC_BUS {
+	sl1_adc0: adc@40 {
+		compatible = "cmcc,sl1-es7210", "everest,es7210";
+		reg = <0x40>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "ADC0";
+	};
+	sl1_adc1: adc@43 {
+		compatible = "cmcc,sl1-es7210", "everest,es7210";
+		reg = <0x43>;
+		#sound-dai-cells = <0>;
+		sound-name-prefix = "ADC1";
+	};
+};
+
+&pio {
+	sl1_mic_tdm_pins: sl1-mic-tdm-pins {
+		pins {
+			pinmux = <MT8516_PIN_100_CMDAT0__FUNC_TDM_RX_MCK
+				  MT8516_PIN_101_CMDAT1__FUNC_TDM_RX_BCK
+				  MT8516_PIN_102_CMMCLK__FUNC_TDM_RX_LRCK
+				  MT8516_PIN_103_CMPCLK__FUNC_TDM_RX_DI>;
+			drive-strength = <4>;
+		};
+	};
+};
+
+/ {
+	sl1_amp_5v: regulator-speaker {
+		compatible = "regulator-fixed";
+		regulator-name = "sl1-speaker-5v";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpio = <&pio 33 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	sound {
+		extamp-supply = <&sl1_amp_5v>;
+		amp-enable-gpios = <&pio 0 GPIO_ACTIVE_HIGH>;
+		cmcc,hp-settle-ms = <40>;
+		/* Allow the HT6872 to pass even a 50 ms leading tone. */
+		mediatek,hp-spk-amp-warmup-time-us = <85000>;
+		compatible = "cmcc,sl1-audio";
+		mediatek,platform = <&afe>;
+		mediatek,audio-xo = <&sl1_bsi>;
+		clocks = <&topckgen CLK_TOP_BSI>, <&topckgen CLK_TOP_RG_BSI>;
+		clock-names = "bsi", "rgbsi";
+		pinctrl-names = "default";
+		pinctrl-0 = <&sl1_mic_tdm_pins>;
+		codec { sound-dai = <&sl1_adc0>, <&sl1_adc1>; };
+	};
+};

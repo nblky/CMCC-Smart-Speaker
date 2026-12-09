@@ -1,0 +1,77 @@
+--- a/mgmt/ais_fsm.c
++++ b/mgmt/ais_fsm.c
+@@ -1491,8 +1491,16 @@
+ 					  prConnSettings->aucSSID, prConnSettings->ucSSIDLen);
+ 			}
+ #endif
+-			/* check if tethering is running and need to fix on specific channel */
+-			if (cnmAisInfraChannelFixed(prAdapter, &eBand, &ucChannel) == TRUE) {
++			/* An unassociated station must discover the network the user will
++			 * join after the setup AP stops. Keep join/roam policy intact. */
++			if (prAisFsmInfo->eCurrentState != AIS_STATE_SCAN &&
++			    cnmAisInfraChannelFixed(prAdapter, &eBand, &ucChannel)) {
++				if (prAisFsmInfo->eCurrentState == AIS_STATE_ONLINE_SCAN &&
++				    prAdapter->prGlueInfo->puScanChannel) {
++					kalMemFree(prAdapter->prGlueInfo->puScanChannel,
++						   VIR_MEM_TYPE, sizeof(PARTIAL_SCAN_INFO));
++					prAdapter->prGlueInfo->puScanChannel = NULL;
++				}
+ 				prScanReqMsg->eScanChannel = SCAN_CHANNEL_SPECIFIED;
+ 				prScanReqMsg->ucChannelListNum = 1;
+ 				prScanReqMsg->arChnlInfoList[0].eBand = eBand;
+--- a/mgmt/scan.c
++++ b/mgmt/scan.c
+@@ -1809,7 +1809,8 @@
+ 	/* check the channel is in the legal doamin */
+ 	if (rlmDomainIsLegalChannel(prAdapter, prBssDesc->eBand, prBssDesc->ucChannelNum) == TRUE) {
+ 		/* check ucChannelNum/eBand for adjacement channel filtering */
+-		if (cnmAisInfraChannelFixed(prAdapter, &eBand, &ucChannel) == TRUE &&
++		if (prAdapter->rWifiVar.rAisFsmInfo.eCurrentState != AIS_STATE_SCAN &&
++		    cnmAisInfraChannelFixed(prAdapter, &eBand, &ucChannel) &&
+ 		    (eBand != prBssDesc->eBand || ucChannel != prBssDesc->ucChannelNum)) {
+ 			fgAddToScanResult = FALSE;
+ 		} else {
+--- a/os/linux/gl_kal.c
++++ b/os/linux/gl_kal.c
+@@ -3886,39 +3886,8 @@
+ 
+ inline INT_32 kalPerMonStart(IN P_GLUE_INFO_T prGlueInfo)
+ {
+-	struct PERF_MONITOR_T *prPerMonitor;
+-
+-	prPerMonitor = &prGlueInfo->prAdapter->rPerMonitor;
+-	DBGLOG(SW4, TRACE, "enter %s\n", __func__);
+-
+-	if (fgIsUnderSuspend &&
+-		!KAL_TEST_BIT(PERF_MON_DISABLE_BIT, prPerMonitor->ulPerfMonFlag)) {
+-		/*
+-		 * Remove this to prevent KE, kalPerMonStart might be called in soft irq
+-		 * kalBoostCpu might call flush_work which will use wait_for_completion
+-		 * then KE will happen in this case
+-		 * Simply don't start performance monitor here
+-		 */
+-		/*kalPerMonDisable(prGlueInfo);*/
+-		return 0;
+-	}
+-	if (KAL_TEST_BIT(PERF_MON_DISABLE_BIT, prPerMonitor->ulPerfMonFlag) ||
+-		KAL_TEST_BIT(PERF_MON_RUNNING_BIT, prPerMonitor->ulPerfMonFlag))
+-		return 0;
+-
+-	prPerMonitor->ulLastRxBytes = 0;
+-	prPerMonitor->ulLastTxBytes = 0;
+-	prPerMonitor->ulP2PLastRxBytes = 0;
+-	prPerMonitor->ulP2PLastTxBytes = 0;
+-	prPerMonitor->ulThroughput = 0;
+-	prPerMonitor->u4CurrPerfLevel = 0;
+-	prPerMonitor->u4TarPerfLevel = 0;
+-	prPerMonitor->u1ShutdownCoreCount = 0;
+-
+-	cnmTimerStartTimer(prGlueInfo->prAdapter, &prPerMonitor->rPerfMonTimer, prPerMonitor->u4UpdatePeriod);
+-	KAL_SET_BIT(PERF_MON_RUNNING_BIT, prPerMonitor->ulPerfMonFlag);
+-	KAL_CLR_BIT(PERF_MON_STOP_BIT, prPerMonitor->ulPerfMonFlag);
+-	DBGLOG(SW4, INFO, "perf monitor started\n");
++	/* The SL1 uses schedutil. Its kalBoostCpu() is a no-op, and the
++	 * vendor polling timer assumes an AP interface exists at all times. */
+ 	return 0;
+ }
+ 

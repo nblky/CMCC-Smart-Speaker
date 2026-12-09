@@ -4,6 +4,11 @@ OUTPUT := out/$(BOARD)
 BUILDER := cmcc-speaker-buildroot:local
 KBUILDER := cmcc-speaker-kernel:local
 DOWNLOADS := $(CURDIR)/.cache/dl
+.DEFAULT_GOAL := firmware
+
+ifeq ($(BOARD),cmcc-sl1)
+include boards/cmcc-sl1/firmware.mk
+else
 ifneq ($(strip $(CMCC_S1_KEY_DIR)),)
 RECOVERY_KEY_MOUNT := -v "$(abspath $(CMCC_S1_KEY_DIR))/public:/cmcc-s1-upgrade.pub:ro"
 endif
@@ -80,3 +85,4 @@ recovery-upgrade:
 		-v "$(CURDIR)/$(RECOVERY_OUTPUT):/out" --entrypoint /bin/sh debian:trixie-slim -ec \
 		'/packer -r /image.cfg /out/payloads /out/CMCC-S1-recovery-install.img && /packer -c /out/CMCC-S1-recovery-install.img'
 	cd "$(RECOVERY_OUTPUT)" && shasum -a 256 CMCC-S1-recovery-install.img CMCC-S1-web-upgrade.tar.gz > SHA256SUMS
+endif

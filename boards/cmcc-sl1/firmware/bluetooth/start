@@ -1,0 +1,54 @@
+#!/bin/sh
+set -eu
+umask 077
+mkdir -p /usr/var/lib/bluealsa /run/dbus /var/lib/dbus /var/lib/bluetooth /run/sl1-bt
+[ -e /var/run ] || ln -s /run /var/run
+if ! grep -q '^messagebus:' /etc/passwd; then
+    addgroup -S messagebus
+    adduser -S -D -H -G messagebus messagebus
+fi
+grep -q '^audio:' /etc/group || addgroup -S audio
+dbus-uuidgen --ensure=/var/lib/dbus/machine-id
+[ -S /run/dbus/system_bus_socket ] || dbus-daemon --config-file=/usr/share/dbus-1/system.conf --fork --nopidfile
+i=0
+until [ -d /sys/class/bluetooth/hci0 ]; do
+    i=$((i+1)); [ "$i" -lt 30 ] || exit 1; sleep 1
+done
+if ! pidof bluetoothd >/dev/null; then
+    /usr/lib/bluetooth/bluetoothd -n --noplugin=network,hostname >/run/sl1-bt/bluetoothd.log 2>&1 &
+fi
+wait_controller() {
+    i=0
+    until timeout 3 bluetoothctl show 2>/dev/null | grep -q Controller; do
+        i=$((i+1)); [ "$i" -lt 15 ] || return 1; sleep 1
+    done
+}
+wait_controller
+i=0
+until timeout 3 bluetoothctl show | grep -q "Powered: yes"; do
+    timeout 4 bluetoothctl power on >/dev/null 2>&1 || :
+    i=$((i+1)); [ "$i" -lt 10 ] || exit 1; sleep 1
+done
+name=$(cat /run/sl1-web/bt-name /etc/sl1/bluetooth-name 2>/dev/null | head -n 1)
+[ -z "$name" ] || timeout 4 bluetoothctl system-alias "$name"
+timeout 4 bluetoothctl discoverable off
+timeout 4 bluetoothctl pairable off
+# Full-mode STP must be drained and acknowledged promptly for A2DP.
+# Keep the module's initialization timing until the controller is powered.
+poll_period=/sys/module/sl1_radio/parameters/poll_us
+if [ -e "$poll_period" ]; then
+    echo 150 > "$poll_period"
+fi
+export ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf
+if ! pidof bluealsa >/dev/null; then
+    bluealsa -i hci0 -p a2dp-sink --a2dp-force-audio-cd --a2dp-volume --initial-volume=40 >/run/sl1-bt/bluealsa.log 2>&1 &
+fi
+i=0
+until bluealsa-cli status >/dev/null 2>&1; do
+    i=$((i+1)); [ "$i" -lt 15 ] || exit 1; sleep 1
+done
+if ! pidof sl1-bt-volume >/dev/null; then
+    /opt/sl1-bt/sl1-bt-volume >/run/sl1-bt/volume.log 2>&1 &
+fi
+touch /run/sl1-bt/ready
+pidof bluealsa-aplay >/dev/null || exec bluealsa-aplay --profile-a2dp --single-audio --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D bt_speaker >/run/sl1-bt/aplay.log 2>&1

@@ -1,0 +1,337 @@
+--- a/src/upnp_control.c
++++ b/src/upnp_control.c
+@@ -128,18 +128,10 @@
+ 	NULL
+ };
+ 
+-// We split our volume range into two ranges with different slope.
+-// The first half goes from min_db ... mid_db, the second half
+-// from mid_db .. max_db.
+-static const float vol_min_db = -60.0;
+-static const float vol_mid_db = -20.0;
+-static const float vol_max_db = 0.0;
+-static const int vol_mid_point = 50;  // volume_range.max / 2
+-
+ // Note, some players don't read the range and assume 0..100. So better leave
+ // it like this.
+ static struct param_range volume_range = { 0, 100, 1 };
+-static struct param_range volume_db_range = { -60 * 256, 0, 0 };  // volume_min_db
++static struct param_range volume_db_range = { -60 * 256, 0, 0 };  // volume_min_db
+ 
+ 
+ // The following are not really relevant for a sound renderer.
+@@ -542,14 +534,16 @@
+ 	output_set_mute(do_mute);
+ }
+ 
++#include "sl1-render-volume.inc"
++
+ static int set_mute(struct action_event *event) {
+-	const char *value = upnp_get_string(event, "DesiredMute");
++	const char *v = upnp_get_string(event, "DesiredMute");
++	if (!v) return -1;
+ 	service_lock();
+-	const int do_mute = atoi(value);
+-	set_mute_toggle(do_mute);
+-	replace_var(CONTROL_VAR_MUTE, do_mute ? "1" : "0");
++	int rc = panel_volume_command(!strcmp(v, "1") || !g_ascii_strcasecmp(v, "true") ? "media-mute 1" : "media-mute 0");
++	if (rc) upnp_set_error(event, 501, "Panel unavailable");
+ 	service_unlock();
+-	return 0;
++	return rc;
+ }
+ 
+ static int get_volume(struct action_event *event)
+@@ -559,84 +553,32 @@
+ 				   "CurrentVolume");
+ }
+ 
+-static float volume_level_to_decibel(int volume) {
+-	if (volume < volume_range.min) volume = volume_range.min;
+-	if (volume > volume_range.max) volume = volume_range.max;
+-	if (volume < volume_range.max / 2) {
+-		return vol_min_db
+-			+ (vol_mid_db - vol_min_db) / vol_mid_point * volume;
++static int set_volume_db(struct action_event *event) {
++	const char *value = upnp_get_string(event, "DesiredVolume");
++	if (!value) return -1;
++	double db = atoi(value) / 256.0;
++	int level = 0;
++	while (level + 1 < VOLUME_LEVELS && db >= (sl1_db(level) + sl1_db(level+1)) * 0.5) level++;
++	service_lock();
++	int rc = panel_set_level(event, level);
++	service_unlock();
++	return rc;
++}
++
++static int set_volume(struct action_event *event) {
++	const char *value = upnp_get_string(event, "DesiredVolume");
++	if (!value) return -1;
++	int v = CLAMP(atoi(value), 0, 100);
++	service_lock();
++	int rc;
++	if (v == 0) {
++		rc = panel_volume_command("media-mute 1");
++		if (rc) upnp_set_error(event, 501, "Panel unavailable");
++	} else {
++		rc = panel_set_level(event, (v * VOLUME_LEVELS - 1) / 100);
+ 	}
+-	else {
+-		const int range = volume_range.max - vol_mid_point;
+-		return vol_mid_db
+-			+ ((vol_max_db - vol_mid_db) / range
+-			   * (volume - vol_mid_point));
+-	}
+-}
+-
+-static int volume_decibel_to_level(float decibel) {
+-	if (decibel < vol_min_db) return volume_range.min;
+-	if (decibel > vol_max_db) return volume_range.max;
+-	if (decibel < vol_mid_db) {
+-		return (decibel - vol_min_db) * vol_mid_point / (vol_mid_db - vol_min_db);
+-	}
+-	else {
+-		const int range = volume_range.max - vol_mid_point;
+-		return (decibel - vol_mid_db) * range / (vol_max_db - vol_mid_db) + vol_mid_point;
+-	}
+-}
+-
+-// Change volume variables from the given decibel. Quantize value according to
+-// our ranges.
+-static float change_volume_decibel(float raw_decibel) {
+-	int volume_level = volume_decibel_to_level(raw_decibel);
+-	// Since we quantize it to the level, lets calculate the
+-	// actual level.
+-	float decibel = volume_level_to_decibel(volume_level);
+-
+-	char volume[10];
+-	snprintf(volume, sizeof(volume), "%d", volume_level);
+-	char db_volume[10];
+-	snprintf(db_volume, sizeof(db_volume), "%d", (int) (256 * decibel));
+-
+-	Log_info("control", "Setting volume-db to %.2fdb == #%d",
+-		decibel, volume_level);
+-
+-	change_volume(volume, db_volume);
+-	return decibel;
+-}
+-
+-static int set_volume_db(struct action_event *event) {
+-	const char *str_decibel_in = upnp_get_string(event, "DesiredVolume");
+-	service_lock();
+-	float raw_decibel_in = atof(str_decibel_in);
+-	float decibel = change_volume_decibel(raw_decibel_in);
+-
+-	output_set_volume(exp(decibel / 20 * log(10)));
+ 	service_unlock();
+-
+-	return 0;
+-}
+-
+-static int set_volume(struct action_event *event) {
+-	const char *volume = upnp_get_string(event, "DesiredVolume");
+-	service_lock();
+-	int volume_level = atoi(volume);  // range 0..100
+-	if (volume_level < volume_range.min) volume_level = volume_range.min;
+-	if (volume_level > volume_range.max) volume_level = volume_range.max;
+-	const float decibel = volume_level_to_decibel(volume_level);
+-
+-	char db_volume[10];
+-	snprintf(db_volume, sizeof(db_volume), "%d", (int) (256 * decibel));
+-
+-	const double fraction = exp(decibel / 20 * log(10));
+-
+-	change_volume(volume, db_volume);
+-	output_set_volume(fraction);
+-	set_mute_toggle(volume_level == 0);
+-	service_unlock();
+-
+-	return 0;
++	return rc;
+ }
+ 
+ static int get_volume_db(struct action_event *event)
+@@ -651,7 +593,7 @@
+ 	char minval[16];
+ 	snprintf(minval, sizeof(minval), "%lld", volume_db_range.min);
+ 	upnp_add_response(event, "MinValue", minval);
+-	upnp_add_response(event, "MaxValue", "0");
++	upnp_add_response(event, "MaxValue", "0");
+ 	return 0;
+ }
+ 
+@@ -779,13 +721,8 @@
+ void upnp_control_init(struct upnp_device *device) {
+ 	struct service *service = upnp_control_get_service();
+ 
+-	// Set initial volume.
+-	float volume_fraction = 0;
+-	if (output_get_volume(&volume_fraction) == 0) {
+-		Log_info("control", "Output initial volume is %f; setting "
+-			 "control variables accordingly.", volume_fraction);
+-		change_volume_decibel(20 * log(volume_fraction) / log(10));
+-	}
++	apply_panel_level(5, 0);
++	panel_volume_command("state");
+ 
+ 	assert(service->last_change == NULL);
+ 	service->last_change =
+--- a/src/upnp_transport.c
++++ b/src/upnp_transport.c
+@@ -26,6 +26,7 @@
+ #endif
+ 
+ #include "upnp_transport.h"
++#include "upnp_control.h"
+ 
+ #ifndef _GNU_SOURCE
+ #  define _GNU_SOURCE
+@@ -564,6 +565,10 @@
+ 	const char *meta = upnp_get_string(event, "CurrentURIMetaData");
+ 	// Transport URI/Meta set now, current URI/Meta when it starts playing.
+ 	int requires_meta_update = replace_transport_uri_and_meta(uri, meta);
++	replace_var(TRANSPORT_VAR_REL_TIME_POS, kZeroTime);
++	replace_var(TRANSPORT_VAR_ABS_TIME_POS, kZeroTime);
++	replace_var(TRANSPORT_VAR_CUR_TRACK_DUR, kZeroTime);
++	replace_var(TRANSPORT_VAR_CUR_MEDIA_DUR, kZeroTime);
+ 	replace_var(TRANSPORT_VAR_TRANSPORT_STATUS, "OK");
+ 
+ 	if (transport_state_ == TRANSPORT_PLAYING) {
+@@ -674,27 +679,22 @@
+ // We constantly update the track time to event about it to our clients.
+ static void *thread_update_track_time(void *userdata) {
+ 	(void)userdata;
+-	const gint64 one_sec_unit = 1000000000LL;
+ 	char tbuf[32];
+-	gint64 last_duration = -1, last_position = -1;
+ 	for (;;) {
+-		usleep(500000);  // 500ms
++		usleep(250000);
+ 		service_lock();
++		int active = transport_state_ == TRANSPORT_PLAYING || transport_state_ == TRANSPORT_PAUSED_PLAYBACK;
+ 		gint64 duration, position;
+-		const int pos_result = output_get_position(&duration, &position);
+-		if (pos_result == 0) {
+-			if (duration != last_duration) {
+-				print_upnp_time(tbuf, sizeof(tbuf), duration);
+-				replace_var(TRANSPORT_VAR_CUR_TRACK_DUR, tbuf);
+-				last_duration = duration;
+-			}
+-			if (position / one_sec_unit != last_position) {
+-				print_upnp_time(tbuf, sizeof(tbuf), position);
+-				replace_var(TRANSPORT_VAR_REL_TIME_POS, tbuf);
+-				last_position = position / one_sec_unit;
+-			}
++		if (active && output_get_position(&duration, &position) == 0) {
++			print_upnp_time(tbuf, sizeof(tbuf), duration);
++			replace_var(TRANSPORT_VAR_CUR_TRACK_DUR, tbuf);
++			replace_var(TRANSPORT_VAR_CUR_MEDIA_DUR, tbuf);
++			print_upnp_time(tbuf, sizeof(tbuf), position);
++			replace_var(TRANSPORT_VAR_REL_TIME_POS, tbuf);
++			replace_var(TRANSPORT_VAR_ABS_TIME_POS, tbuf);
+ 		}
+ 		service_unlock();
++		if (active) sl1_sync_volume();
+ 	}
+ 	return NULL;  // not reached.
+ }
+@@ -879,22 +879,22 @@
+ 	}
+ 
+ 	const char *unit = upnp_get_string(event, "Unit");
+-	if (strcmp(unit, "REL_TIME") == 0) {
++	if (unit && (!strcmp(unit, "REL_TIME") || !strcmp(unit, "ABS_TIME"))) {
+ 		// This is the only thing we support right now.
+ 		const char *target = upnp_get_string(event, "Target");
++		if (!target) return -1;
+ 		gint64 nanos = parse_upnp_time(target);
+ 		service_lock();
+-		if (output_seek(nanos) == 0) {
+-			// TODO(hzeller): Seeking might take some time,
+-			// pretend to already be there. Should we go into
+-			// TRANSITION mode ?
+-			// (gstreamer will go into PAUSE, then PLAYING)
++		int rc = output_seek(nanos);
++		if (rc == 0) {
+ 			replace_var(TRANSPORT_VAR_REL_TIME_POS, target);
+-		}
++			replace_var(TRANSPORT_VAR_ABS_TIME_POS, target);
++		} else upnp_set_error(event, 711, "Seek target unavailable");
+ 		service_unlock();
+-	}
+-
+-	return 0;
++		return rc;
++	}
++	upnp_set_error(event, 710, "Seek mode not supported");
++	return -1;
+ }
+ 
+ static struct action transport_actions[] = {
+@@ -981,7 +981,7 @@
+ 		 EV_NO, DATATYPE_STRING, NULL, NULL },
+ 		{TRANSPORT_VAR_REL_TIME_POS, "RelativeTimePosition", kZeroTime,
+ 		 EV_NO, DATATYPE_STRING, NULL, NULL },
+-		{TRANSPORT_VAR_ABS_TIME_POS, "AbsoluteTimePosition", "NOT_IMPLEMENTED",
++		{TRANSPORT_VAR_ABS_TIME_POS, "AbsoluteTimePosition", kZeroTime,
+ 		 EV_NO, DATATYPE_STRING, NULL, NULL },
+ 		{TRANSPORT_VAR_REL_CTR_POS, "RelativeCounterPosition", "2147483647",
+ 		 EV_NO, DATATYPE_I4, NULL, NULL },
+--- a/src/output_gstreamer.c
++++ b/src/output_gstreamer.c
+@@ -203,6 +203,7 @@
+ 	free(gsuri_);
+ 	gsuri_ = (uri && *uri) ? strdup(uri) : NULL;
+ 	meta_update_callback_ = meta_cb;
++	last_known_time_ = (struct track_time_info){0, 0};
+ 	SongMetaData_clear(&song_meta_);
+ 
+ 	// If already playing, update the playbin's URI
+@@ -477,29 +478,14 @@
+ 	*track_duration = last_known_time_.duration;
+ 	*track_pos = last_known_time_.position;
+ 
+-	int rc = 0;
+-	if (get_current_player_state() != GST_STATE_PLAYING) {
+-		return rc;  // playbin2 only returns valid values then.
+-	}
+-#if (GST_VERSION_MAJOR < 1)
+-	GstFormat fmt = GST_FORMAT_TIME;
+-	GstFormat* query_type = &fmt;
+-#else
+-	GstFormat query_type = GST_FORMAT_TIME;
+-#endif
+-	if (!gst_element_query_duration(player_, query_type, track_duration)) {
+-		Log_error("gstreamer", "Failed to get track duration.");
+-		rc = -1;
+-	}
+-	if (!gst_element_query_position(player_, query_type, track_pos)) {
+-		Log_error("gstreamer", "Failed to get track pos");
+-		rc = -1;
+-	}
+-	// playbin2 does not allow to query while paused. Remember in case
+-	// we're asked then (it actually returns something, but it is bogus).
+-	last_known_time_.duration = *track_duration;
+-	last_known_time_.position = *track_pos;
+-	return rc;
++	GstState state = get_current_player_state();
++	if (state != GST_STATE_PLAYING && state != GST_STATE_PAUSED) return 0;
++	gint64 value;
++	if (gst_element_query_duration(player_, GST_FORMAT_TIME, &value) && value >= 0)
++		last_known_time_.duration = *track_duration = value;
++	if (gst_element_query_position(player_, GST_FORMAT_TIME, &value) && value >= 0)
++		last_known_time_.position = *track_pos = value;
++	return 0;
+ }
+ 
+ static int output_gstreamer_get_volume(float *v) {
+--- a/src/upnp_control.h
++++ b/src/upnp_control.h
+@@ -27,6 +27,7 @@
+ 
+ struct upnp_device;
+ 
++void sl1_sync_volume(void);
+ void upnp_control_init(struct upnp_device *device);
+ struct service *upnp_control_get_service(void);
+ void upnp_control_register_variable_listener(variable_change_listener_t cb,

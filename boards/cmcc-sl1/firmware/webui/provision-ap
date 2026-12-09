@@ -1,0 +1,66 @@
+#!/bin/sh
+set -eu
+umask 077
+d=/run/sl1-setup-ap
+ctrl=/sys/class/net/wlan0/softap
+mkdir -p "$d"
+exec 9>"$d/lock"
+flock -x 9
+stop() {
+    for name in dhcp hostapd; do
+        pid=$(cat "$d/$name.pid" 2>/dev/null || :)
+        case "$name:$(cat "/proc/$pid/comm" 2>/dev/null || :)" in
+            dhcp:udhcpd|dhcp:busybox-extras|hostapd:hostapd)
+                kill "$pid" 2>/dev/null || :
+                i=0
+                while kill -0 "$pid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.1; i=$((i+1)); done
+                ;;
+        esac
+        rm -f "$d/$name.pid"
+    done
+    if [ -e /sys/class/net/ap0 ]; then
+        iw dev ap0 ap stop 2>/dev/null || :
+        echo 0 >"$ctrl"
+    fi
+    rm -f "$d/ready"
+}
+case "$1" in
+    stop) stop; exit ;;
+    start) ;;
+    *) exit 2 ;;
+esac
+[ -f /run/sl1-settings-ready ] && [ -e "$ctrl" ] || exit 1
+[ ! -e "$d/ready" ] || exit 0
+trap 'stop' EXIT
+mac=$(cat /sys/class/net/wlan0/address)
+ssid=$(printf '%s\n' "$mac" | awk -F: 'NF==6 && $5 ~ /^[[:xdigit:]][[:xdigit:]]$/ && $6 ~ /^[[:xdigit:]][[:xdigit:]]$/ {print "XiaoYan-"toupper($5 $6)}')
+[ -n "$ssid" ]
+echo 1 >"$ctrl"
+ip link set ap0 up
+ip addr replace 192.168.76.1/24 dev ap0
+# This dedicated AP interface implements authentication and association in the
+# radio firmware. Start its open BSS via nl80211; wlan0 remains the station.
+bssid=$(tr -d ':\n' </sys/class/net/ap0/address)
+ssid_hex=$(printf %s "$ssid" | od -An -tx1 | tr -d ' \n')
+ssid_ie=$(printf '00%02x%s' "${#ssid}" "$ssid_hex")
+# Beacon header, timestamp, 100 TU interval, ESS capability, then SSID,
+# supported rates and DS channel 6. The firmware inserts the TIM.
+header="80000000ffffffffffff${bssid}${bssid}0000"
+fixed=000000000000000064000100
+rates=010882848b960c121824
+channel=030106
+iw dev ap0 ap start "$ssid" 2437 100 2 head "${header}${fixed}${ssid_ie}${rates}${channel}" tail 32043048606c
+cat >"$d/dhcp.conf" <<EOF
+interface ap0
+start 192.168.76.10
+end 192.168.76.13
+max_leases 4
+opt subnet 255.255.255.0
+opt lease 600
+lease_file $d/leases
+pidfile $d/dhcp.pid
+EOF
+touch "$d/leases"
+udhcpd "$d/dhcp.conf" 9>&-
+printf '%s\n' "$ssid" >"$d/ready"
+trap - EXIT

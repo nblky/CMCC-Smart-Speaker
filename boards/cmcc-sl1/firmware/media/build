@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+fw=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$1"
+out=$(cd "$1" && pwd)
+docker run --rm --platform linux/arm64 -v "$fw:/fw:ro" -v "$out:/out" alpine:3.22 sh -ec '
+    apk add --no-cache build-base alsa-lib-dev >/dev/null
+    cc -Os -fPIC -DPIC -Wall -Werror -shared /fw/media/pcm-sl1media.c -o /out/libasound_module_pcm_sl1media.so -lasound -lm
+    strip /out/libasound_module_pcm_sl1media.so'

@@ -1,0 +1,61 @@
+#!/bin/sh
+# Extract the SL1's factory radio records into this boot's tmpfs.
+set -eu
+umask 077
+dest=/run/sl1-radio-nvram
+[ -s "$dest/WIFI" ] && [ -s "$dest/BT_Addr" ] && exit 0
+mtd=$(awk -F: '/"NVRAM"$/ { print $1 }' /proc/mtd)
+test -c "/dev/${mtd}ro"
+erase=$(cat "/sys/class/mtd/$mtd/erasesize")
+tmp=$(mktemp -d /run/.sl1-radio.XXXXXX)
+trap 'rm -rf "$tmp"' EXIT
+mkdir "$tmp/records"
+nanddump --bb skipbad -f "$tmp/nvram" "/dev/${mtd}ro"
+
+# The first good eraseblock holds the index. Record offsets are relative
+# to the data area starting in the next good eraseblock.
+set -- $(od -An -N8 -tu4 "$tmp/nvram")
+map_size=$1
+data_size=$2
+test "$map_size" -ge 40
+test "$map_size" -le "$((erase - 12))"
+test "$(((map_size - 40) % 140))" -eq 0
+test "$((erase + data_size))" -le "$(wc -c < "$tmp/nvram")"
+od -An -v -j52 -N"$((map_size - 40))" -tu1 "$tmp/nvram" | awk -v max="$data_size" '
+    function le32(p) { return b[p] + 256*b[p+1] + 65536*b[p+2] + 16777216*b[p+3] }
+    {
+        for (i = 1; i <= NF; i++) {
+            b[n++] = $i
+            if (n != 140) continue
+            n = 0
+            name = ""
+            for (k = 12; k < 140 && b[k]; k++) name = name sprintf("%c", b[k])
+            if (name == "/data/nvram/APCFG/APRDEB/WIFI") { key = "WIFI"; length_wanted = 514 }
+            else if (name == "/data/nvram/APCFG/APRDEB/BT_Addr") { key = "BT_Addr"; length_wanted = 66 }
+            else continue
+            start = le32(4)
+            size = le32(8)
+            if (seen[key]++ || size != length_wanted || start + size > max) exit 1
+            printf "%s %.0f %d\n", key, start, size
+        }
+    }
+    END { if (n || seen["WIFI"] != 1 || seen["BT_Addr"] != 1) exit 1 }
+' > "$tmp/index"
+while read -r name offset size; do
+    output="$tmp/records/$name"
+    dd if="$tmp/nvram" of="$output" bs=1 skip="$((erase + offset))" count="$size" 2>/dev/null
+    test "$(wc -c < "$output")" -eq "$size"
+    od -An -v -tu1 "$output" | awk -v size="$size" '
+        {
+            for (i = 1; i <= NF; i++, n++) {
+                if (n < size-2) sum = n % 2 ? xor(sum, $i) : (sum + $i) % 256
+                else if (n == size-2 && $i != 170 || n == size-1 && $i != sum) exit 1
+            }
+        }
+        END { if (n != size) exit 1 }
+    '
+done < "$tmp/index"
+if ! mv -T "$tmp/records" "$dest"; then
+    # Another caller may have published verified records while this one ran.
+    test -s "$dest/WIFI" && test -s "$dest/BT_Addr" || exit 1
+fi

@@ -1,0 +1,189 @@
+--- a/drivers/usb/musb/musb_core.h
++++ b/drivers/usb/musb/musb_core.h
+@@ -275,6 +275,8 @@
+  * struct musb - Driver instance data.
+  */
+ struct musb {
++	/* EP0 diagnostics, updated under the controller lock. */
++	u32 ep0_resets, ep0_irqs, ep0_setups, ep0_addresses;
+ 	/* device lock */
+ 	spinlock_t		lock;
+ 	spinlock_t		list_lock;	/* resume work list lock */
+--- a/drivers/usb/musb/mediatek.c
++++ b/drivers/usb/musb/mediatek.c
+@@ -50,6 +50,9 @@
+ 	struct clk_bulk_data clks[MTK_MUSB_CLKS_NUM];
+ 	enum usb_role role;
+ 	struct usb_role_switch *role_sw;
++	struct delayed_work ep0_sample;
++	unsigned long reset_at;
++	unsigned int sample_index;
+ };
+ 
+ static int mtk_musb_clks_get(struct mtk_glue *glue)
+@@ -146,6 +149,55 @@
+ 	return usb_role_switch_unregister(glue->role_sw);
+ }
+ 
++/* Only the diagnostic image includes these samples. The MT8516 uses flat
++ * endpoint registers and W1C interrupt status. Never drain or acknowledge EP0.
++ */
++static const unsigned int ep0_sample_ms[] = { 8, 32, 128, 384 };
++
++static void mtk_ep0_sample(struct work_struct *work)
++{
++	struct mtk_glue *glue = container_of(to_delayed_work(work),
++					     struct mtk_glue, ep0_sample);
++	struct musb *musb = glue->musb;
++	void __iomem *regs = musb->mregs;
++	void __iomem *ep0 = musb->endpoints[0].regs;
++	unsigned long flags, due, now;
++	u32 l1, mask;
++	u16 tx, txe, csr;
++	u8 count;
++
++	if (IS_ENABLED(CONFIG_PM) && pm_runtime_get_if_active(musb->controller) <= 0)
++		return;
++	spin_lock_irqsave(&musb->lock, flags);
++	/* A later reset can replace the sample while this work waits for the lock. */
++	if (glue->sample_index >= ARRAY_SIZE(ep0_sample_ms))
++		goto unlock;
++	now = jiffies;
++	due = glue->reset_at + msecs_to_jiffies(ep0_sample_ms[glue->sample_index]);
++	if (time_before(now, due))
++		goto requeue;
++
++	l1 = musb_readl(regs, USB_L1INTS);
++	mask = musb_readl(regs, USB_L1INTM);
++	tx = musb_readw(regs, MUSB_INTRTX);
++	txe = musb_readw(regs, MUSB_INTRTXE);
++	csr = musb_readw(ep0, MUSB_CSR0);
++	count = musb_readb(ep0, MUSB_COUNT0);
++	pr_info("musb-ep0 sample reset=%u ms=%u l1=%x mask=%x tx=%04x txe=%04x csr=%04x count=%u setups=%u\n",
++		musb->ep0_resets, jiffies_to_msecs(now - glue->reset_at), l1, mask,
++		tx, txe, csr, count, musb->ep0_setups);
++	if (++glue->sample_index >= ARRAY_SIZE(ep0_sample_ms))
++		goto unlock;
++	due = glue->reset_at + msecs_to_jiffies(ep0_sample_ms[glue->sample_index]);
++requeue:
++	mod_delayed_work(system_wq, &glue->ep0_sample,
++			 time_after(due, now) ? due - now : 0);
++unlock:
++	spin_unlock_irqrestore(&musb->lock, flags);
++	if (IS_ENABLED(CONFIG_PM))
++		pm_runtime_put(musb->controller);
++}
++
+ static irqreturn_t generic_interrupt(int irq, void *__hci)
+ {
+ 	unsigned long flags;
+@@ -161,6 +213,17 @@
+ 		/* ep0 FADDR must be 0 when (re)entering peripheral mode */
+ 		musb_ep_select(musb->mregs, 0);
+ 		musb_writeb(musb->mregs, MUSB_FADDR, 0);
++		if (++musb->ep0_resets <= 16) {
++			struct mtk_glue *glue = dev_get_drvdata(musb->controller->parent);
++
++			glue->reset_at = jiffies;
++			glue->sample_index = 0;
++			mod_delayed_work(system_wq, &glue->ep0_sample,
++					 msecs_to_jiffies(ep0_sample_ms[0]));
++			pr_info("musb-ep0 reset=%u power=%02x devctl=%02x\n",
++				musb->ep0_resets, musb_readb(musb->mregs, MUSB_POWER),
++				musb_readb(musb->mregs, MUSB_DEVCTL));
++		}
+ 	}
+ 
+ 	if (musb->int_usb || musb->int_tx || musb->int_rx)
+@@ -258,6 +321,7 @@
+ 	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
+ 	int ret;
+ 
++	INIT_DELAYED_WORK(&glue->ep0_sample, mtk_ep0_sample);
+ 	glue->musb = musb;
+ 	musb->phy = glue->phy;
+ 	musb->xceiv = glue->xceiv;
+@@ -283,6 +347,9 @@
+ 		goto err_phy_power_on;
+ 
+ 	phy_set_mode(glue->phy, glue->phy_mode);
++	dev_info(dev, "musb-ep0 clock rates main=%lu mcu=%lu univpll_input=%lu Hz\n",
++		 clk_get_rate(glue->clks[0].clk), clk_get_rate(glue->clks[1].clk),
++		 clk_get_rate(glue->clks[2].clk));
+ 
+ #if defined(CONFIG_USB_INVENTRA_DMA)
+ 	musb_writel(musb->mregs, MUSB_HSDMA_INTR,
+@@ -336,6 +403,7 @@
+ 	struct device *dev = musb->controller;
+ 	struct mtk_glue *glue = dev_get_drvdata(dev->parent);
+ 
++	disable_delayed_work_sync(&glue->ep0_sample);
+ 	mtk_otg_switch_exit(glue);
+ 	phy_power_off(glue->phy);
+ 	phy_exit(glue->phy);
+--- a/drivers/usb/musb/musb_gadget_ep0.c
++++ b/drivers/usb/musb/musb_gadget_ep0.c
+@@ -578,6 +578,11 @@
+ 	void __iomem		*regs = musb->control_ep->regs;
+ 
+ 	musb_read_fifo(&musb->endpoints[0], sizeof *req, (u8 *)req);
++	if (++musb->ep0_setups <= 32)
++		pr_info("musb-ep0 setup=%u type=%02x req=%02x value=%04x index=%04x len=%u\n",
++			musb->ep0_setups, req->bRequestType, req->bRequest,
++			le16_to_cpu(req->wValue), le16_to_cpu(req->wIndex),
++			le16_to_cpu(req->wLength));
+ 
+ 	/* NOTE:  earlier 2.6 versions changed setup packets to host
+ 	 * order, but now USB packets always stay in USB byte order.
+@@ -649,6 +654,10 @@
+ 	musb_ep_select(mbase, 0);	/* select ep0 */
+ 	csr = musb_readw(regs, MUSB_CSR0);
+ 	len = musb_readb(regs, MUSB_COUNT0);
++	if (++musb->ep0_irqs <= 48)
++		pr_info("musb-ep0 irq=%u stage=%s csr=%04x count=%u pending_address=%u\n",
++			musb->ep0_irqs, decode_ep0stage(musb->ep0_state),
++			csr, len, musb->set_address);
+ 
+ 	musb_dbg(musb, "csr %04x, count %d, ep0stage %s",
+ 			csr, len, decode_ep0stage(musb->ep0_state));
+@@ -723,6 +732,10 @@
+ 		if (musb->set_address) {
+ 			musb->set_address = false;
+ 			musb_writeb(mbase, MUSB_FADDR, musb->address);
++			if (++musb->ep0_addresses <= 16)
++				pr_info("musb-ep0 address=%u written=%u readback=%u\n",
++					musb->ep0_addresses, musb->address,
++					musb_readb(mbase, MUSB_FADDR));
+ 		}
+ 
+ 		/* enter test mode if needed (exit by reset) */
+--- a/drivers/usb/musb/musb_core.c
++++ b/drivers/usb/musb/musb_core.c
+@@ -1964,7 +1964,27 @@
+ }
+ static DEVICE_ATTR_WO(srp);
+ 
++static ssize_t ep0_counts_show(struct device *dev, struct device_attribute *attr,
++			       char *buf)
++{
++	struct musb *musb = dev_get_drvdata(dev);
++	unsigned long flags;
++	u32 resets, irqs, setups, addresses;
++
++	spin_lock_irqsave(&musb->lock, flags);
++	resets = musb->ep0_resets;
++	irqs = musb->ep0_irqs;
++	setups = musb->ep0_setups;
++	addresses = musb->ep0_addresses;
++	spin_unlock_irqrestore(&musb->lock, flags);
++
++	return sysfs_emit(buf, "resets=%u ep0_irqs=%u setups=%u addresses=%u\n",
++			  resets, irqs, setups, addresses);
++}
++static DEVICE_ATTR_RO(ep0_counts);
++
+ static struct attribute *musb_attrs[] = {
++	&dev_attr_ep0_counts.attr,
+ 	&dev_attr_mode.attr,
+ 	&dev_attr_vbus.attr,
+ 	&dev_attr_srp.attr,

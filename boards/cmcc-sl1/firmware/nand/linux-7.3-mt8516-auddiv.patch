@@ -1,0 +1,17 @@
+--- a/drivers/clk/mediatek/clk-mt8516.c
++++ b/drivers/clk/mediatek/clk-mt8516.c
+@@ -541,8 +541,13 @@
+ #define GATE_TOP4_I(_id, _name, _parent, _shift)			\
+ 	GATE_MTK(_id, _name, _parent, &top4_cg_regs, _shift, &mtk_clk_gate_ops_setclr_inv)
+ 
++/*
++ * CLK_AUDDIV_0 (0x44) is a plain read/write register that also holds the
++ * aud_i2sN_m_sel muxes; it has no set/clr aliases, so gates must use
++ * read-modify-write.
++ */
+ #define GATE_TOP5(_id, _name, _parent, _shift)				\
+-	GATE_MTK(_id, _name, _parent, &top5_cg_regs, _shift, &mtk_clk_gate_ops_setclr)
++	GATE_MTK(_id, _name, _parent, &top5_cg_regs, _shift, &mtk_clk_gate_ops_no_setclr)
+ 
+ static const struct mtk_gate top_clks[] = {
+ 	/* TOP1 */

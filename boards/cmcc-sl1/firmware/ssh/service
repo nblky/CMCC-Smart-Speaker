@@ -1,0 +1,29 @@
+#!/bin/sh
+set -eu
+# The owner can opt in for this boot. Keep the host identity on USRDATA.
+umask 077
+exec 9>/run/sl1-ssh.lock
+flock -x 9
+pidfile=/run/sl1-ssh.pid
+pid=$(cat "$pidfile" 2>/dev/null || :)
+running() {
+    [ -n "$pid" ] && [ "$(readlink "/proc/$pid/exe" 2>/dev/null)" = "$(readlink -f /usr/sbin/dropbear)" ]
+}
+case "${1:-}" in
+    start)
+        running && exit 0
+        [ -f /run/sl1-settings-ready ] || exit 1
+        dir=/run/sl1-config/dropbear
+        mkdir -p "$dir"
+        key=$dir/host_ed25519
+        if [ ! -s "$key" ]; then
+            rm -f "$key.new"
+            /usr/bin/dropbearkey -t ed25519 -f "$key.new" >/dev/null
+            mv "$key.new" "$key"
+        fi
+        /usr/sbin/dropbear -r "$key" -P "$pidfile" -p 22 9>&-
+        ;;
+    stop) if running; then kill "$pid"; fi ;;
+    status) running ;;
+    *) exit 2 ;;
+esac
