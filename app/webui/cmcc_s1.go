@@ -42,11 +42,12 @@ type s1RingSettings struct {
 	Brightness int    `json:"brightness"`
 	Volume     bool   `json:"volume"`
 	Boot       bool   `json:"boot"`
+	Standby    bool   `json:"standby"`
 	Idle       [3]int `json:"idle"`
 }
 
 var s1DefaultRing = s1RingSettings{
-	Enabled: true, Style: "level", Brightness: 100, Volume: true, Boot: true, Idle: [3]int{0, 0, 18},
+	Enabled: true, Style: "level", Brightness: 100, Volume: true, Boot: true, Standby: true, Idle: [3]int{0, 0, 18},
 }
 var s1AnalyzeMusic atomic.Bool
 
@@ -121,7 +122,7 @@ func setS1RingSetting(name, value string) error {
 	defer s1Ring.Unlock()
 	next := s1Ring.settings
 	switch name {
-	case "ring", "visualizer", "volume.ring", "bootanim":
+	case "ring", "visualizer", "volume.ring", "bootanim", "ring.standby":
 		if value != "on" && value != "off" {
 			return errors.New("expected on or off")
 		}
@@ -135,6 +136,8 @@ func setS1RingSetting(name, value string) error {
 			next.Volume = on
 		case "bootanim":
 			next.Boot = on
+		case "ring.standby":
+			next.Standby = on
 		}
 	case "ring.brightness":
 		brightness, err := strconv.Atoi(value)
@@ -290,6 +293,7 @@ func followS1Ring() {
 		}
 		s1Ring.voicePhase = phase
 		prefs := s1Ring.settings
+		playing := s1ReceiverPlaying.Load() || now.UnixNano() < s1HAMediaUntil.Load()
 		var lights [s1RingLEDs][3]int
 		switch {
 		case !prefs.Enabled:
@@ -300,7 +304,7 @@ func followS1Ring() {
 				frame[position] = [3]int{0, 24, 64}
 				frame[(position+s1RingLEDs-1)%s1RingLEDs] = [3]int{0, 8, 22}
 				lights = s1RingLightsByPWM(frame)
-			} else {
+			} else if prefs.Standby && !playing {
 				lights = s1VoiceLights(prefs.Idle, nil)
 			}
 		case phase != "":
@@ -310,7 +314,7 @@ func followS1Ring() {
 		case audio.MicMuted:
 			lights = s1VoiceLights([3]int{48, 0, 0}, nil)
 		default:
-			lights = s1IdleOrMusicLights(now, prefs, audio.MediaMuted)
+			lights = s1IdleOrMusicLights(now, prefs, playing, audio.MediaMuted)
 		}
 		for i := range lights {
 			for channel, value := range lights[i] {

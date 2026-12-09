@@ -338,6 +338,7 @@ api = async function (query, post) {
         for (const [feature, key, value, fallback, allowed] of [
           ["visualizer", "style", ring.style, "level", "level|spectrum"],
           ["ring", "brightness", String(ring.brightness), "100", "0-100"],
+          ["ring", "standby", ring.standby ? "on" : "off", "on", "on|off"],
           ["volume", "ring", ring.volume ? "on" : "off", "on", "on|off"],
         ]) settings.push({feature, key, value, default:fallback, allowed});
       }
@@ -894,7 +895,7 @@ if (onSetupAP) {
   if (!location.hash) history.replaceState(null, "", "#wifi");
 }
 const micDetail = el("p", "muted");
-const s1RingDefaults = {"visualizer.style":"level", "ring.brightness":"100", "volume.ring":"on"};
+const s1RingDefaults = {"visualizer.style":"level", "ring.brightness":"100", "ring.standby":"on", "volume.ring":"on"};
 if (s1Speaker) {
   SETUP_STEPS.splice(0, SETUP_STEPS.length, "welcome", "auth", "wifi", "name", "done");
   DEVICE_NAMES.push("dlna.name");
@@ -1401,13 +1402,15 @@ if (s1Speaker) {
   });
 
   const ringSettings = document.querySelector('#view-ring [data-switch="ring"]').closest(".card");
-  ringSettings.querySelector("[data-rows]").dataset.rows = "ring.brightness volume.ring svc:bootanim";
+  ringSettings.querySelector("[data-rows]").dataset.rows = "ring.brightness ring.standby volume.ring svc:bootanim";
   SETTINGS["ring.brightness"] = {unit:"%"};
   Object.assign(STRINGS.zh, {
     "feature.ring": "灯环",
     "lr.ring": "灯环",
     "ring.brightness": "亮度",
     "ring.brightness:help": "统一调节灯环各类灯效的亮度。",
+    "ring.standby": "待机灯",
+    "ring.standby:help": "暂停或停止播放时显示待机灯色。",
     "feature.bootanim": "启动动画",
     "feature.bootanim:help": "启动时青色灯段沿灯环转动。",
     "feature.visualizer": "音乐灯效",
@@ -1421,6 +1424,10 @@ if (s1Speaker) {
   });
   STRINGS.en["ring.brightness"] = "Brightness";
   STRINGS.de["ring.brightness"] = "Helligkeit";
+  STRINGS.en["ring.standby"] = "Standby light";
+  STRINGS.en["ring.standby:help"] = "Show the standby color when playback is paused or stopped.";
+  STRINGS.de["ring.standby"] = "Standby-Licht";
+  STRINGS.de["ring.standby:help"] = "Zeigt die Standby-Farbe bei pausierter oder gestoppter Wiedergabe.";
   every(120, () => view === "ring" && !document.hidden && isAdmin(), async () => {
     try {
       renderRing(await boardRequest("ring-frame", undefined, 2000));

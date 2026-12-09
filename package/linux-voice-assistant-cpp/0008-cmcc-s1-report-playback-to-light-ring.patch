@@ -1,0 +1,25 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+@@ -12,8 +12,10 @@
+ 
+ #include "api.pb.h"
+ #include "entities/ButtonEntity.h"
++#include "entities/MediaPlayerEntity.h"
+ #include "entities/NumberEntity.h"
+ #include "protocol/MessageRegistry.h"
++#include "sendspin/SendspinHub.h"
+ #include "util/Log.h"
+ 
+ namespace lva::app {
+@@ -168,6 +170,11 @@
+     if (now < next_poll) return;
+     next_poll = now + std::chrono::seconds(1);
+ 
++    const bool playing = sendspin_hub && sendspin_hub->IsActive()
++        ? sendspin_hub->IsGroupPlaying()
++        : (media_player_entity && media_player_entity->IsPlaying());
++    SendBoardCommand(playing ? "media_playing=on" : "media_playing=off");
++
+     std::ifstream input("/run/cmcc-ha-board.json");
+     if (!input) return;
+     auto latest = nlohmann::json::parse(input, nullptr, false);

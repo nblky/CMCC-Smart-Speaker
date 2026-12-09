@@ -10,11 +10,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const s1WakeChimeDisabled = "/run/cmcc-ha-wake-chime-off"
 const s1HABoardSocket = "/run/cmcc-ha-board.sock"
+
+var s1HAMediaUntil atomic.Int64
 
 type s1SoundSettings struct {
 	Operation bool `json:"operation"`
@@ -186,6 +189,13 @@ func s1HABoardCommand(name, value string) error {
 		return setS1RingSetting("visualizer", value)
 	case "speaker_bluetooth":
 		return setBluetoothPower(value == "on")
+	case "media_playing":
+		var deadline int64
+		if value == "on" {
+			deadline = time.Now().Add(2500 * time.Millisecond).UnixNano()
+		}
+		s1HAMediaUntil.Store(deadline)
+		return nil
 	case "operation_sounds", "startup_chime", "wake_chime":
 		return setS1Sound(name, value == "on")
 	default:

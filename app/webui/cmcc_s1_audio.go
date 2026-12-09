@@ -327,6 +327,7 @@ func startS1Audio() {
 	go followS1BluetoothVolume()
 	go listenS1Keys()
 	go followS1Ring()
+	go followS1ReceiverPlayback()
 	go listenS1Array()
 	go listenS1HABoard()
 	go publishS1HABoard()

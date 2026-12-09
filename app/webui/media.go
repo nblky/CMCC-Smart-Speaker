@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -17,6 +18,37 @@ import (
 
 const airplayBus = "org.gnome.ShairportSync"
 const remoteControl = airplayBus + ".RemoteControl"
+
+var s1ReceiverPlaying atomic.Bool
+
+// Keep receiver queries off the light ring's render loop. Metadata and
+// position requests are only needed by the management page.
+func followS1ReceiverPlayback() {
+	ticker := time.NewTicker(500 * time.Millisecond)
+	defer ticker.Stop()
+	for range ticker.C {
+		dlna := make(chan bool, 1)
+		go func() {
+			state, err := transportCall("GetTransportInfo")
+			dlna <- err == nil && (state.State == "PLAYING" || state.State == "TRANSITIONING")
+		}()
+		var airplay, bluetooth bool
+		if bus, err := dbus.SystemBus(); err == nil {
+			ctx, cancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
+			playing := make(chan bool, 1)
+			go func() { playing <- airplayStatus(ctx, bus).State == "playing" }()
+			player, _ := bluetoothPlayer(ctx, bus)
+			bluetooth = player.State == "playing"
+			if player.State == "ready" {
+				pcm, _ := s1BluetoothPlayback(ctx, bus, "")
+				bluetooth = pcm.running
+			}
+			airplay = <-playing
+			cancel()
+		}
+		s1ReceiverPlaying.Store(<-dlna || airplay || bluetooth)
+	}
+}
 
 type receiver struct {
 	State       string `json:"state"`

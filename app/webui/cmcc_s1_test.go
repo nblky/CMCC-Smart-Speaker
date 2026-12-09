@@ -160,6 +160,27 @@ func TestS1VoiceRingPhysicalPositions(t *testing.T) {
 	}
 }
 
+func TestS1StandbyRingUsesPlaybackState(t *testing.T) {
+	now := time.Now()
+	prefs := s1DefaultRing
+	dark := [s1RingLEDs][3]int{}
+	standby := s1VoiceLights(prefs.Idle, nil)
+	if lights := s1IdleOrMusicLights(now, prefs, false, false); lights != standby {
+		t.Fatal("paused or stopped playback did not show the standby color")
+	}
+	if lights := s1IdleOrMusicLights(now, prefs, true, false); lights != dark {
+		t.Fatal("disabled music effects fell back to standby while playing")
+	}
+	prefs.Visualizer = true
+	if lights := s1IdleOrMusicLights(now, prefs, true, false); lights != dark {
+		t.Fatal("quiet playback fell back to standby with music effects enabled")
+	}
+	prefs.Standby = false
+	if lights := s1IdleOrMusicLights(now, prefs, false, false); lights != dark {
+		t.Fatal("disabled standby setting lit the paused ring")
+	}
+}
+
 func TestS1WakeDirectionIgnoresSingleLateAngle(t *testing.T) {
 	now := time.Now()
 	var history s1DirectionHistory

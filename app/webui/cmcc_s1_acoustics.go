@@ -235,15 +235,21 @@ func listenS1Array() {
 	}
 }
 
-func s1IdleOrMusicLights(now time.Time, prefs s1RingSettings, mediaMuted bool) [s1RingLEDs][3]int {
+func s1IdleOrMusicLights(now time.Time, prefs s1RingSettings, playing, mediaMuted bool) [s1RingLEDs][3]int {
+	if !playing {
+		if prefs.Standby {
+			return s1VoiceLights(prefs.Idle, nil)
+		}
+		return [s1RingLEDs][3]int{}
+	}
 	if !prefs.Visualizer || mediaMuted {
-		return s1VoiceLights(prefs.Idle, nil)
+		return [s1RingLEDs][3]int{}
 	}
 	s1Array.Lock()
 	meter, at := s1Array.music, s1Array.musicAt
 	s1Array.Unlock()
 	if now.Sub(at) >= 250*time.Millisecond || meter.Power < 1e-7 {
-		return s1VoiceLights(prefs.Idle, nil)
+		return [s1RingLEDs][3]int{}
 	}
 	var lights [s1RingLEDs][3]int
 	if prefs.Style == "spectrum" {
