@@ -318,8 +318,11 @@ func startS1Audio() {
 			}
 		}
 	}()
-	if !s1Ring.bootAt.IsZero() && !playS1Prompt(s1StartupPrompt) {
-		finishS1StartupPrompt()
+	if !s1Ring.bootAt.IsZero() {
+		if !playS1Prompt(s1StartupPrompt) {
+			finishS1StartupPrompt()
+		}
+		go provisionS1AtBoot()
 	}
 	go listenS1Volume()
 	go followS1AirPlayVolume()

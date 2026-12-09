@@ -7,9 +7,12 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
+
+	"cmcc-sl1/webui/internal/s1upgrade"
 )
 
 const setupAddr = "192.168.76.1"
@@ -22,6 +25,28 @@ var s1Provision struct {
 	networks []map[string]any
 	result   string
 	deadline *time.Timer
+}
+
+func provisionS1AtBoot() {
+	if configDir != "/run/sl1-config" || !s1upgrade.KernelOption("root=ubi0:rootfs") {
+		return
+	}
+	profile := filepath.Join(configDir, "wpa.conf")
+	if strings.Contains(read(profile), "network={") {
+		return
+	}
+	for range 20 {
+		if exists("/run/sl1-bt/ready") {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if strings.Contains(read(profile), "network={") {
+		return
+	}
+	if err := startS1Provisioning(); err != nil {
+		log.Printf("S1 initial provisioning: %v", err)
+	}
 }
 
 func setupClient(r *http.Request) bool {
