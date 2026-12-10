@@ -37,8 +37,9 @@ static int sl1_hci_event(struct hci_dev *hdev, struct sk_buff *skb)
 		struct hci_rp_read_local_commands rp;
 	} __packed *evt = (void *)skb->data;
 
-	/* This MT8167 ROM accepts LE Set Scan Enable but omits its capability
-	 * bit. Linux uses that bit to enable advertising reports during init.
+	/* This MT8167 ROM omits the LE Set Scan Enable and LE Create
+	 * Connection bits. Linux uses them to enable the advertising reports
+	 * and legacy LE Connection Complete events, including incoming links.
 	 */
 	if (test_bit(HCI_INIT, &hdev->flags) &&
 	    hdev->manufacturer == 0x46 && hdev->hci_rev == 0x1352 &&
@@ -46,7 +47,7 @@ static int sl1_hci_event(struct hci_dev *hdev, struct sk_buff *skb)
 	    evt->hdr.evt == HCI_EV_CMD_COMPLETE &&
 	    evt->complete.opcode == cpu_to_le16(HCI_OP_READ_LOCAL_COMMANDS) &&
 	    !evt->rp.status)
-		evt->rp.commands[26] |= BIT(3);
+		evt->rp.commands[26] |= BIT(3) | BIT(4);
 
 	return hci_recv_frame(hdev, skb);
 }
@@ -256,7 +257,8 @@ static int sl1_hci_send(struct hci_dev *hdev, struct sk_buff *skb)
 	if (!READ_ONCE(bt->active))
 		return -ENETDOWN;
 	skb_queue_tail(&bt->queue, skb);
-	mod_delayed_work(system_wq, &bt->work, 0);
+	/* The polling paths use schedule_delayed_work on the same queue. */
+	mod_delayed_work(system_percpu_wq, &bt->work, 0);
 	return 0;
 }
 

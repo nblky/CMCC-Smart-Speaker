@@ -43,21 +43,25 @@ func TestS1VolumeKeysUseBoundariesBetweenWebPercentages(t *testing.T) {
 }
 
 func TestS1LongPressThresholds(t *testing.T) {
+	savedModel := model
+	t.Cleanup(func() { model = savedModel })
+	model = "CMCC-S1"
 	for _, test := range []struct {
-		code uint16
-		hold time.Duration
+		code   uint16
+		hold   time.Duration
+		action uint16
 	}{
-		{s1KeyPlayPause, 3500 * time.Millisecond},
-		{s1KeyPhone, 6 * time.Second},
-		{s1KeyMicMute, 8 * time.Second},
+		{s1KeyPlayPause, 3500 * time.Millisecond, s1KeyPlayPause | s1KeyHoldFlag},
+		{s1KeyPhone, 6 * time.Second, speakerKeyProvision},
+		{s1KeyMicMute, 8 * time.Second, s1KeyMicMute | s1KeyHoldFlag},
 	} {
 		contact := s1KeyContact{best: test.code, held: test.hold - time.Millisecond}
 		if got := contact.key(); got != test.code {
 			t.Fatalf("key %d below threshold: got %d", test.code, got)
 		}
 		contact.held = test.hold
-		if got := contact.key(); got != test.code|s1KeyHoldFlag {
-			t.Fatalf("key %d at threshold: got %d", test.code, got)
+		if got := contact.key(); got != test.action {
+			t.Fatalf("key %d at threshold: got %d, want %d", test.code, got, test.action)
 		}
 	}
 }

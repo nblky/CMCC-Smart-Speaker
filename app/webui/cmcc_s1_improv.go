@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"sync"
 	"time"
@@ -216,7 +217,7 @@ func startS1Improv() error {
 	s.Lock()
 	s.armTimeout()
 	s.Unlock()
-	log.Print("S1 Improv BLE authorization window opened")
+	log.Printf("%s Improv BLE authorization window opened", model)
 	return nil
 }
 
@@ -237,7 +238,21 @@ func (s *improvSession) register() error {
 		return err
 	}
 	if powered.Value() != true {
-		return errors.New("Bluetooth is off")
+		if model != "CMCC-SL1" {
+			return errors.New("Bluetooth is off")
+		}
+		if err := adapter.CallWithContext(ctx, dbusProperties+".Set", 0, "org.bluez.Adapter1", "Powered", dbus.MakeVariant(true)).Err; err != nil {
+			return fmt.Errorf("power Bluetooth for Improv: %w", err)
+		}
+		defer func() {
+			if !s.advertised {
+				restoreCtx, restoreCancel := context.WithTimeout(context.Background(), 4*time.Second)
+				defer restoreCancel()
+				if err := adapter.CallWithContext(restoreCtx, dbusProperties+".Set", 0, "org.bluez.Adapter1", "Powered", dbus.MakeVariant(false)).Err; err != nil {
+					log.Printf("%s Bluetooth power restore: %v", model, err)
+				}
+			}
+		}()
 	}
 	if err := adapter.CallWithContext(ctx, "org.bluez.GattManager1.RegisterApplication", 0, improvRoot, improvProperties{}).Err; err != nil {
 		return err

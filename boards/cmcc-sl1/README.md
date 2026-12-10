@@ -28,7 +28,7 @@ make -j2 firmware BOARD=cmcc-sl1 JOBS=8
 
 USRDATA 的现有 `useradata` 卷保存 Wi-Fi、面板设置、蓝牙配对和 HA 首选项。USB NCM 管理地址为 `http://192.168.77.1/`。首次从 NAND 启动且没有 Wi-Fi 配置时，设备尝试发布 `SL1-Souds-XXXX` 热点和 Improv via BLE。可从 USB 管理页的 `#wifi` 再次选择「开启配网模式」。连接热点后打开 `http://192.168.76.1/`。HA 手机配网经由 Improv，HA Assist 语音连接经由 ESPHome 原生 API 的 TCP 6053。Sendspin 使用 TCP 8928。
 
-S1 与 SL1 的音量键短按调节主音量，播放／暂停键短按控制播放、长按 3.5 秒切换蓝牙，麦克风键短按切换静音、长按 8 秒恢复自制固件的初始设置。长按动作在松开时执行。SL1 的重置范围为 USRDATA 中的 `cmcc-sl1-settings`。S1 中间的电话键短按唤醒、长按 6 秒配网。SL1 可通过 USB 管理页的 `#wifi` 开启配网。
+音量键短按调节主音量。播放／暂停键短按控制播放，长按 3.5 秒并松开切换蓝牙。静音／休眠键短按切换麦克风静音，长按 6 秒并松开进入配网。进入配网时若蓝牙处于关闭状态，设备会开启它以提供两分钟的 Improv via BLE 配网窗口。在 Home Assistant 手机 App 的「设置 → 设备与服务」查看新发现的 `SL1-Souds-XXXX`，提交 2.4 GHz Wi-Fi 凭据。 [Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
 
 ## A/B 网页升级
 

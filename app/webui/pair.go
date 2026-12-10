@@ -166,6 +166,19 @@ func toggleS1BluetoothPower() error {
 }
 
 func applyBluetoothPower(enabled, wasEnabled bool) error {
+	if model == "CMCC-SL1" {
+		power := "off"
+		if enabled {
+			power = "on"
+		}
+		if _, err := command(12, "bluetoothctl", "power", power); err != nil {
+			return fmt.Errorf("set SL1 Bluetooth power %s: %w", power, err)
+		}
+		if !enabled {
+			stopS1Improv()
+		}
+		return nil
+	}
 	arg := "down"
 	if enabled {
 		arg = "up"

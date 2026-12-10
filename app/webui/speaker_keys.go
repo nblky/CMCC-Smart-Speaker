@@ -40,6 +40,7 @@ const (
 	s1KeyDirectionTail        = 180 * time.Millisecond
 	sl1VolumeCueDirectionHold = 760 * time.Millisecond
 	s1KeyMinHold              = 55 * time.Millisecond
+	speakerKeyProvision       = 1 << 14
 	s1KeyHoldFlag             = 1 << 15
 )
 
@@ -80,10 +81,14 @@ func speakerKeyGesture(code uint16, held time.Duration) uint16 {
 		}
 	case s1KeyPhone:
 		if held >= 6*time.Second {
-			return code | s1KeyHoldFlag
+			return speakerKeyProvision
 		}
 	case s1KeyMicMute:
-		if held >= 8*time.Second {
+		if model == "CMCC-SL1" {
+			if held >= 6*time.Second {
+				return speakerKeyProvision
+			}
+		} else if held >= 8*time.Second {
 			return code | s1KeyHoldFlag
 		}
 	}
@@ -238,7 +243,7 @@ func handleSpeakerKey(code uint16) {
 		err = sendS1VoiceControl("CMCC_WAKE")
 	case s1KeyPlayPause | s1KeyHoldFlag:
 		err = toggleS1BluetoothPower()
-	case s1KeyPhone | s1KeyHoldFlag:
+	case speakerKeyProvision:
 		err = startS1Provisioning()
 	case s1KeyMicMute | s1KeyHoldFlag:
 		err = requestSpeakerFactoryReset()

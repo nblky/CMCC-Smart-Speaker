@@ -8,6 +8,9 @@ import (
 )
 
 func TestSL1KeyRelease(t *testing.T) {
+	savedModel := model
+	t.Cleanup(func() { model = savedModel })
+	model = "CMCC-SL1"
 	pressed := make(map[uint16]time.Duration)
 	for _, item := range []struct {
 		event s1KeyEvent
@@ -18,11 +21,32 @@ func TestSL1KeyRelease(t *testing.T) {
 		{s1KeyEvent{2 * time.Second, s1KeyVolumeUp, 1}, 0},
 		{s1KeyEvent{3 * time.Second, s1KeyVolumeUp, 0}, s1KeyVolumeUp},
 		{s1KeyEvent{5 * time.Second, s1KeyMicMute, 2}, 0},
-		{s1KeyEvent{9 * time.Second, s1KeyMicMute, 0}, s1KeyMicMute | s1KeyHoldFlag},
+		{s1KeyEvent{9 * time.Second, s1KeyMicMute, 0}, speakerKeyProvision},
 		{s1KeyEvent{10 * time.Second, s1KeyMicMute, 0}, 0},
 	} {
 		if got := discreteKey(pressed, item.event); got != item.want {
 			t.Fatalf("%v: got %d want %d", item.event, got, item.want)
+		}
+	}
+}
+
+func TestSL1HoldThresholds(t *testing.T) {
+	savedModel := model
+	t.Cleanup(func() { model = savedModel })
+	model = "CMCC-SL1"
+	for _, tc := range []struct {
+		key  uint16
+		held time.Duration
+		want uint16
+	}{
+		{s1KeyMicMute, 5999 * time.Millisecond, s1KeyMicMute},
+		{s1KeyMicMute, 6 * time.Second, speakerKeyProvision},
+		{s1KeyMicMute, 9 * time.Second, speakerKeyProvision},
+		{s1KeyPlayPause, 3499 * time.Millisecond, s1KeyPlayPause},
+		{s1KeyPlayPause, 3500 * time.Millisecond, s1KeyPlayPause | s1KeyHoldFlag},
+	} {
+		if got := speakerKeyGesture(tc.key, tc.held); got != tc.want {
+			t.Errorf("held key %d for %s: got %d, want %d", tc.key, tc.held, got, tc.want)
 		}
 	}
 }
