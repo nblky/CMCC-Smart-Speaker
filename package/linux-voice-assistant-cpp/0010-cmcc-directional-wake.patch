@@ -1,0 +1,622 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+index aff45b4..53f56b3 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "app/Application.h"
+ #include "app/Signals.h"
++#include "audio/AudioCapture.h"
+ #include "audio/MicroWakeWord.h"
+ #include "audio/OpenWakeWord.h"
+ #include "audio/OpenWakeWordFeatures.h"
+@@ -165,7 +166,7 @@ void Application::LoadWakeModels() {
+ }
+ 
+ void Application::StartWakeDetection() {
+-    wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob) {
++    auto dispatch = [this](const std::string& model_id, float prob, int beam) {
+         if (model_id == "stop") {
+             LVA_LOGD("wake", "stop word detected prob=%.3f", prob);
+             satellite->OnStopDetected();
+@@ -200,8 +201,17 @@ void Application::StartWakeDetection() {
+                  "id=%s prob=%.3f",
+                  model_id.c_str(), prob);
+ 
+-        satellite->OnWakeDetected(model_id, prob);
++        satellite->OnWakeDetected(model_id, prob, beam);
++    };
++    wakeword_engine->SetDetectionCallback([dispatch](const std::string& id, float prob) {
++        dispatch(id, prob, -1);
+     });
++    if (audio_capture->WakeBeam(0)) {
++        satellite->SetSpeechBeamHandler([this](int beam) { audio_capture->SelectSpeechBeam(beam); });
++        wakeword_engine->SetArrayWake(*audio_capture, [dispatch](int beam) {
++            dispatch(lva::audio::WakeWordEngine::kFactoryModelId, 1.0f, beam);
++        });
++    }
+ 
+     linear_wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob) {
+         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/ArrayBeamformer.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/ArrayBeamformer.h
+new file mode 100644
+index 0000000..b9d7cd6
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/ArrayBeamformer.h
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <span>
++
++namespace lva::audio {
++
++// Cardinal beams in clockwise order, using the DOA convention (0 = +Y).
++// All beams share the same latency so their PCM covers the same wake phrase.
++class ArrayBeamformer {
++   public:
++    static constexpr unsigned kBeams = 4;
++    static constexpr unsigned kMaxMics = 6;
++    static constexpr unsigned kFrameSamples = 160;
++    using Point = std::array<float, 2>;
++    using Frame = std::array<std::int16_t, kFrameSamples>;
++    using Beams = std::array<Frame, kBeams>;
++
++    bool Configure(std::span<const Point> microphones) {
++        channels_ = 0;
++        Reset();
++        if (microphones.size() != 4 && microphones.size() != 6) return false;
++        constexpr std::array<Point, kBeams> bearings{{{0, 1}, {1, 0}, {0, -1}, {-1, 0}}};
++        Point center{};
++        for (const auto& mic : microphones) {
++            if (!std::isfinite(mic[0]) || !std::isfinite(mic[1])) return false;
++            center[0] += mic[0] / microphones.size();
++            center[1] += mic[1] / microphones.size();
++        }
++        for (unsigned beam = 0; beam < kBeams; ++beam) {
++            for (unsigned ch = 0; ch < microphones.size(); ++ch) {
++                const auto& mic = microphones[ch];
++                const auto& bearing = bearings[beam];
++                const float projection = (mic[0] - center[0]) * bearing[0] +
++                                         (mic[1] - center[1]) * bearing[1];
++                const float delay = kLatency + projection * (16000.0f / 343.0f);
++                if (!(delay >= 0 && delay < kHistory - 1)) return false;
++                const auto whole = static_cast<unsigned>(delay);
++                delays_[beam][ch] = {whole, delay - whole};
++            }
++        }
++        channels_ = microphones.size();
++        return true;
++    }
++
++    bool Ready() const { return channels_ != 0; }
++
++    void Reset() {
++        history_ = {};
++        next_ = 0;
++    }
++
++    void Process(const std::int16_t* pcm, unsigned stride, Beams& output) {
++        for (unsigned i = 0; i < kFrameSamples; ++i) {
++            for (unsigned ch = 0; ch < channels_; ++ch)
++                history_[ch][next_] = pcm[i * stride + ch];
++
++            for (unsigned beam = 0; beam < kBeams; ++beam) {
++                float sum = 0;
++                for (unsigned ch = 0; ch < channels_; ++ch) {
++                    const Delay& delay = delays_[beam][ch];
++                    const unsigned index = (next_ - delay.whole) & (kHistory - 1);
++                    const float newer = history_[ch][index];
++                    const float older = history_[ch][(index - 1) & (kHistory - 1)];
++                    sum += newer + delay.fraction * (older - newer);
++                }
++                output[beam][i] = static_cast<std::int16_t>(std::clamp(
++                    std::lround(sum / channels_), -32768L, 32767L));
++            }
++            next_ = (next_ + 1) & (kHistory - 1);
++        }
++    }
++
++   private:
++    static constexpr unsigned kHistory = 32;
++    static constexpr float kLatency = 12;  // 0.75 ms at 16 kHz
++    struct Delay { unsigned whole; float fraction; };
++    std::array<std::array<Delay, kMaxMics>, kBeams> delays_{};
++    std::array<std::array<float, kHistory>, kMaxMics> history_{};
++    unsigned channels_ = 0;
++    unsigned next_ = 0;
++};
++
++}  // namespace lva::audio
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+index a982464..f4efdca 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -1,3 +1,6 @@
++#include <fstream>
++#include <nlohmann/json.hpp>
++#include <sys/stat.h>
+ #include "audio/AudioCapture.h"
+ 
+ #include <algorithm>
+@@ -30,7 +33,11 @@ constexpr const char* kStreamName  = "wake-word capture";
+ }  // namespace
+ 
+ AudioCapture::AudioCapture(const Options& opts, PcmRingBuffer& ring)
+-    : opts_(opts), ring_(ring) {}
++    : opts_(opts), ring_(ring) {
++    if (opts_.reference_activity && !opts_.afe) {
++        for (auto& ring : wake_beams_) ring = std::make_unique<PcmRingBuffer>(4096);
++    }
++}
+ 
+ void AudioCapture::AddTap(PcmRingBuffer& ring) {
+     if (running_.load(std::memory_order_relaxed)) {
+@@ -377,6 +384,23 @@ void AudioCapture::ThreadLoopAlsa() {
+     const unsigned mic_ch   = opts_.mic_channel;
+     bool reset_frontend = true;
+     bool frontend_failed = false;
++    ArrayBeamformer array;
++    ArrayBeamformer::Beams beam_audio{}, beam_wake{};
++    std::array<std::unique_ptr<WebRtcProcessor>, ArrayBeamformer::kBeams> beam_processors;
++    constexpr char geometry_path[] = "/run/cmcc-mic-geometry.json";
++    struct stat geometry_stat{};
++    unsigned geometry_poll = 0;
++    unsigned beam_epoch = BeamEpoch();
++    auto set_beam_ready = [&](bool ready) {
++        if (ready != bool(beam_epoch & 1)) {
++            beam_epoch_.store(++beam_epoch, std::memory_order_release);
++            array.Reset();
++            for (auto& processor : beam_processors) {
++                if (processor) processor->ResetCaptureGain();
++            }
++        }
++    };
++
+     unsigned reference_hold = 0;
+     sockaddr_un array_address{};
+     int array_fd = -1;
+@@ -434,6 +458,7 @@ void AudioCapture::ThreadLoopAlsa() {
+         }
+ 
+         if (mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) {
++            set_beam_ready(false);
+             reset_frontend = true;
+             continue;
+         }
+@@ -453,14 +478,24 @@ void AudioCapture::ThreadLoopAlsa() {
+         }
+ 
+         if (opts_.reference_activity && have_ref) {
+-            // PCM measures all sources routed to the amplifier, including
+-            // AirPlay, DLNA and Bluetooth, regardless of who owns playback.
+-            const bool signal = std::any_of(ref.begin(), ref.end(), [](int16_t sample) {
+-                return sample > 16 || sample < -16;
+-            });
++            // Measure AC power across the reference frame. The SL1's
++            // analog ADC can exceed 16 counts even with the output idle.
++            // Keep the existing hangover for gaps inside local playback.
++            std::int64_t sum = 0;
++            std::int64_t squares = 0;
++            for (const std::int64_t sample : ref) {
++                sum += sample;
++                squares += sample * sample;
++            }
++            const auto size = static_cast<std::int64_t>(ref.size());
++            const auto power = size * squares - sum * sum;
++            const bool signal = power > size * size * 40 * 40;
++            const bool reference_was_active = reference_hold > 0;
+             if (signal) reference_hold = 25;
+             else if (reference_hold > 0) --reference_hold;
+             processor_->SetReferenceActive(reference_hold > 0);
++            if (reference_was_active != (reference_hold > 0))
++                LVA_LOGD(kTag, "playback reference %s", reference_hold ? "active" : "idle");
+         }
+         if (array_fd >= 0) {
+             sendto(array_fd, il.data(), il.size() * sizeof(il.front()),
+@@ -500,9 +535,51 @@ void AudioCapture::ThreadLoopAlsa() {
+             continue;
+         }
+ 
+-        if (reset_frontend) processor_->ResetCaptureGain();
++        if (WakeBeam(0) && geometry_poll++ % 100 == 0) {
++            struct stat current{};
++            if (stat(geometry_path, &current) != 0) {
++                if (array.Ready()) {
++                    set_beam_ready(false);
++                    array = {};
++                    geometry_stat = {};
++                }
++            } else if (current.st_ino != geometry_stat.st_ino ||
++                       current.st_mtim.tv_sec != geometry_stat.st_mtim.tv_sec ||
++                       current.st_mtim.tv_nsec != geometry_stat.st_mtim.tv_nsec) {
++                geometry_stat = current;
++                set_beam_ready(false);
++                std::ifstream input(geometry_path);
++                auto geometry = nlohmann::json::parse(input, nullptr, false);
++                array = {};
++                if (geometry.is_array() && geometry.size() == nch - 2) {
++                    try {
++                        const auto positions = geometry.get<std::vector<ArrayBeamformer::Point>>();
++                        array.Configure(positions);
++                    } catch (const nlohmann::json::exception&) {}
++                }
++                LVA_LOGI(kTag, "array beamforming %s", array.Ready() ? "ready (four bearings)" : "awaiting microphone calibration");
++            }
++        }
++
++        if (reset_frontend) {
++            set_beam_ready(false);
++            processor_->ResetCaptureGain();
++        }
+         reset_frontend = false;
+         const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
++        set_beam_ready(array.Ready() && !processed.playback_active);
++        if (beam_epoch & 1) {
++            array.Process(il.data(), nch, beam_audio);
++            for (unsigned beam = 0; beam < ArrayBeamformer::kBeams; ++beam) {
++                auto& beam_processor = beam_processors[beam];
++                if (!beam_processor) {
++                    beam_processor = std::make_unique<WebRtcProcessor>(noise_level, false);
++                } else {
++                    beam_processor->SetNoiseLevel(noise_level);
++                }
++                beam_processor->ProcessCapture(beam_audio[beam], beam_wake[beam], {}, {});
++            }
++        }
+         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
+             afe_reset_requested_.load(std::memory_order_acquire)) continue;
+ 
+@@ -513,15 +590,26 @@ void AudioCapture::ThreadLoopAlsa() {
+                 tap->Write(linear_wake_frame.data(), linear_wake_frame.size());
+             }
+         }
+-        PublishSpeech(mic.data(), period);
++        const auto selected = speech_beam_.load(std::memory_order_relaxed);
++        const auto* speech = mic.data();
++        if (beam_epoch & 1) {
++            for (unsigned beam = 0; beam < ArrayBeamformer::kBeams; ++beam) {
++                if (WakeBeam(beam)->FreeSpace() >= period)
++                    WakeBeam(beam)->Write(beam_wake[beam].data(), period);
++            }
++            if (selected >= 0 && selected < static_cast<int>(ArrayBeamformer::kBeams))
++                speech = beam_audio[selected].data();
++        }
++        PublishSpeech(speech, period);
+         if (record_test_frame) {
+-            test_capture_->Append(il.data(), wake.data(), mic.data(),
++            test_capture_->Append(il.data(), wake.data(), speech,
+                                   processed.linear_valid ? linear_wake_frame.data() : nullptr,
+                                   noise_level, processed.wake_gain, processed.speech_gain,
+                                   gap_before, processed.playback_active, -1);
+         }
+     }
+ 
++    set_beam_ready(false);
+     if (array_fd >= 0) close(array_fd);
+     if (opts_.reference_activity && processor_) processor_->SetReferenceActive(false);
+     if (test_capture_) test_capture_->Seal();
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
+index 58f1dd3..23b40c8 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
+@@ -13,6 +13,8 @@
+ 
+ #include <tr_afe/Frontend.h>
+ 
++#include "audio/ArrayBeamformer.h"
++
+ namespace lva::audio {
+ 
+ class PcmRingBuffer;
+@@ -65,6 +67,10 @@ class AudioCapture {
+     // Linear-AEC output; only while AEC is active.
+     void AddLinearWakeTap(PcmRingBuffer& ring);
+ 
++    PcmRingBuffer* WakeBeam(unsigned beam) const { return wake_beams_[beam].get(); }
++    unsigned BeamEpoch() const { return beam_epoch_.load(std::memory_order_acquire); }
++    void SelectSpeechBeam(int beam) { speech_beam_.store(beam, std::memory_order_relaxed); }
++
+     void SetProcessor(WebRtcProcessor* processor);
+     void SetAfeNoiseLevel(int noise);
+     void ResetAfeOnNextFrame();
+@@ -96,6 +102,9 @@ class AudioCapture {
+     std::vector<PcmRingBuffer*> taps_;
+     std::vector<PcmRingBuffer*> wake_taps_;
+     std::vector<PcmRingBuffer*> linear_wake_taps_;
++    std::array<std::unique_ptr<PcmRingBuffer>, ArrayBeamformer::kBeams> wake_beams_;
++    std::atomic<unsigned> beam_epoch_{0};  // Odd only while beam PCM is available.
++    std::atomic<int> speech_beam_{-1};
+     WebRtcProcessor*         processor_ = nullptr;
+     std::unique_ptr<WebRtcProcessor> bypass_processor_;
+     std::unique_ptr<tr_afe::Frontend> frontend_;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+index 3eb6e22..3a76174 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -1,4 +1,5 @@
+ #include "audio/WakeWordEngine.h"
++#include "audio/AudioCapture.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -80,6 +81,11 @@ class FactoryWake {
+         }
+     }
+ 
++    void Reset() {
++        buffered_ = 0;
++        reset_pending_ = true;
++    }
++
+     bool Process(const std::int16_t* samples, std::size_t count) {
+         if (fd_ < 0) return false;
+         const auto now = std::chrono::steady_clock::now();
+@@ -191,6 +197,11 @@ void WakeWordEngine::SetDetectionCallback(DetectionCallback cb) {
+     on_detected_ = std::move(cb);
+ }
+ 
++void WakeWordEngine::SetArrayWake(AudioCapture& capture, std::function<void(int)> callback) {
++    array_capture_ = &capture;
++    on_beam_detected_ = std::move(callback);
++}
++
+ bool WakeWordEngine::Start() {
+     if (running_.load(std::memory_order_relaxed)) return true;
+     if (models_.empty() && open_models_.empty() && !factory_available_) {
+@@ -237,11 +248,59 @@ void WakeWordEngine::ThreadLoop() {
+     }
+ 
+     std::optional<FactoryWake> factory;
++    std::array<std::optional<FactoryWake>, ArrayBeamformer::kBeams> beam_detectors;
++    std::array<std::int16_t, kPopSamples> beam_samples;
++    unsigned epoch = 0;
++    std::chrono::steady_clock::time_point primary_detection{};
++    auto dispatch = [&](int beam) {
++        if (!FactoryModelActive()) return;
++        if (beam < 0) LVA_LOGI(kTag, "factory wake detected: %s", kFactoryModelId);
++        else LVA_LOGI(kTag, "factory wake detected: %s beam=%d", kFactoryModelId, beam * 90);
++        total_detections_.fetch_add(1, std::memory_order_relaxed);
++        if (on_beam_detected_) {
++            on_beam_detected_(beam);
++        } else {
++            std::lock_guard<std::mutex> lk(cb_mtx_);
++            if (on_detected_) on_detected_(kFactoryModelId, 1.0f);
++        }
++    };
+     while (!stop_requested_.load(std::memory_order_relaxed)) {
+         if (FactoryModelActive()) {
+             if (!factory) factory.emplace();
+         } else if (factory) {
+             factory.reset();
++            for (auto& detector : beam_detectors) detector.reset();
++            primary_detection = {};
++        }
++
++        const unsigned current_epoch = array_capture_ ? array_capture_->BeamEpoch() : 0;
++        if (array_capture_ && array_capture_->WakeBeam(0)) {
++            int detected = -1;
++            for (unsigned beam = 0; beam < ArrayBeamformer::kBeams; ++beam) {
++                auto& detector = beam_detectors[beam];
++                auto* input = array_capture_->WakeBeam(beam);
++                if (epoch != current_epoch || input->Size() >= input->Capacity() - 160) {
++                    auto discard = input->Size();
++                    while (discard) {
++                        const auto count = input->Read(beam_samples.data(), std::min(discard, beam_samples.size()));
++                        if (!count) break;
++                        discard -= count;
++                    }
++                    if (detector) detector->Reset();
++                    continue;
++                }
++                const auto count = input->Read(beam_samples.data(), beam_samples.size());
++                if (factory && (current_epoch & 1) && count > 0) {
++                    if (!detector) detector.emplace();
++                    if (detector->Process(beam_samples.data(), count) && detected < 0)
++                        detected = static_cast<int>(beam);
++                }
++            }
++            epoch = current_epoch;
++            if (detected >= 0 && array_capture_->BeamEpoch() == current_epoch) {
++                primary_detection = {};
++                try { dispatch(detected); } catch (...) {}
++            }
+         }
+         if (models_changed_) {
+             std::lock_guard<std::mutex> lk(models_mtx_);
+@@ -255,22 +314,22 @@ void WakeWordEngine::ThreadLoop() {
+             }
+         }
+ 
++        constexpr auto no_detection = std::chrono::steady_clock::time_point{};
++        const auto now = std::chrono::steady_clock::now();
+         const std::size_t got = ring_.Read(chunk.data(), chunk.size());
++        if (factory && got && factory->Process(chunk.data(), got) && primary_detection == no_detection)
++            primary_detection = now;
++        // Give the directional detector time to finish the same utterance.
++        if (primary_detection != no_detection &&
++            (!(current_epoch & 1) || now - primary_detection >= std::chrono::milliseconds(120))) {
++            primary_detection = {};
++            try { dispatch(-1); } catch (...) {}
++        }
+         if (got == 0) {
+             std::this_thread::sleep_for(kIdleSleep);
+             continue;
+         }
+ 
+-        if (factory && factory->Process(chunk.data(), got) && FactoryModelActive()) {
+-            LVA_LOGI(kTag, "factory wake detected: %s", kFactoryModelId);
+-            total_detections_.fetch_add(1, std::memory_order_relaxed);
+-            std::lock_guard<std::mutex> lk(cb_mtx_);
+-            if (on_detected_) {
+-                try { on_detected_(kFactoryModelId, 1.0f); }
+-                catch (...) {}
+-            }
+-        }
+-
+         if (!active_micro.empty() && features_) {
+             feature_buf.clear();
+             const std::size_t frames =
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
+index 9aa8c0e..5cf8568 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
+@@ -11,6 +11,7 @@
+ 
+ namespace lva::audio {
+ 
++class AudioCapture;
+ class MicroFeatures;
+ class MicroWakeWord;
+ class OpenWakeWord;
+@@ -44,6 +45,7 @@ class WakeWordEngine {
+     void SetActiveOpenModels(std::vector<std::shared_ptr<OpenWakeWord>> new_models);
+ 
+     void SetDetectionCallback(DetectionCallback cb);
++    void SetArrayWake(AudioCapture& capture, std::function<void(int)> callback);
+ 
+     bool Start();
+     void Stop();
+@@ -67,6 +69,8 @@ class WakeWordEngine {
+     void ThreadLoop();
+ 
+     PcmRingBuffer&  ring_;
++    AudioCapture* array_capture_ = nullptr;
++    std::function<void(int)> on_beam_detected_;
+     const bool factory_available_;
+     std::atomic<bool> factory_active_{false};
+     std::unique_ptr<MicroFeatures> features_;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+index 8d2c8ba..a5abe8a 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -110,16 +110,15 @@ bool Satellite::IsIdle() const {
+            (!local_.tts || !local_.tts->Busy());
+ }
+ 
+-void Satellite::OnWakeDetected(const std::string& model_id, float prob) {
++void Satellite::OnWakeDetected(const std::string& model_id, float prob, int beam) {
+     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
+     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+         std::chrono::steady_clock::now().time_since_epoch()).count();
+     if (now_ns < refractory_until_ns_.load(std::memory_order_relaxed)) {
+         return;  // fast-path drop on ww-engine thread
+     }
+-    pending_wake_data_.model_id = model_id;
+-    pending_wake_data_.prob     = prob;
+-    pending_wake_.store(true, std::memory_order_release);
++    std::lock_guard<std::mutex> lock(pending_wake_mutex_);
++    if (!pending_wake_) pending_wake_ = PendingWake{model_id, prob, beam};
+ }
+ 
+ void Satellite::OnStopDetected() {
+@@ -273,7 +272,7 @@ std::string Satellite::WakeWordPhraseFor(const std::string& model_id) const {
+     return model_id;
+ }
+ 
+-void Satellite::StartPipeline(const std::string& wake_word_phrase) {
++void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
+     const auto now = std::chrono::steady_clock::now();
+     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+@@ -313,6 +312,7 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase) {
+     LVA_LOGI(kTag, "starting voice pipeline (wake='%s')",
+              wake_word_phrase.c_str());
+     active_wake_phrase_ = wake_word_phrase;
++    if (select_speech_beam_) select_speech_beam_(beam);
+ 
+     refractory_until_ns_.store(now_ns + 2'000'000'000LL,
+                                std::memory_order_relaxed);
+@@ -442,6 +442,7 @@ void Satellite::PumpAudioToHa() {
+ }
+ 
+ void Satellite::StopAudioStreaming() {
++    if (select_speech_beam_) select_speech_beam_(-1);
+     if (!is_streaming_audio_) return;
+     is_streaming_audio_ = false;
+     ha_user_speaking_ = false;
+@@ -895,11 +896,12 @@ void Satellite::OnVoiceEvent(
+ 
+ void Satellite::OnLoopTick() {
+     PollWakeConfiguration();
+-    if (pending_wake_.load(std::memory_order_acquire)) {
+-        const PendingWake snap = pending_wake_data_;
+-        pending_wake_.store(false, std::memory_order_relaxed);
+-        StartPipeline(WakeWordPhraseFor(snap.model_id));
++    std::optional<PendingWake> wake;
++    {
++        std::lock_guard<std::mutex> lock(pending_wake_mutex_);
++        wake.swap(pending_wake_);
+     }
++    if (wake) StartPipeline(WakeWordPhraseFor(wake->model_id), wake->beam);
+ 
+     if (pending_stop_.exchange(false, std::memory_order_acq_rel)) {
+         ProcessStopDetected();
+@@ -1018,7 +1020,10 @@ void Satellite::OnMicMuted() {
+     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
+     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;
+     const bool was_local_listening = local_phase_ == LocalPhase::kListening;
+-    pending_wake_.store(false, std::memory_order_release);
++    {
++        std::lock_guard<std::mutex> lock(pending_wake_mutex_);
++        pending_wake_.reset();
++    }
+     pending_stop_.store(false, std::memory_order_release);
+     StopAudioStreaming();
+     continue_conversation_ = false;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+index 3529664..92761f2 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -5,6 +5,7 @@
+ #include <chrono>
+ #include <cstdint>
+ #include <functional>
++#include <mutex>
+ #include <future>
+ #include <memory>
+ #include <optional>
+@@ -45,7 +46,8 @@ class Satellite {
+     Satellite(const Satellite&)            = delete;
+     Satellite& operator=(const Satellite&) = delete;
+ 
+-    void OnWakeDetected(const std::string& model_id, float prob);
++    void OnWakeDetected(const std::string& model_id, float prob, int beam = -1);
++    void SetSpeechBeamHandler(std::function<void(int)> handler) { select_speech_beam_ = std::move(handler); }
+ 
+     void OnStopDetected();
+ 
+@@ -74,7 +76,7 @@ class Satellite {
+     bool IsIdle() const;
+ 
+    private:
+-    void StartPipeline(const std::string& wake_word_phrase);
++    void StartPipeline(const std::string& wake_word_phrase, int beam = -1);
+     void OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played = false);
+     std::string WakeWordPhraseFor(const std::string& model_id) const;
+     void StopAudioStreaming();
+@@ -131,6 +133,7 @@ class Satellite {
+     struct PendingWake {
+         std::string model_id;
+         float       prob = 0.0f;
++        int         beam = -1;
+     };
+ 
+     lva::audio::IAudioPlayer* music_player_;
+@@ -140,8 +143,9 @@ class Satellite {
+     lva::audio::WakeWordEngine& engine_;
+     lva::audio::IAudioPlayer*   announce_player_ = nullptr;
+ 
+-    std::atomic<bool> pending_wake_{false};
+-    PendingWake       pending_wake_data_;
++    std::mutex pending_wake_mutex_;
++    std::optional<PendingWake> pending_wake_;
++    std::function<void(int)> select_speech_beam_;
+ 
+     std::atomic<bool> pending_stop_{false};
+ 

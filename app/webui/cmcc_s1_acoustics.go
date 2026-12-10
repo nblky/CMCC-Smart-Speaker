@@ -16,7 +16,8 @@ import (
 )
 
 const (
-	s1ArraySocket = "/run/cmcc-ha-data/array.sock"
+	s1ArraySocket     = "/run/cmcc-ha-data/array.sock"
+	arrayGeometryFile = "cmcc-mic-geometry.json"
 
 	s1ArrayPeriod = 160
 
@@ -116,6 +117,28 @@ func (h *s1DirectionHistory) direction(now time.Time) (float64, bool) {
 	return math.Mod(bestAngle+360, 360), true
 }
 
+// Physical coordinates in the order used by S1's position calibration.
+var s1MicPositions = [4][2]float64{{0, .035}, {.035, 0}, {0, -.035}, {-.035, 0}}
+
+func publishArrayGeometry(profile s1AcousticProfile) {
+	var positions [][2]float64
+	if model == "CMCC-SL1" {
+		if axes, ready := sl1Geometry(profile.Axes); ready {
+			positions = axes[:]
+		}
+	} else if validS1Orientation(profile.Orientation) {
+		ordered := [4][2]float64{}
+		for side, channel := range profile.Orientation {
+			ordered[channel] = s1MicPositions[side]
+		}
+		positions = ordered[:]
+	}
+	data, _ := json.Marshal(positions)
+	if err := saveSettingAt("/run", arrayGeometryFile, data); err != nil {
+		fmt.Fprintln(os.Stderr, "voice array geometry:", err)
+	}
+}
+
 func listenS1Array() {
 	if err := os.MkdirAll("/run/cmcc-ha-data", 0755); err != nil {
 		return
@@ -135,12 +158,13 @@ func listenS1Array() {
 	if data, err := os.ReadFile(configDir + "/acoustics.json"); err == nil {
 		_ = json.Unmarshal(data, &s1Array.profile)
 	}
+	publishArrayGeometry(s1Array.profile)
 	s1Array.Unlock()
 	stride, mics := arrayStride(), arrayMicCount()
 	ref := stride - 2
 	frame := make([]byte, s1ArrayPeriod*stride*2)
 	samples := make([]int16, len(frame)/2)
-	positions := [][2]float64{{0, .035}, {.035, 0}, {0, -.035}, {-.035, 0}}
+	positions := s1MicPositions[:]
 	analysis := make([]int16, 0, 4*s1ArrayPeriod*mics)
 	filtered := make([]int16, cap(analysis))
 	var lastAxes [6][2]float64
@@ -390,6 +414,7 @@ func saveS1Acoustics(profile s1AcousticProfile) error {
 		return err
 	}
 	s1Array.profile = profile
+	publishArrayGeometry(profile)
 	s1Array.directions = s1DirectionHistory{}
 	return nil
 }
