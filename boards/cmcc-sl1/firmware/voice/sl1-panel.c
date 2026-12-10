@@ -450,12 +450,14 @@ int main(int argc, char **argv)
         prompt("startup_ring");
         startup_prompt_active = player > 0;
     }
+#ifndef CMCC_USER_EQ
     FILE *saved = fopen("/run/sl1-receiver-settings/speaker.eq", "r");
     if (saved) {
         char line[96];
         if (fgets(line, sizeof(line), saved)) load_trims(line, true);
         fclose(saved);
     }
+#endif
     publish_media();
     if (!muted) start_voice();
     while (!stopping) {

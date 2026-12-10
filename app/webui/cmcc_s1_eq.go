@@ -142,6 +142,14 @@ func loadS1EQ() {
 	}
 	s1EQAvailable = true
 	s1EQ = s1FactoryEQ()
+	if exists(userEQPlugin) {
+		// These firmware versions keep the codec at the stock tuning.
+		if err := applyS1EQ(s1EQ); err != nil {
+			log.Printf("S1 factory EQ: %v", err)
+			s1EQAvailable = false
+		}
+		return
+	}
 	if data, err := os.ReadFile(filepath.Join(configDir, s1EQFile)); err == nil {
 		var saved s1EQSettings
 		if json.Unmarshal(data, &saved) == nil && saved.valid() {

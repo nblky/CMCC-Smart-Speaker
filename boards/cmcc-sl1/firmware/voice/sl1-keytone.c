@@ -12,6 +12,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include "../media/sl1-speaker.h"
+#ifdef CMCC_USER_EQ
+#include "user-eq.h"
+#endif
 #define ROOT "/opt/sl1-voice"
 enum { FRAMES = 441, CHUNK = FRAMES * 2, MAX_SAMPLES = 44100 * 2 };
 static int16_t tone[MAX_SAMPLES];
@@ -59,6 +62,10 @@ int main(int argc, char **argv)
     double scale = 0;
     struct speaker speaker;
     speaker_init(&speaker);
+#ifdef CMCC_USER_EQ
+    struct user_eq eq;
+    eq_init(&eq, 44100);
+#endif
     int paused = 0, phase = 0;
     while (idle < 150) {
         struct stream_event events[16];
@@ -101,13 +108,25 @@ int main(int argc, char **argv)
         else if (closed && !pause) break;
         else idle++;
         if (pause) pause--;
-        if (music) speaker_update(&speaker, FRAMES);
+        if (music) {
+            speaker_update(&speaker, FRAMES);
+#ifdef CMCC_USER_EQ
+            eq_update(&eq, FRAMES);
+#endif
+        }
         for (int i = 0; i < CHUNK; ++i) {
             if (!(i & 1)) {
                 scale += delta;
                 if (music) speaker_frame(&speaker);
             }
-            double sample = music ? speaker_sample(&speaker, i & 1, frame[i]) : 0;
+            double sample = 0;
+            if (music) {
+                sample = frame[i];
+#ifdef CMCC_USER_EQ
+                sample = eq_sample(&eq, i & 1, sample);
+#endif
+                sample = speaker_sample(&speaker, i & 1, sample);
+            }
             if (finish) sample *= (FRAMES - i / 2 - 1.0) / FRAMES;
             if (pos < length) {
                 sample += tone[pos++] * scale;

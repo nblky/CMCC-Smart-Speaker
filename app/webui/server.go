@@ -206,7 +206,7 @@ func state() map[string]any {
 	return map[string]any{"model": model, "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
 		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/sl1-bt/ready"),
 		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": exists("/opt/sl1-voice/bin/sl1-aec"), "calibrated": exists("/run/sl1-cal/front") && exists("/run/sl1-cal/right"),
-		"ringLights": ringLights, "songs": tracks, "used": used, "quota": quota, "settingsPersistent": configDir != runtimeDir, "ringRGB": rgb, "audio": audio, "speakerEQ": speakerEQ}
+		"ringLights": ringLights, "songs": tracks, "used": used, "quota": quota, "settingsPersistent": configDir != runtimeDir, "ringRGB": rgb, "audio": audio, "speakerEQ": speakerEQ, "userEQ": currentUserEQ()}
 }
 func upload(r *http.Request) error {
 	mediaMu.Lock()
@@ -726,7 +726,13 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		stopPairWindow()
 	case "bt-answer":
 		err = answerPair(in)
+	case "user-eq":
+		result, err = setUserEQ(in.Name, in.ID, in.Value)
 	case "speaker-eq":
+		if userEQReady {
+			fail(w, 409, "use user-eq for the ten-band equalizer")
+			return
+		}
 		if in.Value == nil {
 			fail(w, 400, "EQ gain required")
 			return
@@ -951,6 +957,9 @@ func main() {
 	webAuth, err = loadLogin(configDir)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if sharedVoiceBoard() {
+		loadUserEQ()
 	}
 	if model == "CMCC-S1" {
 		loadS1EQ()

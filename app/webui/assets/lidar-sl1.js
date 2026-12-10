@@ -169,7 +169,8 @@ const sl1FactoryBands = [
   {slot: 7, hz: 3000, db: 1.5, q: 1.5},
 ];
 function hasSpeakerTrims(panel) {
-  const bands = s1Speaker ? panel?.bands : sl1FactoryBands;
+  if (sharedVoice) return !!panel?.hz?.length && panel.hz.length === panel.halfDB?.length;
+  const bands = sl1FactoryBands;
   return Number.isInteger(panel?.eqMode) && !!bands?.length && panel.peq?.length === bands.length;
 }
 async function playTrack(id) {
@@ -188,7 +189,7 @@ async function boardStats() {
     snapshot(),
     boardRequest("telemetry", {}),
   ]);
-  const speakerTuning = s1Speaker ? s.speakerEQ : s.panel;
+  const speakerTuning = sharedVoice ? s.userEQ : s.panel;
   if (revision === tuningRevision && !tuningWrites) renderSpeakerTuning(speakerTuning);
   if (sharedVoice) {
     $("temps").closest(".card").hidden = !metrics.temps.length;
@@ -231,8 +232,7 @@ async function boardStats() {
     media: s.media,
     ring: sl1Buildroot && performance.now() - liveSL1FrameAt < 2000
       ? liveSL1Frame : s.ringLights || [s.led.map(Number)],
-    rails: (metrics.rails || []).map(rail => rail.source === "regulator"
-      ? {...rail, name: rail.name + " · " + t("sl1.voltageSetting")} : rail),
+    rails: metrics.rails || [],
   };
 }
 async function boardNetwork() {
@@ -1879,20 +1879,19 @@ if (sharedVoice) {
   $("vc-listen").before(micCard);
 }
 
-STRINGS.zh["sl1.voltageSetting"] = "稳压器设定值";
-STRINGS.en["sl1.voltageSetting"] = "regulator setting";
-STRINGS.de["sl1.voltageSetting"] = "Regler-Sollwert";
 if (sl1Buildroot) {
-  const voltageNote = el("p", "note");
-  voltageNote.dataset.i18n = "sl1.voltageNote";
-  STRINGS.zh["sl1.voltageNote"] = "当前内核未提供输入电压实时读数。";
-  STRINGS.en["sl1.voltageNote"] = "The kernel provides no live input voltage reading.";
-  STRINGS.de["sl1.voltageNote"] = "Der Kernel liefert keinen Messwert für die Eingangsspannung.";
-  $("rails").after(voltageNote);
   const upstreamRails = renderRails;
   renderRails = function(rails) {
-    upstreamRails(rails);
-    voltageNote.hidden = rails.some(rail => rail.source !== "regulator");
+    upstreamRails(rails.filter(rail => !["nominal", "input"].includes(rail.source)));
+    function append(label, value) {
+      const row = el("div");
+      row.append(el("dt", "", t(label)), el("dd", "", value));
+      $("rails").append(row);
+    }
+    const amp = rails.find(rail => rail.source === "nominal" && rail.name === "sl1-speaker-5v");
+    if (amp) append("sl1.ampSupply", (amp.mv / 1000) + " V");
+    const input = rails.find(rail => rail.source === "input");
+    append("sl1.inputSupply", input ? fix(input.mv / 1000, 3) + " V" : t("sl1.noVoltage"));
   };
 }
 const macTerm = el("dt");
@@ -1913,20 +1912,19 @@ tuningCard.id = "speaker-equalizer";
 tuningCard.classList.add("first");
 tuningCard.querySelector("[data-switch=dsp]").replaceWith(eqSwitch);
 const profiles = el("div", "eq-profiles");
-function profileButton(key, value) {
+const eqProfiles = new Map();
+for (const id of sharedVoice ? ["factory","vocal","pop","rock","soft","custom"] : ["factory","custom"]) {
   const button = el("button");
   button.type = "button";
-  button.dataset.i18n = key;
-  button.onclick = () => setTuning("profile", value);
+  button.dataset.i18n = "eq." + id;
+  button.onclick = () => sharedVoice ? setTuning("profile", undefined, id) : setTuning("profile", Number(id === "custom"));
+  eqProfiles.set(id, button);
   profiles.append(button);
-  return button;
 }
-const factoryProfile = profileButton("sl1.eqFactory", 0);
-const customProfile = profileButton("sl1.eqCustom", 1);
 const eqBank = el("div", "eq-bank");
 const eqScale = el("div", "eq-scale");
 eqScale.setAttribute("aria-hidden", "true");
-const maxBandDb = s1Speaker ? 15 : 20;
+const maxBandDb = sharedVoice ? 15 : 20;
 const minBandDb = -maxBandDb;
 const gainTop = db => ((maxBandDb - db) / (maxBandDb - minBandDb) * 100) + "%";
 eqBank.style.setProperty("--zero-position", gainTop(0));
@@ -1945,7 +1943,7 @@ function addEQFaders(bands) {
     const gain = el("output");
     const rail = el("span", "eq-rail");
     const input = el("input");
-    Object.assign(input, {type:"range", min:minBandDb, max:maxBandDb, step:s1Speaker ? 0.1 : 0.5, value:band.db});
+    Object.assign(input, {type:"range", min:minBandDb, max:maxBandDb, step:0.5, value:band.db});
     input.id = "eq-" + band.hz;
     input.setAttribute("aria-orientation", "vertical");
     input.setAttribute("aria-label", freq);
@@ -1958,7 +1956,7 @@ function addEQFaders(bands) {
     };
     input.oninput = () => {
       paint();
-      scheduleTuning("gain" + band.slot, Math.round(Number(input.value) * (s1Speaker ? 10 : 2)));
+      scheduleTuning(sharedVoice ? "band" : "gain" + band.slot, Math.round(Number(input.value) * 2), String(band.hz));
     };
     input.onchange = flushTuning;
     const label = el("span", "eq-freq", freq.split(" ")[0]);
@@ -1970,7 +1968,7 @@ function addEQFaders(bands) {
     faders.push({band, index:bands.indexOf(band), input, paint});
   }
 }
-if (!s1Speaker) addEQFaders(sl1FactoryBands);
+if (!sharedVoice) addEQFaders(sl1FactoryBands);
 const tuningFooter = el("div", "eq-footer");
 tuningFooter.append(resetTrims);
 tuningCard.append(profiles, eqBank, tuningFooter);
@@ -1981,31 +1979,33 @@ let tuningQueue = Promise.resolve();
 function renderSpeakerTuning(panel) {
   lastTuning = panel;
   const available = hasSpeakerTrims(panel);
-  if (s1Speaker && available && !faders.length) addEQFaders(panel.bands);
-  if (s1Speaker) eqBank.hidden = !available;
-  const on = available && !!(panel.eqMode & 1);
-  const custom = available && !!(panel.eqMode & 2);
+  if (sharedVoice && available && !faders.length)
+    addEQFaders(panel.hz.map(hz => ({hz, db:0})));
+  eqBank.hidden = !available;
+  const on = available && (sharedVoice ? panel.enabled : !!(panel.eqMode & 1));
+  const profile = sharedVoice ? panel?.profile : (panel?.eqMode & 2) ? "custom" : "factory";
   eqSwitch.disabled = !available || !isAdmin();
   eqSwitch.setAttribute("aria-checked", String(on));
-  factoryProfile.setAttribute("aria-pressed", String(available && !custom));
-  customProfile.setAttribute("aria-pressed", String(custom));
-  factoryProfile.disabled = customProfile.disabled = !on || !isAdmin();
+  for (const [id, button] of eqProfiles) {
+    button.setAttribute("aria-pressed", String(available && profile === id));
+    button.disabled = !on || !isAdmin();
+  }
   resetTrims.hidden = !available || !isAdmin();
-  resetTrims.disabled = !on || (!custom && !panel?.peq?.some(Boolean) && !panel?.eq?.some(Boolean));
+  resetTrims.disabled = !on;
   for (const {band, index, input, paint} of faders) {
     input.disabled = !on || !isAdmin();
-    if (pendingTuning?.name === "gain" + band.slot) continue;
-    input.value = band.db + (custom ? panel.peq[index] : 0);
+    if (!available || pendingTuning?.id === String(band.hz)) continue;
+    input.value = sharedVoice ? panel.halfDB[index] / 2 : band.db + (profile === "custom" ? panel.peq[index] : 0);
     paint();
   }
 }
-function setTuning(name, value) {
+function setTuning(name, value, id) {
   if (pendingTuning) flushTuning();
   tuningWrites++;
   tuningRevision++;
   tuningQueue = tuningQueue.then(async () => {
     try {
-      lastTuning = await boardRequest("speaker-eq", {name, value});
+      lastTuning = await boardRequest(sharedVoice ? "user-eq" : "speaker-eq", {name, value, id});
     } catch (err) { toast(err.message); }
     finally {
       tuningWrites--;
@@ -2020,24 +2020,24 @@ function flushTuning() {
   clearTimeout(tuningTimer);
   tuningTimer = null;
   if (!pendingTuning) return;
-  const {name, value} = pendingTuning;
+  const {name, value, id} = pendingTuning;
   pendingTuning = null;
-  setTuning(name, value);
+  setTuning(name, value, id);
 }
-function scheduleTuning(name, value) {
-  if (pendingTuning && pendingTuning.name !== name) flushTuning();
-  pendingTuning = {name, value};
+function scheduleTuning(name, value, id) {
+  if (pendingTuning && pendingTuning.id !== id) flushTuning();
+  pendingTuning = {name, value, id};
   if (!tuningTimer) tuningTimer = setTimeout(flushTuning, 120);
 }
 eqSwitch.onclick = () => setTuning("enabled", eqSwitch.getAttribute("aria-checked") === "true" ? 0 : 1);
-function resetSpeakerTuning() { return setTuning("factory", 0); }
+function resetSpeakerTuning() { return setTuning(sharedVoice ? "reset" : "factory", 0); }
 renderSpeakerTuning(null);
 
 // The board reports whether its speaker EQ is available.
 const upstreamServicePill = svcPill;
 svcPill = function (id, name, enabled, running) {
   if (name !== "dsp") return upstreamServicePill(id, name, enabled, running);
-  const eqOn = running && !!(lastTuning?.eqMode & 1);
+  const eqOn = running && (sharedVoice ? lastTuning?.enabled : !!(lastTuning?.eqMode & 1));
   const label = t(eqOn ? "sl1.eqReady" : running ? "com.off" : "sl1.eqUnavailable");
   setTile("t-dsp", label, eqOn ? "on" : "");
   $(id).textContent = label;
@@ -2091,9 +2091,16 @@ micTile.onkeydown = (event) => {
 for (const [key, en, zh] of [
   ["snd.flat", "Reset custom EQ", "重置自定义"],
   ["feature.dsp", s1Speaker ? "CMCC-S1 equalizer" : "Speaker equalizer", s1Speaker ? "CMCC-S1 扬声器均衡器" : "扬声器均衡器"],
-  ["sl1.eqFactory", "Factory", "原厂"],
-  ["sl1.eqCustom", "Custom", "自定义"],
-  ["snd.dspNote", s1Speaker ? "Factory CMCC-S1 curve from the NTP8810 48 kHz coefficients. Custom band gain: −15 to +15 dB." : "Band gain: −20 to +20 dB, in 0.5 dB steps.", s1Speaker ? "原厂曲线使用 CMCC-S1 的 NTP8810 48 kHz 系数。自定义频段增益范围为 −15 至 +15 dB。" : "各频点可调 −20 至 +20 dB，每格 0.5 dB。"],
+  ["eq.factory", "Factory", "原厂"],
+  ["eq.vocal", "Vocals", "人声"],
+  ["eq.pop", "Pop", "流行"],
+  ["eq.rock", "Rock", "摇滚"],
+  ["eq.soft", "Soft", "柔和"],
+  ["eq.custom", "Custom", "自定义"],
+  ["sl1.ampSupply", "Amplifier supply (nominal)", "功放标称供电"],
+  ["sl1.inputSupply", "Input voltage", "输入电压"],
+  ["sl1.noVoltage", "No measurement available", "暂无实测值"],
+  ["snd.dspNote", sharedVoice ? "Adjust ten bands over the factory tuning, from −15 to +15 dB. Choose Factory for 0 dB on every band." : "Band gain: −20 to +20 dB.", sharedVoice ? "十段增益叠加在本机原厂调音上，每段可调 −15 至 +15 dB。选择「原厂」时十段均为 0 dB。" : "各频点可调 −20 至 +20 dB。"],
   ["sl1.eqReady", "Ready", "就绪"],
   ["sl1.eqUnavailable", "EQ unavailable", "均衡器不可用"],
   ["feature.voice", "Microphones", "麦克风"],

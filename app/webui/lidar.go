@@ -232,8 +232,19 @@ func telemetry() map[string]any {
 	if model == "CMCC-SL1" {
 		regulators, _ := filepath.Glob("/sys/class/regulator/regulator.*")
 		for _, regulator := range regulators {
-			if uv, ok := readNumber(regulator + "/microvolts").(int64); ok && uv > 0 {
-				rails = append(rails, map[string]any{"name": read(regulator + "/name"), "mv": float64(uv) / 1000, "source": "regulator"})
+			if name := read(regulator + "/name"); name == "sl1-speaker-5v" {
+				if uv, ok := readNumber(regulator + "/microvolts").(int64); ok && uv > 0 {
+					rails = append(rails, map[string]any{"name": name, "mv": float64(uv) / 1000, "source": "nominal"})
+				}
+			}
+		}
+		supplies, _ := filepath.Glob("/sys/class/power_supply/*")
+		for _, supply := range supplies {
+			kind := read(supply + "/type")
+			if kind == "Mains" || kind == "USB" || strings.HasPrefix(kind, "USB_") {
+				if uv, ok := readNumber(supply + "/voltage_now").(int64); ok {
+					rails = append(rails, map[string]any{"name": filepath.Base(supply), "mv": float64(uv) / 1000, "source": "input"})
+				}
 			}
 		}
 	}

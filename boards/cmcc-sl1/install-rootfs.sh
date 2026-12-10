@@ -17,7 +17,7 @@ done
 install -m 755 "$fw/webui/provision-ap" "$root/opt/sl1-web/"
 install -m 755 "$fw/voice/play-pause" "$root/opt/sl1-voice/"
 # Buildroot's system ALSA runtime resolves both panel programs and the EQ plugin.
-for name in sl1-panel sl1-keytone; do "$cc" -Os "$fw/voice/$name.c" -lm -o "$root/usr/bin/$name"; done
+for name in sl1-panel sl1-keytone; do "$cc" -Os -DCMCC_USER_EQ -I"$BR2_EXTERNAL_CMCC_SPEAKER_PATH/app/webui/pcm" "$fw/voice/$name.c" -lm -o "$root/usr/bin/$name"; done
 "$cc" -Os -shared -fPIC -DPIC "$fw/media/pcm-sl1media.c" -lasound -lm -o "$root/usr/lib/alsa-lib/libasound_module_pcm_sl1media.so"
 export PKG_CONFIG_SYSROOT_DIR="$STAGING_DIR" PKG_CONFIG_LIBDIR="$STAGING_DIR/usr/lib/pkgconfig"
 "$cc" -Os "$fw/airplay/sl1-airplay-keys.c" $("$HOST_DIR/bin/pkg-config" --cflags --libs gio-2.0) -lm -o "$root/usr/bin/sl1-airplay-keys"
