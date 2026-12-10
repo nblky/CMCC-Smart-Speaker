@@ -14,7 +14,7 @@ make BOARD=mini-s1 ram-image
 
 Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB 页、128 B OOB 和 128 KiB 擦除块与原厂读数相符。NAND 适配还需要 X1830 SFC 控制器驱动，以及原厂 UBI 的只读验证。
 
-芯片这一面的白色七针连接器及圆形测试点无引脚标注。启动选择信号的走线待核对。
+白色七针连接器通过线束接到独立 Micro-USB 小板的 `CN2`。小板丝印为 `RNS_MINI S1_USB_AI-V1.0`。照片可见 Micro-USB 插座、连接器和固定孔。两端的引脚功能及启动选择信号的走线待测。主板另一面与触摸板粘合。
 
 ## Micro-USB 验证
 
