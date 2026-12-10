@@ -246,3 +246,31 @@ func TestS1SpeechTakesPriorityOverVolumePrompts(t *testing.T) {
 		}
 	}
 }
+
+func TestS1DirectionSuppressesKeyNoiseAndRecovers(t *testing.T) {
+	now := time.Now()
+	var history s1DirectionHistory
+	for i := range 3 {
+		history.add(s1DirectionFrame{at: now.Add(time.Duration(i-3) * 40 * time.Millisecond), power: 1, angle: 90, valid: true})
+	}
+	if _, ok := history.direction(now); !ok {
+		t.Fatal("missing direction before key press")
+	}
+	deadline := now.Add(s1KeyDirectionTail)
+	history.suppressUntil(deadline)
+	for i := range 3 {
+		history.add(s1DirectionFrame{at: now.Add(time.Duration(i) * 40 * time.Millisecond), power: 10, angle: 90, valid: true})
+	}
+	if _, ok := history.direction(now.Add(100 * time.Millisecond)); ok {
+		t.Fatal("published a direction during the key guard")
+	}
+	if _, ok := history.direction(deadline); ok {
+		t.Fatal("reused old or inhibited direction samples after the key guard")
+	}
+	for i := range 3 {
+		history.add(s1DirectionFrame{at: deadline.Add(time.Duration(i) * 40 * time.Millisecond), power: 1, angle: 270, valid: true})
+	}
+	if angle, ok := history.direction(deadline.Add(120 * time.Millisecond)); !ok || angle != 270 {
+		t.Fatalf("direction after key guard = %.0f°, valid %v, want 270°", angle, ok)
+	}
+}

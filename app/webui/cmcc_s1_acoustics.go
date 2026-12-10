@@ -21,7 +21,8 @@ const (
 
 	s1ArrayPeriod = 160
 
-	s1DirectionAge = 1100 * time.Millisecond
+	s1DirectionAge          = 1100 * time.Millisecond
+	s1DirectionPlaybackTail = 180 * time.Millisecond
 )
 
 // SL1 measures its front/right baselines on the installed six-channel array.
@@ -65,16 +66,41 @@ type s1DirectionFrame struct {
 
 // Keep more than 1.1 seconds of 40 ms estimates without allocating on capture.
 type s1DirectionHistory struct {
-	frames [32]s1DirectionFrame
-	next   int
+	frames       [32]s1DirectionFrame
+	next         int
+	blockedUntil time.Time
+}
+
+func (h *s1DirectionHistory) clear() {
+	clear(h.frames[:])
+	h.next = 0
+}
+
+func (h *s1DirectionHistory) suppressUntil(until time.Time) {
+	if until.After(h.blockedUntil) {
+		h.clear()
+		h.blockedUntil = until
+	}
+}
+
+func suppressSpeakerDirection(duration time.Duration) {
+	s1Array.Lock()
+	s1Array.directions.suppressUntil(time.Now().Add(duration))
+	s1Array.Unlock()
 }
 
 func (h *s1DirectionHistory) add(frame s1DirectionFrame) {
+	if frame.at.Before(h.blockedUntil) {
+		return
+	}
 	h.frames[h.next] = frame
 	h.next = (h.next + 1) % len(h.frames)
 }
 
 func (h *s1DirectionHistory) direction(now time.Time) (float64, bool) {
+	if now.Before(h.blockedUntil) {
+		return 0, false
+	}
 	var peak float64
 	for _, frame := range h.frames {
 		if now.Sub(frame.at) < s1DirectionAge {
@@ -170,7 +196,7 @@ func listenS1Array() {
 	var lastAxes [6][2]float64
 	analysisOrder := [4]int{-1, -1, -1, -1}
 	var analysisPower float64
-	var audioPresent bool
+	var playbackUntil time.Time
 	var playback [acoustics.PlaybackFrames][2]int16
 	var playbackCount int
 	for {
@@ -186,14 +212,29 @@ func listenS1Array() {
 		}
 		now := time.Now()
 		var powers [6]float64
+		var referenceSum, referenceSquares [2]int64
 		framePower := powers[:mics]
 		for row := 0; row < len(samples); row += stride {
 			for channel := range framePower {
 				sample := float64(samples[row+channel]) / 32768
 				framePower[channel] += sample * sample
 			}
+			for channel := range referenceSum {
+				sample := int64(samples[row+ref+channel])
+				referenceSum[channel] += sample
+				referenceSquares[channel] += sample * sample
+			}
+		}
+		for channel, sum := range referenceSum {
+			// The SL1 analog playback ADC has a nonzero floor. Detect AC
+			// energy in each lane independently to preserve stereo cues.
+			const threshold = 40 * s1ArrayPeriod
+			if s1ArrayPeriod*referenceSquares[channel]-sum*sum > threshold*threshold {
+				playbackUntil = now.Add(s1DirectionPlaybackTail)
+			}
 		}
 		s1Array.Lock()
+		directionBlocked := now.Before(s1Array.directions.blockedUntil) || now.Before(playbackUntil)
 		gap := now.Sub(s1Array.last) > 120*time.Millisecond
 		order := s1Array.profile.Orientation
 		channels := order[:]
@@ -207,11 +248,14 @@ func listenS1Array() {
 		}
 		if gap || order != analysisOrder || axes != lastAxes {
 			lastAxes = axes
-			analysis = analysis[:0]
 			analysisOrder = order
+			s1Array.directions.clear()
+			analysis = analysis[:0]
 			analysisPower = 0
-			audioPresent = false
-			s1Array.directions = s1DirectionHistory{}
+		}
+		if directionBlocked {
+			analysis = analysis[:0]
+			analysisPower = 0
 		}
 		if gap {
 			playbackCount = 0
@@ -234,7 +278,8 @@ func listenS1Array() {
 			default:
 			}
 		}
-		if orientationReady {
+		locate := orientationReady && !directionBlocked
+		if locate {
 			for _, sum := range framePower {
 				analysisPower += sum
 			}
@@ -256,9 +301,7 @@ func listenS1Array() {
 					playbackCount = 0
 				}
 			}
-			audioPresent = audioPresent ||
-				math.Abs(float64(samples[row+ref])) > 32 || math.Abs(float64(samples[row+ref+1])) > 32
-			if orientationReady {
+			if locate {
 				for _, channel := range channels {
 					analysis = append(analysis, samples[row+channel])
 				}
@@ -267,25 +310,22 @@ func listenS1Array() {
 		if len(analysis) < cap(analysis) {
 			continue
 		}
-		if !audioPresent {
-			// Smooth each microphone independently. High-frequency phase
-			// differences can skew the delay estimate by a fraction of a sample.
-			for i := 2 * mics; i < len(analysis)-2*mics; i++ {
-				sum := int(analysis[i-2*mics]) + 4*int(analysis[i-mics]) + 6*int(analysis[i]) +
-					4*int(analysis[i+mics]) + int(analysis[i+2*mics])
-				filtered[i] = int16(sum / 16)
-			}
-			angle, ok := acoustics.Direction(filtered[2*mics:len(analysis)-2*mics], mics, geometry)
-			s1Array.Lock()
-			currentAxes, _ := sl1Geometry(s1Array.profile.Axes)
-			if order == s1Array.profile.Orientation && axes == currentAxes {
-				s1Array.directions.add(s1DirectionFrame{at: now, power: analysisPower, angle: angle, valid: ok})
-			}
-			s1Array.Unlock()
+		// Smooth each microphone independently. High-frequency phase
+		// differences can skew the delay estimate by a fraction of a sample.
+		for i := 2 * mics; i < len(analysis)-2*mics; i++ {
+			sum := int(analysis[i-2*mics]) + 4*int(analysis[i-mics]) + 6*int(analysis[i]) +
+				4*int(analysis[i+mics]) + int(analysis[i+2*mics])
+			filtered[i] = int16(sum / 16)
 		}
+		angle, ok := acoustics.Direction(filtered[2*mics:len(analysis)-2*mics], mics, geometry)
+		s1Array.Lock()
+		currentAxes, _ := sl1Geometry(s1Array.profile.Axes)
+		if order == s1Array.profile.Orientation && axes == currentAxes {
+			s1Array.directions.add(s1DirectionFrame{at: now, power: analysisPower, angle: angle, valid: ok})
+		}
+		s1Array.Unlock()
 		analysis = analysis[:0]
 		analysisPower = 0
-		audioPresent = false
 	}
 }
 
@@ -415,7 +455,7 @@ func saveS1Acoustics(profile s1AcousticProfile) error {
 	}
 	s1Array.profile = profile
 	publishArrayGeometry(profile)
-	s1Array.directions = s1DirectionHistory{}
+	s1Array.directions.clear()
 	return nil
 }
 

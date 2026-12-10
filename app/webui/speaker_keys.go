@@ -31,14 +31,16 @@ func listenSpeakerKeys() {
 }
 
 const (
-	s1KeyVolumeDown = 114
-	s1KeyVolumeUp   = 115
-	s1KeyPlayPause  = 164
-	s1KeyPhone      = 169
-	s1KeyMicMute    = 248
-	s1KeyQuietTime  = 75 * time.Millisecond
-	s1KeyMinHold    = 55 * time.Millisecond
-	s1KeyHoldFlag   = 1 << 15
+	s1KeyVolumeDown           = 114
+	s1KeyVolumeUp             = 115
+	s1KeyPlayPause            = 164
+	s1KeyPhone                = 169
+	s1KeyMicMute              = 248
+	s1KeyQuietTime            = 75 * time.Millisecond
+	s1KeyDirectionTail        = 180 * time.Millisecond
+	sl1VolumeCueDirectionHold = 760 * time.Millisecond
+	s1KeyMinHold              = 55 * time.Millisecond
+	s1KeyHoldFlag             = 1 << 15
 )
 
 type s1KeyEvent struct {
@@ -119,11 +121,19 @@ func readSpeakerKeys(path string, adc bool) error {
 			if typ != 1 { // EV_KEY
 				continue
 			}
+			code := binary.LittleEndian.Uint16(raw[18:20])
+			value := binary.LittleEndian.Uint32(raw[20:24])
+			if value == 0 || value == 1 {
+				switch code {
+				case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyPlayPause, s1KeyPhone, s1KeyMicMute:
+					// Nearby microphones pick up the contact and case vibration.
+					suppressSpeakerDirection(s1KeyDirectionTail)
+				}
+			}
 			events <- s1KeyEvent{
 				at: time.Duration(binary.LittleEndian.Uint64(raw[:8]))*time.Second +
 					time.Duration(binary.LittleEndian.Uint64(raw[8:16]))*time.Microsecond,
-				code:  binary.LittleEndian.Uint16(raw[18:20]),
-				value: binary.LittleEndian.Uint32(raw[20:24]),
+				code: code, value: value,
 			}
 		}
 	}()
@@ -197,6 +207,10 @@ func handleSpeakerKey(code uint16) {
 	if model == "CMCC-SL1" {
 		switch code {
 		case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause:
+			if (code == s1KeyVolumeDown || code == s1KeyVolumeUp) && s1SoundPreferences().Operation {
+				// The panel delays the 250 ms volume cue until after the gain change.
+				suppressSpeakerDirection(sl1VolumeCueDirectionHold)
+			}
 			var result json.RawMessage
 			result, err = panel(fmt.Sprintf("key %d", code))
 			if err == nil && (code == s1KeyVolumeDown || code == s1KeyVolumeUp) {
