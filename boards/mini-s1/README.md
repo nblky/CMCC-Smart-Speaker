@@ -16,6 +16,12 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 
 白色七针连接器通过线束接到独立 Micro-USB 小板的 `CN2`。小板丝印为 `RNS_MINI S1_USB_AI-V1.0`。照片可见 Micro-USB 插座、连接器和固定孔。两端的引脚功能及启动选择信号的走线待测。主板另一面与触摸板粘合。
 
+## 原厂启动与触摸键
+
+以这台 MINI-S1 的 `mtdblock0_uboot.img` 为准。SPL 从文件偏移 `0x269c` 调用 NAND 启动代码。板级钩子 `0x0a5c`、`0x25cc` 和 `0x25d4` 直接返回。 `0x2e80` 的镜像选择代码读取 `nv.boot` 和 SoC 重启标记，在 `kernel` 与 `recovery` 间选择。该路径未发现 AW9163、面板 GPIO 或长按检测。
+
+完整 U-Boot 的命令表始于 `0x4a194`，包含 `bootm`、`sfcnand`、`reset`，未注册 `usb`、`fastboot` 或 `dfu`。它的 `Hit any key to stop autoboot` 提示使用 U-Boot 控制台，原厂配置为串口。正常上电存在 SPL 直接启动内核的路径。触摸板是否有独立线路连接到芯片的 `PC01 / BOOT_SEL1`，仍需板级确认。
+
 ## Micro-USB 验证
 
 - 原厂 Linux 3.10.14 使用 ADB，Mac 识别为 `18d1:d002` 和 `Duros_dev`。
