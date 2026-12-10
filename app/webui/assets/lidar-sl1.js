@@ -113,7 +113,7 @@ function cmccSL1Top(parent, scale) {
         <stop stop-color="white" stop-opacity="0"/><stop offset=".25" stop-color="white"/>
         <stop offset=".66" stop-color="white" stop-opacity=".85"/><stop offset="1" stop-color="white" stop-opacity="0"/>
       </linearGradient>
-      <filter id="${id}-glow" x="-50%" y="-180%" width="200%" height="460%">
+      <filter id="${id}-glow" filterUnits="userSpaceOnUse" x="40" y="88" width="20" height="12">
         <feGaussianBlur stdDeviation="1.3"/>
       </filter>
     </defs>
@@ -143,6 +143,22 @@ function cmccSL1Top(parent, scale) {
 }
 if (sl1Buildroot) echoTop = cmccSL1Top;
 if (s1Speaker) echoTop = cmccS1Top;
+
+function paintSL1Indicator(nodes, rgb) {
+  const peak = Math.max(...rgb);
+  // The SL1 diffuser looks pale blue at its factory idle PWM (28 on each channel).
+  const factoryIdle = rgb.every(v => v === 28);
+  const hue = factoryIdle ? "#80caff" : peak ? "rgb(" + rgb.map(v => Math.round(v * 255 / peak)).join(",") + ")" : "transparent";
+  const alpha = factoryIdle ? .85 : Math.pow(peak / 255, .45);
+  for (const [led, glow] of nodes) {
+    led.style.stroke = glow.style.stroke = hue;
+    led.style.opacity = alpha;
+    glow.style.opacity = alpha * .8;
+    if (led.firstElementChild) led.firstElementChild.textContent = "LED · RGB " + rgb.join(", ");
+  }
+}
+let liveSL1Frame, liveSL1FrameAt = -Infinity;
+if (sl1Buildroot) renderRing = frame => paintSL1Indicator(leds, frame[0] || [0, 0, 0]);
 const sl1FactoryBands = [
   {slot: 1, hz: 250, db: -5, q: 1.2},
   {slot: 2, hz: 140, db: -6, q: 2.5},
@@ -211,7 +227,8 @@ async function boardStats() {
     mic_muted: micMuted,
     mic: s.mic,
     media: s.media,
-    ring: s.ringLights || [s.led.map(Number)],
+    ring: sl1Buildroot && performance.now() - liveSL1FrameAt < 2000
+      ? liveSL1Frame : s.ringLights || [s.led.map(Number)],
     rails: (metrics.rails || []).map(rail => rail.source === "regulator"
       ? {...rail, name: rail.name + " · " + t("sl1.voltageSetting")} : rail),
   };
@@ -655,7 +672,7 @@ renderConfig = function (services, settings) {
   ]) {
     for (const card of $(id).querySelectorAll(".card[data-optional]")) {
       if (card.querySelector("[data-switch] > .sw, [data-rows] > li")) continue;
-      if (s1Speaker && id === "view-ring") {
+      if (sharedVoice && id === "view-ring") {
         card.hidden = true;
         continue;
       }
@@ -1549,20 +1566,48 @@ if (s1Speaker) {
   STRINGS.en["ring.standby:help"] = "Show the standby color when playback is paused or stopped.";
   STRINGS.de["ring.standby"] = "Standby-Licht";
   STRINGS.de["ring.standby:help"] = "Zeigt die Standby-Farbe bei pausierter oder gestoppter Wiedergabe.";
-  every(120, () => view === "ring" && !document.hidden && isAdmin(), async () => {
+  STRINGS.zh["lr.lead"] = "查看灯环各段的实时颜色，设置待机灯色。";
+  STRINGS.en["lr.red"] = "Orange segments show the volume step. Cyan segments point toward the voice during wake-up.";
+  STRINGS.zh["lr.red"] = "橘色灯段显示音量档位。唤醒时，青色灯段指示识别到的方向。";
+  STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
+}
+if (sl1Buildroot) {
+  const hero = $("lr-mic").closest(".hero");
+  hero.querySelector(".hero-main").append(colours);
+  hero.classList.add("wide");
+  hero.closest(".cols").prepend(hero);
+  Object.assign(STRINGS.zh, {
+    "lr.lead":"查看底部状态灯，设置待机灯色。",
+    "lr.red":"按音量键时亮橘色，档位越高越亮。麦克风静音时亮红色。",
+    "sl1.led":"待机灯色（RGB 驱动值）",
+  });
+  Object.assign(STRINGS.en, {
+    "nav.ring":"Status light", "lr.lead":"View the lower status light and set its idle colour.",
+    "lr.red":"The volume keys light the LED orange. Higher steps are brighter. Red means the microphones are muted.",
+    "sl1.led":"Idle colour (RGB drive levels)",
+  });
+  Object.assign(STRINGS.de, {
+    "nav.ring":"Statuslicht", "lr.lead":"Das untere Statuslicht anzeigen und seine Ruhefarbe einstellen.",
+    "lr.red":"Die Lautstärketasten lassen die LED orange leuchten. Höhere Stufen leuchten heller. Rot zeigt stummgeschaltete Mikrofone an.",
+    "sl1.led":"Ruhefarbe (RGB-Steuerwerte)",
+  });
+}
+if (sharedVoice) {
+  every(120, () => (view === "ring" || sl1Buildroot && view === "overview") && !document.hidden && isAdmin(), async () => {
     try {
-      renderRing(await boardRequest("ring-frame", undefined, 2000));
+      const frame = await boardRequest("ring-frame", undefined, 2000);
+      if (sl1Buildroot) {
+        liveSL1Frame = frame;
+        liveSL1FrameAt = performance.now();
+      }
+      renderRing(frame);
     } catch {
       // The regular status poll reports connectivity.
     }
   });
   const ringLightSensor = $("lr-light");
   ringLightSensor.hidden = ringLightSensor.previousElementSibling.hidden = true;
-  STRINGS.zh["lr.lead"] = "查看灯环各段的实时颜色，设置待机灯色。";
   STRINGS.zh["lr.now"] = "当前状态";
-  STRINGS.en["lr.red"] = "Orange segments show the volume step. Cyan segments point toward the voice during wake-up.";
-  STRINGS.zh["lr.red"] = "橘色灯段显示音量档位。唤醒时，青色灯段指示识别到的方向。";
-  STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
 }
 if (sharedVoice) {
   for (const [key, en, zh] of [
@@ -1738,13 +1783,7 @@ if (sharedVoice) {
   wakeState = function(data) {
     if (!data.board) return upstreamWakeState(data);
     if (sl1Buildroot) {
-      const rgb = data.board.indicatorRGB || [0, 0, 0];
-      const peak = Math.max(...rgb);
-      for (const [led, glow] of wakeLeds) {
-        led.style.stroke = glow.style.stroke = "rgb(" + rgb.map(v => peak ? Math.round(v * 255 / peak) : 0).join(",") + ")";
-        led.style.opacity = Math.pow(peak / 255, .45);
-        glow.style.opacity = led.style.opacity * .8;
-      }
+      paintSL1Indicator(wakeLeds, data.board.indicatorRGB || [0, 0, 0]);
       return;
     }
     const modes = {listening:"wake", thinking:"think", speaking:"speak"};

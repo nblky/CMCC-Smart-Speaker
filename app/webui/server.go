@@ -132,6 +132,22 @@ func fields(data string) map[string]string {
 	}
 	return m
 }
+func sl1LEDChannels() [3]string {
+	var channels [3]string
+	for i, name := range []string{"red", "green", "blue"} {
+		channels[i] = read("/sys/class/leds/" + name + "/brightness")
+	}
+	return channels
+}
+
+func sl1IndicatorRGB() [3]int {
+	var rgb [3]int
+	for i, value := range sl1LEDChannels() {
+		rgb[i], _ = strconv.Atoi(value)
+	}
+	return rgb
+}
+
 func state() map[string]any {
 	kernel := read("/proc/sys/kernel/osrelease")
 	usbIP := ""
@@ -149,10 +165,7 @@ func state() map[string]any {
 	wifi := fields(w)
 	p, _ := panel("state")
 	bt, _ := command(2, "hciconfig", "hci0")
-	led := []string{}
-	for _, name := range []string{"red", "green", "blue"} {
-		led = append(led, read("/sys/class/leds/"+name+"/brightness"))
-	}
+	led := sl1LEDChannels()
 	info := strings.Fields(read("/proc/uptime"))
 	up := 0.
 	if len(info) > 0 {
@@ -484,13 +497,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if (action == "ring-settings" || action == "ring-frame") && r.Method == "GET" && model == "CMCC-S1" {
+	if r.Method == "GET" && (action == "ring-settings" && model == "CMCC-S1" || action == "ring-frame" && sharedVoiceBoard()) {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
 		}
 		if action == "ring-settings" {
 			reply(w, 200, s1RingPreferences())
+		} else if model == "CMCC-SL1" {
+			reply(w, 200, [1][3]int{sl1IndicatorRGB()})
 		} else {
 			reply(w, 200, s1RingLights())
 		}

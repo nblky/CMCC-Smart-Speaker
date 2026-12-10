@@ -133,10 +133,8 @@ func s1VoiceStatus() map[string]any {
 	var axesSaved []bool
 	var indicator []int
 	if model == "CMCC-SL1" {
-		for _, color := range []string{"red", "green", "blue"} {
-			level, _ := readNumber("/sys/class/leds/" + color + "/brightness").(int64)
-			indicator = append(indicator, int(level))
-		}
+		rgb := sl1IndicatorRGB()
+		indicator = rgb[:]
 		_, ready = sl1Geometry(s1Array.profile.Axes)
 		for _, axis := range s1Array.profile.sl1Bearings() {
 			axesSaved = append(axesSaved, len(axis) == 6)

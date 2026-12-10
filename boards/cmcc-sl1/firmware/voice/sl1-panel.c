@@ -200,14 +200,19 @@ static void publish_media(void)
 
 static void volume(int step)
 {
+    int level = sl1_next_key_level(media_muted ? 0 : gain, step);
+    if (!muted) {
+        /* The S1 volume LEDs use 64:24:0. Scale that hue on our one lamp. */
+        led(8 * level, 3 * level, 0);
+        light_until = now_ms() + 2000;
+    }
     if (media_muted && step < 0) return;
-    int next = sl1_next_percent(media_muted ? 0 : gain, step);
+    int next = sl1_key_percent[level];
     media_muted = next == 0;
     if (next) gain = next;
     publish_media();
     volume_due = now_ms() + 220;
-    if (!muted) { led(0, 15 + gain * 7 / 10, 0); light_until = now_ms() + 500; }
-    fprintf(stderr, "volume_target=%d\n", gain);
+    fprintf(stderr, "volume_target=%d\n", next);
 }
 
 static bool send_event(int action, int value)

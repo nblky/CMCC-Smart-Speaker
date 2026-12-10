@@ -27,19 +27,16 @@ static inline int sl1_phone_percent(int value, int maximum)
     int step = (value * PHONE_STEPS + maximum / 2) / maximum;
     return value && !step ? sl1_step_percent(1) : sl1_step_percent(step);
 }
-static inline int sl1_next_percent(int current, int direction)
+/* Factory key amplitudes mapped to the nearest percentage on sl1_media_db(). */
+static const int sl1_key_percent[] = {0, 25, 33, 40, 48, 60, 69, 74, 80, 86, 92, 94, 100};
+static inline int sl1_next_key_level(int current, int direction)
 {
-    /* Factory dingdong VolumeController amplitudes (% of full scale):
-     * 1, 2, 4, 8, 16, 24, 30, 40, 52, 68, 75, 100.
-     * Each position below is nearest in dB on the sl1_media_db() curve. */
-    static const int key_percent[] = {25, 33, 40, 48, 60, 69, 74, 80, 86, 92, 94, 100};
-    int previous = 0;
-    for (unsigned i = 0; i < sizeof(key_percent) / sizeof(key_percent[0]); ++i) {
-        if (direction > 0 && key_percent[i] > current) return key_percent[i];
-        if (direction < 0 && key_percent[i] >= current) return previous;
-        previous = key_percent[i];
+    const int last = sizeof(sl1_key_percent) / sizeof(sl1_key_percent[0]) - 1;
+    for (int i = 1; i <= last; ++i) {
+        if (direction > 0 && sl1_key_percent[i] > current) return i;
+        if (direction < 0 && sl1_key_percent[i] >= current) return i - 1;
     }
-    return previous;
+    return last;
 }
 enum stream_action { STREAM_LEVEL, STREAM_TICK, STREAM_PAUSE, STREAM_SEEK };
 struct stream_event { int action, value; };
