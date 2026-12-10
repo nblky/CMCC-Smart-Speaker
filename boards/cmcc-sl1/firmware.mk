@@ -100,3 +100,14 @@ verify-ab: $(OUTPUT)/nandsim-Image flash-tools sl1-ubi-builder
 	docker run --rm --network none --platform linux/arm64 -v "$(CURDIR)/$(SL1_BOARD):/board:ro" -v "$(CURDIR)/$(SL1_KERNEL):/kernel:ro" \
 		$(SL1_UBOOT_IMAGE) sh -ec 'cc -o /tmp/sl1-ab /board/bootloader/test-ab.c -lfdt -lz && /tmp/sl1-ab /kernel/mt8516-cmcc-sl1.dtb'
 	$(SL1_BOARD)/verify-ab.sh
+
+.PHONY: host-flasher
+host-flasher:
+	mkdir -p "$(OUTPUT)/host-flasher"
+	cd tools/sl1-flash && set -eu; for os in darwin linux windows; do \
+		for arch in amd64 arm64; do \
+			suffix=; if [ "$$os" = windows ]; then suffix=.exe; fi; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o "$(CURDIR)/$(OUTPUT)/host-flasher/sl1-flash-$$os-$$arch$$suffix" .; \
+		done; \
+	done
+	cd "$(OUTPUT)/host-flasher" && shasum -a 256 sl1-flash-* > SHA256SUMS

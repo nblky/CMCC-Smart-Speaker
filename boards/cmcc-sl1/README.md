@@ -71,6 +71,19 @@ make bootloader-ab web-upgrade BOARD=cmcc-sl1 SL1_VERSION=7.3.8-ab.3
 2. 使用维护 Linux 的 NAND 工具，把本次构建的 `firmware/ROOTFS2.ubi` 写入已脱离 UBI 的 `ROOTFS2`，把 `firmware/BOOTIMG2.itb` 写入 `BOOTIMG2`。读回核对 FIT 和 UBI 卷内 SquashFS。旧引导也能启动这套 B 槽镜像，可以先重启验证 Web 和设置。
 3. 回到 RAM 维护 Linux，将 `bootloader-ab/UBOOT-cold.gfh` 写入 `UBOOT` 并读回核对。该文件内含 SPL 和双槽 U-Boot。冷启动后打开 `http://192.168.77.1/#system`，应显示 NAND 系统、B 槽、当前版本、持久化设置，并允许上传签名包。换引导这一步需要稳定供电，引导分区本身只有一份。前两项镜像和引导的路径均相对于 `out/cmcc-sl1/`。
 
+### 用电脑升级已安装 A/B 引导的 SL1
+
+运行 `make BOARD=cmcc-sl1 host-flasher` 可在 `out/cmcc-sl1/host-flasher/` 生成六个命令行程序和 SHA-256 清单。Windows、Linux、macOS 各有 amd64（x86_64）和 arm64 版本。电脑通过操作系统的 USB 网络接口或已授权的 Wi-Fi 管理接口连接音箱。使用示例以 Apple Silicon Mac 为例。
+
+```sh
+cd out/cmcc-sl1/host-flasher
+./sl1-flash-darwin-arm64 status
+./sl1-flash-darwin-arm64 check ../firmware/CMCC-SL1-ab-update.tar.gz
+./sl1-flash-darwin-arm64 install ../firmware/CMCC-SL1-ab-update.tar.gz
+```
+
+默认管理地址为 `http://192.168.77.1`。通过 Wi-Fi 连接时，在子命令前加 `-addr http://音箱IP`。设备要求登录时，从环境变量 `SL1_WEB_PASSWORD` 读取网页密码。`check` 在设备端校验包的型号、签名和镜像摘要。`install` 完成校验、写备用槽、读回、重启，并检查新槽、版本及健康确认。原厂 LK 首装所需的维护引导见上节。
+
 ### 从网页更新内核与系统
 
 在 `#system → 固件升级` 选择 `CMCC-SL1-ab-update.tar.gz` 并点击「上传并校验」。核对版本后点击「确认安装并重启」。设备的 `USRDATA` 约 19 MiB，浏览器会自动发送同一个文件两次。第一次完整验证型号、签名和两份镜像的 SHA-256，第二次流式写备用槽并读回校验。传输中断后重新校验并安装即可。第一次 B → A 会覆盖 A 槽中的原厂系统，下一次从 A 更新 B。每次重启后可到同一页面查看实际启动槽和版本。
