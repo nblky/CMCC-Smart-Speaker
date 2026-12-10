@@ -23,6 +23,10 @@ capture_prealloc=/proc/asound/card0/pcm0c/sub0/prealloc
 if [ -w "$capture_prealloc" ]; then
     echo 128 > "$capture_prealloc" || logger -t sl1 "Could not reserve capture DMA buffer"
 fi
+# The startup chime only needs the persisted settings and ALSA.
+# The normal panel step will retry after mdev if early startup fails.
+/etc/init.d/S48sl1-panel start || logger -t sl1 "Early panel startup failed"
+
 /usr/sbin/sl1-radio-nvram
 radio_status=$?
 # Use the factory radio record for USB addressing, then bind USB while Wi-Fi probes.

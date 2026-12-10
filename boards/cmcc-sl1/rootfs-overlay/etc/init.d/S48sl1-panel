@@ -1,12 +1,20 @@
 #!/bin/sh
 case "$1" in
     start)
+        # The board may have started the panel before bringing up the radio.
+        if start-stop-daemon -K -t -q -p /run/sl1-panel.pid -x /usr/bin/sl1-panel; then
+            exit 0
+        fi
         export CMCC_PANEL_EXTERNAL_KEYS=1 CMCC_PANEL_EXTERNAL_LIGHT=1
         . /etc/default/cmcc-web
         /usr/bin/cmcc-web load-sounds || exit 1
         chgrp audio /dev/snd/pcmC0D2p /dev/snd/controlC0 /dev/snd/timer
         chmod 660 /dev/snd/pcmC0D2p /dev/snd/controlC0 /dev/snd/timer
-        amixer -q -D sl1 cset 'name=Audio Amp Playback Volume' 1,1
+        amixer -q -D sl1 cset 'name=Audio Amp Playback Volume' 1,1 || exit 1
+        if [ ! -e /run/cmcc-startup-chime-off ] &&
+           cp /opt/sl1-voice/sounds/startup_ring.wav /run/sl1-startup.wav; then
+            export SL1_STARTUP_WAV=/run/sl1-startup.wav
+        fi
         start-stop-daemon -S -q -b -m -p /run/sl1-panel.pid -x /usr/bin/sl1-panel -O /run/sl1-panel.log
         ;;
     stop) start-stop-daemon -K -q -p /run/sl1-panel.pid -x /usr/bin/sl1-panel ;;

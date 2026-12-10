@@ -449,6 +449,8 @@ int main(int argc, char **argv)
         else { led(0,0,32); light_until = now_ms() + 2400; }
         prompt("startup_ring");
         startup_prompt_active = player > 0;
+        if (startup_prompt_active)
+            fprintf(stderr, "startup playback queued at %ld ms\n", now_ms());
     }
 #ifndef CMCC_USER_EQ
     FILE *saved = fopen("/run/sl1-receiver-settings/speaker.eq", "r");
@@ -499,8 +501,8 @@ int main(int argc, char **argv)
             track[0] = 0;
             if (startup_prompt_active) {
                 startup_prompt_active = false;
-                fprintf(stderr, "startup playback status=%d\n",
-                        WIFEXITED(player_status) ? WEXITSTATUS(player_status) : -1);
+                fprintf(stderr, "startup playback status=%d at %ld ms\n",
+                        WIFEXITED(player_status) ? WEXITSTATUS(player_status) : -1, now_ms());
                 if (!muted && !stopping) start_voice();
             }
         }
