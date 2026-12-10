@@ -28,7 +28,7 @@ USB 管理页地址为 `http://192.168.78.1/`，Mac 通过 ECM 获得 `192.168.7
 
 实机已从内存启动 Linux 7.3.8 和 Buildroot 2026.02.3。Chromium 通过 USB 打开管理页并读取设备状态，Web 接口完成 Wi-Fi 扫描。ALSA 完成 48 kHz 播放和 16 kHz 采集，BlueZ、触摸输入设备和 36 路灯环 PWM 均已注册。Wi-Fi 入网及蓝牙音频配对待验收。[启动记录](out/cmcc-s1/ram-boot.log) · [浏览器记录](out/cmcc-s1/board-browser.log) · [音频记录](out/cmcc-s1/board-audio.log)
 
-S1 的 NTP8810 驱动在首次准备播放时写入从原厂提取的 50 条 48 kHz EQ 系数。S1 与 SL1 的声音页均提供原厂、人声、流行、摇滚、柔和及自定义。十段用户 EQ 在播放 PCM 上处理，中心频率从 31 Hz 到 16 kHz，每段以 0.5 dB 调节，范围为 ±15 dB。SL1 使用自己的 44.1 kHz 原厂滤波器。选择原厂或关闭用户 EQ 时，用户层按原样传递 PCM。四条风格预设由本项目按听感目标手工设定，增益在 ±3 dB 以内。旧版六段设置保留在原文件中，新版从原厂模式开始。诊断页显示 SCPI 提供的 CPU 频率、调频策略和温度，设备时钟由 NTP 校准。[原厂系数校验](out/cmcc-s1/speaker-eq/factory-coefficients.log) · [诊断采样](out/cmcc-s1/speaker-eq/telemetry-final.json)
+S1 的 NTP8810 驱动在首次准备播放时写入从原厂提取的 50 条 48 kHz EQ 系数。S1 与 SL1 的声音页均提供原厂、自定义，以及十种曲风预设。十段用户 EQ 在播放 PCM 上处理，中心频率从 31 Hz 到 16 kHz，每段以 0.5 dB 调节，范围为 ±15 dB。SL1 使用自己的 44.1 kHz 原厂滤波器。选择原厂或关闭用户 EQ 时，用户层按原样传递 PCM。十条曲线取自本机 QQ 音乐 Mac 11.11.1「银河音效 → 均衡器」的十个滑块位置，在固件中每个可见刻度按 1 dB 换算。以应用保存的流行预设 freqNums 校核，从 31 Hz 到 16 kHz 分别为 +4、+2、0、−3、−6、−6、−3、0、+1、+3。播放使用本项目的 PCM 滤波器与增益余量。旧版六段设置保留在原文件中，新版从原厂模式开始。诊断页显示 SCPI 提供的 CPU 频率、调频策略和温度，设备时钟由 NTP 校准。[原厂系数校验](out/cmcc-s1/speaker-eq/factory-coefficients.log) · [诊断采样](out/cmcc-s1/speaker-eq/telemetry-final.json)
 
 DLNA 使用 Buildroot 编译的 GMediaRender 和 GStreamer，默认启用，优先在已入网的 Wi-Fi 上广播，USB ECM 可用于离线投播测试。
 

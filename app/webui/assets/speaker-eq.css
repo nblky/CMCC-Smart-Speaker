@@ -27,3 +27,6 @@
   #speaker-equalizer .eq-bank { overflow-x: auto; grid-template-columns: 1.6em repeat(var(--eq-band-count), minmax(32px, 1fr)); }
   #speaker-equalizer .eq-profiles button { padding-inline: 10px; }
 }
+
+#speaker-equalizer .eq-profiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+#speaker-equalizer .eq-profiles button[hidden] { display: none; }

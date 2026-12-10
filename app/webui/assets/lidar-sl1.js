@@ -193,7 +193,7 @@ async function boardStats() {
   if (revision === tuningRevision && !tuningWrites) renderSpeakerTuning(speakerTuning);
   if (sharedVoice) {
     $("temps").closest(".card").hidden = !metrics.temps.length;
-    $("rails").closest(".card").hidden = !metrics.rails?.length && !sl1Buildroot;
+    $("rails").closest(".card").hidden = !metrics.rails?.some(rail => rail.source !== "nominal");
     for (const [id, visible] of [
       ["cpu-freq", metrics.cpu.freq_khz.some(value => value != null)],
       ["cpu-max", metrics.cpu.max_khz != null],
@@ -1888,10 +1888,8 @@ if (sl1Buildroot) {
       row.append(el("dt", "", t(label)), el("dd", "", value));
       $("rails").append(row);
     }
-    const amp = rails.find(rail => rail.source === "nominal" && rail.name === "sl1-speaker-5v");
-    if (amp) append("sl1.ampSupply", (amp.mv / 1000) + " V");
-    const input = rails.find(rail => rail.source === "input");
-    append("sl1.inputSupply", input ? fix(input.mv / 1000, 3) + " V" : t("sl1.noVoltage"));
+    for (const rail of rails.filter(rail => rail.source === "input"))
+      append("sl1.inputSupply", fix(rail.mv / 1000, 3) + " V");
   };
 }
 const macTerm = el("dt");
@@ -1913,7 +1911,7 @@ tuningCard.classList.add("first");
 tuningCard.querySelector("[data-switch=dsp]").replaceWith(eqSwitch);
 const profiles = el("div", "eq-profiles");
 const eqProfiles = new Map();
-for (const id of sharedVoice ? ["factory","vocal","pop","rock","soft","custom"] : ["factory","custom"]) {
+for (const id of sharedVoice ? ["factory","custom","pop","dance","blues","classical","jazz","slow","electronic","rock","country","vocal","soft"] : ["factory","custom"]) {
   const button = el("button");
   button.type = "button";
   button.dataset.i18n = "eq." + id;
@@ -1987,6 +1985,7 @@ function renderSpeakerTuning(panel) {
   eqSwitch.disabled = !available || !isAdmin();
   eqSwitch.setAttribute("aria-checked", String(on));
   for (const [id, button] of eqProfiles) {
+    button.hidden = id === "soft" && profile !== "soft";
     button.setAttribute("aria-pressed", String(available && profile === id));
     button.disabled = !on || !isAdmin();
   }
@@ -2095,11 +2094,16 @@ for (const [key, en, zh] of [
   ["eq.vocal", "Vocals", "人声"],
   ["eq.pop", "Pop", "流行"],
   ["eq.rock", "Rock", "摇滚"],
-  ["eq.soft", "Soft", "柔和"],
+  ["eq.dance", "Dance", "舞曲"],
+  ["eq.blues", "Blues", "蓝调"],
+  ["eq.classical", "Classical", "古典"],
+  ["eq.jazz", "Jazz", "爵士"],
+  ["eq.slow", "Slow songs", "慢歌"],
+  ["eq.electronic", "Electronic", "电子乐"],
+  ["eq.country", "Country", "乡村"],
+  ["eq.soft", "Soft (legacy)", "柔和（旧版）"],
   ["eq.custom", "Custom", "自定义"],
-  ["sl1.ampSupply", "Amplifier supply (nominal)", "功放标称供电"],
   ["sl1.inputSupply", "Input voltage", "输入电压"],
-  ["sl1.noVoltage", "No measurement available", "暂无实测值"],
   ["snd.dspNote", sharedVoice ? "Adjust ten bands over the factory tuning, from −15 to +15 dB. Choose Factory for 0 dB on every band." : "Band gain: −20 to +20 dB.", sharedVoice ? "十段增益叠加在本机原厂调音上，每段可调 −15 至 +15 dB。选择「原厂」时十段均为 0 dB。" : "各频点可调 −20 至 +20 dB。"],
   ["sl1.eqReady", "Ready", "就绪"],
   ["sl1.eqUnavailable", "EQ unavailable", "均衡器不可用"],

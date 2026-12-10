@@ -22,12 +22,22 @@ var userEQHz = [...]int{31, 62, 125, 250, 500, 1000, 2000, 4000, 8000, 16000}
 // Gains are half-decibels. Each preset is relative to the board's factory tuning.
 type userCurve [len(userEQHz)]int
 
+// Derived from the ten slider positions in QQ Music for Mac 11.11.1.
+// One visible step is mapped to 1 dB in our PCM filter.
 var userProfiles = map[string]userCurve{
-	"factory": {},
-	"vocal":   {-4, -4, -3, -2, 0, 3, 5, 3, 0, -2},
-	"pop":     {2, 4, 3, 0, -2, 0, 2, 3, 3, 1},
-	"rock":    {3, 6, 4, 0, -3, -2, 2, 4, 4, 2},
-	"soft":    {-2, 0, 2, 3, 2, 0, -2, -4, -4, -3},
+	"factory":    {},
+	"pop":        {8, 4, 0, -6, -12, -12, -6, 0, 2, 6},
+	"dance":      {14, 12, 6, 0, 0, -8, -12, -12, 0, 0},
+	"blues":      {6, 12, 16, 6, -4, 0, 8, 14, 18, 20},
+	"classical":  {0, 0, 0, 0, 0, 0, -12, -12, -12, -16},
+	"jazz":       {0, 0, 2, 8, 8, 8, 0, 2, 6, 6},
+	"slow":       {10, 8, 4, 0, -4, 0, 6, 12, 14, 16},
+	"electronic": {12, 10, 0, -10, -8, 0, 12, 16, 16, 14},
+	"rock":       {14, 8, -8, 14, -4, 2, 10, 14, 18, 18},
+	"country":    {10, 12, 4, -10, 2, 2, -10, 6, 16, 10},
+	"vocal":      {-4, -2, -2, 0, 6, 8, 6, 0, 0, 2},
+	// Keep the saved soft preset from ab.11 available across upgrades.
+	"soft": {-2, 0, 2, 3, 2, 0, -2, -4, -4, -3},
 }
 
 type userEQSettings struct {
