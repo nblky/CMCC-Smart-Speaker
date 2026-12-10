@@ -23,6 +23,10 @@
 };
 
 &bl31_secmon_reserved { reg = <0 0x43000000 0 0x30000>; };
+/* The SL1 factory DT uses the falling edge of the watchdog bark signal. */
+&{/soc/watchdog@10007000} {
+	interrupts = <GIC_SPI 198 IRQ_TYPE_EDGE_FALLING>;
+};
 &uart0 { status = "okay"; };
 &usb0 { dr_mode = "peripheral"; status = "okay"; };
 &usb_phy { status = "okay"; };
