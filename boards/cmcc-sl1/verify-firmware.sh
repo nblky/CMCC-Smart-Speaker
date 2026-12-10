@@ -107,16 +107,15 @@ poweroff -f
 INIT
 chmod +x "$work/init"
 docker run --rm --network none --platform linux/arm64 -v "$work:/out" \
-    -v "$out/tools/sl1-flash-tools-arm64.tar.gz:/flash-tools.tar.gz:ro" \
     -v "$out/firmware/BOOTIMG2.itb:/boot.itb:ro" cmcc-speaker-sl1-ubi:local sh -ec '
     mkdir /stage && cd /stage
     mkdir bin sbin dev sys proc lib tmp rootfs
     cp /bin/busybox bin/
     cp /lib/ld-musl-aarch64.so.1 lib/
     ln -s ld-musl-aarch64.so.1 lib/libc.musl-aarch64.so.1
-    tar -xzf /flash-tools.tar.gz -C /tmp
-    (cd /tmp/sl1-flash-tools && sha256sum -c SHA256SUMS)
-    cp /tmp/sl1-flash-tools/flash_erase /tmp/sl1-flash-tools/nand* /tmp/sl1-flash-tools/ubi* sbin/
+    for tool in flash_erase nanddump nandwrite ubiattach ubiblock ubidetach ubiformat ubinfo; do
+        cp "/usr/sbin/$tool" sbin/
+    done
     cp /boot.itb .
     cp /out/init .
     mknod dev/console c 5 1

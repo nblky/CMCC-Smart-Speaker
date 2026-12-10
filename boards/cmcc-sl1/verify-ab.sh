@@ -174,10 +174,12 @@ def page(gen, active):
 (tmp/"expected-accepted").write_bytes(page(2,1))
 (tmp/"blank-page").write_bytes(b"\xff"*2048)
 PY
-    docker run --rm --network none --platform linux/arm64 -v "$tmp:/out" -v "$out/tools/sl1-flash-tools-arm64.tar.gz:/tools.tgz:ro" cmcc-speaker-sl1-ubi:local sh -ec '
+    docker run --rm --network none --platform linux/arm64 -v "$tmp:/out" cmcc-speaker-sl1-ubi:local sh -ec '
         mkdir /stage && cd /stage && mkdir bin sbin dev sys proc tmp rootfs lib
         cp /bin/busybox bin/ && cp /lib/ld-musl-aarch64.so.1 lib/ && ln -s ld-musl-aarch64.so.1 lib/libc.musl-aarch64.so.1
-        tar -xzf /tools.tgz -C /tmp && cp /tmp/sl1-flash-tools/* sbin/
+        for tool in flash_erase nandwrite ubiattach ubiblock ubiformat ubimkvol; do
+            cp "/usr/sbin/$tool" sbin/
+        done
         cp /out/init /out/slot /out/blank-page /out/root-sectors /out/package-size /out/root-digest /out/confirmed-a /out/confirmed-b /out/expected-accepted /out/expected-trial .
         mknod dev/console c 5 1
         find . | cpio -o -H newc | gzip -1 > /out/init.gz'

@@ -1,34 +1,6 @@
 # CMCC_SL1 定制 Linux 1
 
-CMCC_SL1 配有 128 MiB DDR 和 128 MiB NAND。主 `UBOOT` 中的自制 SPL 和 U-Boot 2026.01 已连续两次从断电状态加载 `BOOTIMG2` 的 Linux 7.3。此版 FIT 内置 initramfs，Mac 通过 CDC ACM 登录。早期实验另有从 `ROOTFS2` 挂载只读 UBIFS 的镜像。[冷启动优化记录](../docs/2026-12-03_全片镜像与U-Boot.md#主引导冷启动优化) · [MT8516 板级适配](../docs/MT8516-板级适配.md)
-
-已刷写并复测的 `UBOOT` 使用 32 位 NAND FIFO PIO。Wi-Fi 等驱动的 RAM 测试使用已压测的 DDR3‑1600 组合。镜像、校验值和实机日志见[当前开发基线](../docs/2026-12-03_全片镜像与U-Boot.md#当前开发基线)。
-
-当前 SL1 的主引导已带起全部四核。构建四核冷启动版时，为下面第一条 Docker 命令加上 `-e CMCC_UBOOT_PSCI=1 -e CMCC_UBOOT_WLAN_IRQ=1 -e CMCC_UBOOT_AUDIO_IRQ=1`，为第二条加上 `-e CMCC_SPL_DDR1600=1 -e CMCC_SPL_ARM64_BRANCH_FILTER=1`。PSCI 在 U-Boot 内存中驻留，已验证从核启动。CPU 热拔插和深度休眠待适配。[四核实机记录](../docs/2026-12-03_全片镜像与U-Boot.md#四核冷启动)
-
-747.5 MHz 四核 RAM 对照使用相同的 U-Boot 配置，关闭 `CMCC_UBOOT_AUTOBOOT_SLOT2` 并添加 `-e CMCC_UBOOT_ARMPLL_747=1`。从 BootROM 进入测试时需要确认 CPU 起初选在晶振，U-Boot 才会按本次构建配置设置 ARMPLL。上板验收以 Linux 的 CPU 时钟读数、四核并发与 NAND 校验为准。
-
-## 构建 CMCC_SL1 冷启动镜像
-
-以下命令保留了 `uboot-slot2-fast-phy` 冷启动实验的构建流程。在项目根目录运行。第一步从上游 U-Boot 源码卷构建第二阶段，第二步使用同一版本的 LZMA 解码器和本板 DDR3-1066、TX tap 8 寄存器表生成 MediaTek GFH。相邻仓库的 NAND reader 提供内存演练版的 USB 传输。[前级源码](spl/cold-boot/cold.c) · [封装脚本](spl/cold-boot/build.sh)
-
-```sh
-dest="$PWD/output/uboot-slot2-fast-phy"
-mkdir -p "$dest"
-docker run --rm --platform linux/arm64 --network none \
-  -e CMCC_UBOOT_STANDALONE=1 -e CMCC_UBOOT_NAND=1 -e CMCC_UBOOT_AUTOBOOT_SLOT2=1 \
-  -e CMCC_UBOOT_SHA256_CE=1 -e CMCC_UBOOT_LINUX_EL1=1 -e CMCC_UBOOT_LTO=1 \
-  -v cmcc-sl1-uboot-202601:/work:ro -v "$PWD:/project:ro" -v "$dest:/out" \
-  cmcc-sl1-ubuild:2026.01 sh /project/firmware/uboot-stage/build.sh
-docker run --rm --platform linux/arm64 --network none \
-  -v cmcc-sl1-uboot-202601:/work:ro -v "$PWD:/project:ro" -v "$dest:/out" \
-  -v "$PWD/../mt8516-speaker-firmware/tools/nand-reader/src:/reader:ro" \
-  cmcc-sl1-ubuild:2026.01 sh /project/firmware/spl/cold-boot/build.sh
-```
-
-`UBOOT-cold.gfh` 用于这块板的主 `UBOOT` 分区。本次实测镜像大小为 188,857 字节，入口为 `0x201000`。链接检查将镜像、栈和 GFH 尾部限制在原厂映像已占用的 SRAM 范围内，解码工作区位于 DDR。实机内存演练用 `tools/test_cold_boot.py` 把 `rehearsal.bin` 通过本板开放的 BROM 下载接口送入 SRAM，再发送与 GFH 内嵌数据相同的压缩流。正式镜像直接从 SRAM 中的内嵌数据解压 U-Boot。[GFH 执行模拟](../output/uboot-slot2-fast-phy/emulation.log)
-
-本机另有私有 RAM 恢复镜像。通过 BROM 加载恢复探针、RAM U-Boot 和 `private/recovery/ram-rescue/recovery.itb` 后，核对 `/proc/mtd` 中 `UBOOT` 的分区名及长度。恢复演练从实机读到 524,288 字节，SHA-256 与内置同机备份一致，坏块与 ECC 失败计数均为零。候选写入及原厂恢复后的整分区 SHA-256 已在模拟 NAND 核对。[恢复实机记录](../private/recovery/ram-rescue/board-20261204-033436.log) · [模拟写回](../private/recovery/ram-rescue/nandsim.log)
+本文记录旧版 Linux 启动和 USB 日志实验。当前版本的内核、Buildroot 及 A/B 升级包从[板级构建入口](../README.md)生成。
 
 ## 两个独立镜像
 

@@ -30,7 +30,7 @@
 
 ## 验证记录
 
-1. 解扰 65,536 页原始 NAND，重算整片哈希和 GPT CRC，取出 USRDATA。恢复镜像与此前独立提取的同机分区逐字节相等，SHA-256 为 `5992127424b85292b22452c6491e0457a14875da37eab2b0ae0284e5f919764b`。[原厂分区清单](../baseline/partitions.json)
+1. 解扰 65,536 页原始 NAND，重算整片哈希和 GPT CRC，取出 USRDATA。恢复镜像与此前独立提取的同机分区逐字节相等，SHA-256 为 `5992127424b85292b22452c6491e0457a14875da37eab2b0ae0284e5f919764b`。
 2. 读取同机 ROOTFS1 的 `/usr/bin/adbd`，SHA-256 为 `441953420d4ebba5d4e21b47fdb4dfbb9522db3dbcdb4b40b9b811c46322e5ab`。该值与上次在挂载卷上的校验一致。[此前的文件对照](../原厂USB-ADB/comparison.json)
 3. 在隔离 ARM64 环境核验 Dropbear 源码哈希，编译静态程序并封装 UBI。本次交付镜像 SHA-256 为 `654570efe38e69b148b11f5f809d5f554f23bc8a9d053a58250ea2f61f82e55e`。模拟挂载后，版本文件、两个程序和许可证的哈希均通过，Dropbear 返回 `Dropbear v2024.86`。[构建与复核命令](../userdata/README.md)
 4. 同机原分区的离线文件列表工具在 LEB 18 报错。改用 Linux 6.12.30 模拟 NAND，内核成功只读挂载，根目录可读，并提示原卷需要回放日志，因只读挂载而延后。此项验证未覆盖卷中每个文件，也未改写备份。
