@@ -77,31 +77,6 @@
  
              constexpr std::uint32_t kVoiceFeatureFlags =
                  (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5);
---- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
-+++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
-@@ -7,5 +7,6 @@
- #include <chrono>
- #include <cmath>
-+#include <cstdlib>
- #include <cstring>
- #include <fstream>
- #include <nlohmann/json.hpp>
-@@ -122,6 +123,15 @@
-         }) {
-         state.entities.push_back(std::make_unique<BoardSensor>(
-             key++, sensor.id, sensor.name, sensor.unit, sensor.device_class, sensor.decimals));
-+    }
-+    // SL1 has a single RGB indicator driven by the panel.
-+    const char* model = std::getenv("CMCC_MODEL");
-+    if (model && std::strcmp(model, "CMCC-SL1") == 0) {
-+        state.entities.push_back(std::make_unique<BoardSwitch>(key++, "operation_sounds", "Operation Sounds"));
-+        state.entities.push_back(std::make_unique<BoardSwitch>(key++, "wake_chime", "Wake Chime"));
-+        state.entities.push_back(std::make_unique<BoardSwitch>(key++, "startup_chime", "Startup Chime"));
-+        PublishCmccBoardState();
-+        return;
-     }
-     struct Switch {
-         const char* id;
 --- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
 +++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
 @@ -194,7 +194,7 @@

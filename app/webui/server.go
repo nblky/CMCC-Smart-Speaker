@@ -184,14 +184,24 @@ func state() map[string]any {
 	var audio *s1AudioState
 	var speakerEQ *s1SpeakerTuning
 	if model == "CMCC-S1" {
-		rgb = ringColor()
 		value, _ := s1Snapshot()
 		audio = &value
 		speakerEQ = currentS1EQ()
 	}
+	if sharedVoiceBoard() {
+		rgb = ringColor()
+	}
 	var ringLights any
 	if model == "CMCC-S1" {
 		ringLights = s1RingLights()
+	} else if model == "CMCC-SL1" {
+		ringLights = [1][3]int{sl1IndicatorRGB()}
+		// Existing backup clients also consume the legacy panel.rgb field.
+		var state map[string]any
+		if json.Unmarshal(p, &state) == nil && state != nil {
+			state["rgb"] = rgb
+			p, _ = json.Marshal(state)
+		}
 	}
 	return map[string]any{"model": model, "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
 		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/sl1-bt/ready"),
@@ -497,7 +507,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if r.Method == "GET" && (action == "ring-settings" && model == "CMCC-S1" || action == "ring-frame" && sharedVoiceBoard()) {
+	if r.Method == "GET" && sharedVoiceBoard() && (action == "ring-settings" || action == "ring-frame") {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -674,13 +684,13 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "RGB required")
 			return
 		}
-		if model == "CMCC-S1" {
+		if sharedVoiceBoard() {
 			err = setRingColor(in.RGB)
 		} else {
 			result, err = panel(fmt.Sprintf("rgb %d %d %d", in.RGB[0], in.RGB[1], in.RGB[2]))
 		}
 	case "set-ring":
-		if model != "CMCC-S1" {
+		if !sharedVoiceBoard() {
 			fail(w, 404, "light ring settings unavailable")
 			return
 		}
@@ -946,6 +956,9 @@ func main() {
 		loadS1EQ()
 		startS1Audio()
 	} else if model == "CMCC-SL1" {
+		loadS1Ring()
+		go followSpeakerLights()
+		go followS1ReceiverPlayback()
 		loadS1SoundSettings()
 		go listenS1HABoard()
 		go listenSpeakerKeys()

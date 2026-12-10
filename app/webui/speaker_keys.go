@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -196,7 +197,14 @@ func handleSpeakerKey(code uint16) {
 	if model == "CMCC-SL1" {
 		switch code {
 		case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause:
-			_, err = panel(fmt.Sprintf("key %d", code))
+			var result json.RawMessage
+			result, err = panel(fmt.Sprintf("key %d", code))
+			if err == nil && (code == s1KeyVolumeDown || code == s1KeyVolumeUp) {
+				var state struct{ SliderPercent int }
+				if json.Unmarshal(result, &state) == nil {
+					showS1VolumeRing(sl1LightStep(state.SliderPercent))
+				}
+			}
 			if err != nil {
 				log.Printf("SL1 panel key: %v", err)
 			}

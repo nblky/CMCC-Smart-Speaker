@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -46,7 +47,16 @@ func followS1ReceiverPlayback() {
 			airplay = <-playing
 			cancel()
 		}
-		s1ReceiverPlaying.Store(<-dlna || airplay || bluetooth)
+		active := <-dlna || airplay || bluetooth
+		if !active && model == "CMCC-SL1" {
+			raw, err := panel("state")
+			var local struct {
+				Track  string
+				Paused bool
+			}
+			active = err == nil && json.Unmarshal(raw, &local) == nil && local.Track != "" && !local.Paused
+		}
+		s1ReceiverPlaying.Store(active)
 	}
 }
 

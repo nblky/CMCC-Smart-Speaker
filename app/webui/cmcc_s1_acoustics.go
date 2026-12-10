@@ -284,6 +284,18 @@ func s1IdleOrMusicLights(now time.Time, prefs s1RingSettings, playing, mediaMute
 	var lights [s1RingLEDs][3]int
 	if prefs.Style == "spectrum" {
 		palette := [7][3]int{{96, 0, 0}, {96, 26, 0}, {80, 72, 0}, {0, 80, 8}, {0, 65, 85}, {0, 15, 96}, {68, 0, 90}}
+		if model == "CMCC-SL1" {
+			strongest := 0
+			for i, power := range meter.Bands {
+				if power > meter.Bands[strongest] {
+					strongest = i
+				}
+			}
+			for ch, value := range palette[strongest] {
+				lights[0][ch] = int(math.Round(float64(value) * s1MusicStrength(meter.Power)))
+			}
+			return lights
+		}
 		for band, power := range meter.Bands {
 			strength := s1MusicStrength(power)
 			for channel, value := range palette[band] {
@@ -291,7 +303,12 @@ func s1IdleOrMusicLights(now time.Time, prefs s1RingSettings, playing, mediaMute
 			}
 		}
 	} else {
-		count := max(1, int(math.Ceil(s1MusicStrength(meter.Power)*s1RingLEDs)))
+		strength := s1MusicStrength(meter.Power)
+		if model == "CMCC-SL1" {
+			lights[0] = [3]int{0, int(math.Round(80 * strength)), 0}
+			return lights
+		}
+		count := max(1, int(math.Ceil(strength*s1RingLEDs)))
 		for pos := 0; pos < count; pos++ {
 			red := 80 * pos / (s1RingLEDs - 1)
 			lights[pos] = [3]int{red, 80 - red, 0}

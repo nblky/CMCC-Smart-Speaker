@@ -59,3 +59,41 @@ func TestSL1BearingFit(t *testing.T) {
 		t.Fatal("opposite directions cannot determine the second axis")
 	}
 }
+
+func TestSL1SingleLightUsesSharedMusicSettings(t *testing.T) {
+	savedModel, savedMeter, savedAt := model, s1Array.music, s1Array.musicAt
+	t.Cleanup(func() { model, s1Array.music, s1Array.musicAt = savedModel, savedMeter, savedAt })
+	model = "CMCC-SL1"
+	now := time.Now()
+	s1Array.musicAt = now
+	s1Array.music.Power = .01
+	s1Array.music.Bands[5] = .004
+	prefs := s1DefaultRing
+	prefs.Visualizer = true
+	level := s1IdleOrMusicLights(now, prefs, true, false)[0]
+	if level[1] == 0 || level[0] != 0 || level[2] != 0 {
+		t.Fatal("level", level)
+	}
+	prefs.Style = "spectrum"
+	spectrum := s1IdleOrMusicLights(now, prefs, true, false)[0]
+	if spectrum[2] <= spectrum[1] || spectrum[2] == 0 {
+		t.Fatal("spectrum", spectrum)
+	}
+	if s1IdleOrMusicLights(now, prefs, true, true)[0] != [3]int{} {
+		t.Fatal("muted playback")
+	}
+	if s1IdleOrMusicLights(now.Add(time.Second), prefs, true, false)[0] != [3]int{} {
+		t.Fatal("expired reference")
+	}
+	if s1IdleOrMusicLights(now, prefs, false, false)[0] != prefs.Idle {
+		t.Fatal("paused")
+	}
+	for i, percent := range s1GainSteps {
+		if sl1LightStep(percent) != i+1 {
+			t.Fatalf("key %d at %d%%", i+1, percent)
+		}
+	}
+	if sl1LightStep(0) != 0 || sl1LightStep(1) != 1 {
+		t.Fatal("low volume")
+	}
+}

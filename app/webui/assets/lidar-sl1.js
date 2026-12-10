@@ -144,12 +144,13 @@ function cmccSL1Top(parent, scale) {
 if (sl1Buildroot) echoTop = cmccSL1Top;
 if (s1Speaker) echoTop = cmccS1Top;
 
+let sl1FactoryIdle = true;
 function paintSL1Indicator(nodes, rgb) {
   const peak = Math.max(...rgb);
   // The SL1 diffuser looks pale blue at its factory idle PWM (28 on each channel).
-  const factoryIdle = rgb.every(v => v === 28);
+  const factoryIdle = sl1FactoryIdle && peak > 0 && peak <= 28 && rgb.every(v => v === peak);
   const hue = factoryIdle ? "#80caff" : peak ? "rgb(" + rgb.map(v => Math.round(v * 255 / peak)).join(",") + ")" : "transparent";
-  const alpha = factoryIdle ? .85 : Math.pow(peak / 255, .45);
+  const alpha = factoryIdle ? .85 * Math.pow(peak / 28, .45) : Math.pow(peak / 255, .45);
   for (const [led, glow] of nodes) {
     led.style.stroke = glow.style.stroke = hue;
     led.style.opacity = alpha;
@@ -204,6 +205,7 @@ async function boardStats() {
   }
   renderPairPrompt(s.btPair);
   const rgb = s.ringRGB || s.panel?.rgb;
+  if (sl1Buildroot && rgb) sl1FactoryIdle = rgb.every(v => v === 28);
   if (rgb && document.activeElement !== boardColor)
     boardColor.value = "#" + rgb.map((n) => n.toString(16).padStart(2, "0")).join("");
   const micMuted = s.audio?.micMuted ?? s.panel?.muted;
@@ -370,7 +372,7 @@ api = async function (query, post) {
       return boardRequest("wifi-forget", { name: wifi?.configured });
     case "enable":
     case "disable":
-      if (s1Speaker && ["ring", "visualizer", "bootanim"].includes(value))
+      if (sharedVoice && ["ring", "visualizer", "bootanim"].includes(value))
         return boardRequest("set-ring", {id:value, name:key === "enable" ? "on" : "off"});
       if (value === "wifi")
         return boardRequest("wifi-radio", { value: key === "enable" ? 1 : 0 });
@@ -385,7 +387,7 @@ api = async function (query, post) {
         if (key === "dlna" && !prefs.dlnaInstalled) continue;
         services.push({name:key, group:"media", description:key, enabled:prefs[key + ".enabled"] === "on"});
       }
-      if (s1Speaker) {
+      if (sharedVoice) {
         const ring = await boardRequest("ring-settings");
         for (const [name, enabled] of [["ring", ring.enabled], ["visualizer", ring.visualizer], ["bootanim", ring.boot]])
           services.push({name, group:"speaker", enabled});
@@ -401,7 +403,7 @@ api = async function (query, post) {
         settings.push({feature, key, value:prefs[name], default:feature === "ntp" ? fallback : prefs.defaultName || fallback,
           allowed:feature === "ntp" ? "hostname" : "label", description:""});
       }
-      if (s1Speaker) {
+      if (sharedVoice) {
         const ring = await boardRequest("ring-settings");
         for (const [feature, key, value, fallback, allowed] of [
           ["visualizer", "style", ring.style, "level", "level|spectrum"],
@@ -419,7 +421,7 @@ api = async function (query, post) {
         return value === "bluetooth.name" ? boardRequest("bt-name", {name:prefs.defaultName})
           : boardRequest("set-receiver", {id:value, name:prefs.defaultName}, 18000);
       }
-      if (s1Speaker && Object.hasOwn(s1RingDefaults, value))
+      if (sharedVoice && Object.hasOwn(s1RingDefaults, value))
         return boardRequest("set-ring", {id:value, name:key === "set" ? post.body : s1RingDefaults[value]});
       if (value === "bluetooth.name")
         return boardRequest("bt-name", {name:key === "set" ? post.body : "CMCC SL1"});
@@ -1538,7 +1540,7 @@ if (sharedVoice) {
   });
 
 }
-if (s1Speaker) {
+if (sharedVoice) {
   const ringSettings = document.querySelector('#view-ring [data-switch="ring"]').closest(".card");
   ringSettings.querySelector("[data-rows]").dataset.rows = "ring.brightness ring.standby volume.ring svc:bootanim";
   SETTINGS["ring.brightness"] = {unit:"%"};
@@ -1574,21 +1576,35 @@ if (s1Speaker) {
 if (sl1Buildroot) {
   const hero = $("lr-mic").closest(".hero");
   hero.querySelector(".hero-main").append(colours);
-  hero.classList.add("wide");
-  hero.closest(".cols").prepend(hero);
+
   Object.assign(STRINGS.zh, {
     "lr.lead":"查看底部状态灯，设置待机灯色。",
-    "lr.red":"按音量键时亮橘色，档位越高越亮。麦克风静音时亮红色。",
+    "lr.red":"调节主音量时亮橘色，档位越高越亮。麦克风静音时亮红色。",
+    "feature.ring":"状态灯", "lr.ring":"状态灯", "feature.ring:help":"控制底部 RGB 状态灯。",
+    "ring.brightness:help":"统一调节底部状态灯的亮度。",
+    "feature.bootanim":"开机闪烁", "feature.bootanim:help":"开机时底部蓝灯闪烁三次。",
+    "lr.vizNote":"播放时，底部状态灯随扬声器的声音变化。",
+    "visualizer.style:help":"电平模式随声音强弱改变亮度。频谱模式用颜色显示能量最强的频段。",
     "sl1.led":"待机灯色（RGB 驱动值）",
   });
   Object.assign(STRINGS.en, {
     "nav.ring":"Status light", "lr.lead":"View the lower status light and set its idle colour.",
-    "lr.red":"The volume keys light the LED orange. Higher steps are brighter. Red means the microphones are muted.",
+    "lr.red":"Volume changes light the LED orange. Higher levels are brighter. Red means the microphones are muted.",
+    "lr.ring":"Status light", "feature.ring":"Status light", "feature.ring:help":"Control the lower RGB indicator.",
+    "feature.bootanim":"Startup blink", "feature.bootanim:help":"The blue indicator blinks three times at startup.",
+    "lr.vizNote":"The indicator follows the sound playing through the speaker.",
+    "visualizer.style:help":"Level follows the playback loudness. Spectrum colours the LED by the strongest frequency band.",
+    "volume.ring:help":"Show the master volume in orange for two seconds.",
     "sl1.led":"Idle colour (RGB drive levels)",
   });
   Object.assign(STRINGS.de, {
     "nav.ring":"Statuslicht", "lr.lead":"Das untere Statuslicht anzeigen und seine Ruhefarbe einstellen.",
-    "lr.red":"Die Lautstärketasten lassen die LED orange leuchten. Höhere Stufen leuchten heller. Rot zeigt stummgeschaltete Mikrofone an.",
+    "lr.ring":"Statuslicht", "feature.ring":"Statuslicht", "feature.bootanim":"Startblinken",
+    "feature.bootanim:help":"Die blaue LED blinkt beim Start dreimal.",
+    "lr.vizNote":"Die LED reagiert auf die Audiowiedergabe.",
+    "visualizer.style:help":"Pegel steuert die Helligkeit. Spektrum zeigt das stärkste Frequenzband als Farbe.",
+    "volume.ring:help":"Die LED zeigt die Lautstärke zwei Sekunden lang orange an.",
+    "lr.red":"Lautstärkeänderungen lassen die LED orange leuchten. Höhere Stufen leuchten heller. Rot zeigt stummgeschaltete Mikrofone an.",
     "sl1.led":"Ruhefarbe (RGB-Steuerwerte)",
   });
 }

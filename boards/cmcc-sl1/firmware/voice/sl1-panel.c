@@ -26,7 +26,7 @@
 static volatile sig_atomic_t stopping;
 static pid_t voice, player, transport;
 static unsigned queued_toggles;
-static bool muted, startup_prompt_active;
+static bool muted, startup_prompt_active, external_light;
 static int tonefd = -1;
 static int gain = 45, voicefd = -1;
 static long light_until, volume_due;
@@ -46,6 +46,7 @@ static long now_ms(void)
 
 static void led(int red, int green, int blue)
 {
+    if (external_light) return;
     static const char *const names[] = {"red", "green", "blue"};
     const int levels[] = {red, green, blue};
     for (size_t i = 0; i < 3; ++i) {
@@ -427,6 +428,7 @@ int main(int argc, char **argv)
     if (fds[1].fd < 0) return 1;
     fds[2] = (struct pollfd){control_socket("/run/sl1-media-volume.sock", true), POLLIN, 0};
     glob_t paths = {0};
+    external_light = getenv("CMCC_PANEL_EXTERNAL_LIGHT") != NULL;
     bool external_keys = getenv("CMCC_PANEL_EXTERNAL_KEYS") != NULL;
     if (!external_keys && !glob("/dev/input/event*", 0, NULL, &paths)) {
         for (size_t i = 0; i < paths.gl_pathc && n < 10; ++i) {

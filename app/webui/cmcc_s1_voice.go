@@ -132,9 +132,11 @@ func s1VoiceStatus() map[string]any {
 	ready := validS1Orientation(s1Array.profile.Orientation)
 	var axesSaved []bool
 	var indicator []int
+	var ringFrame any = lights
 	if model == "CMCC-SL1" {
 		rgb := sl1IndicatorRGB()
 		indicator = rgb[:]
+		ringFrame = [1][3]int{rgb}
 		_, ready = sl1Geometry(s1Array.profile.Axes)
 		for _, axis := range s1Array.profile.sl1Bearings() {
 			axesSaved = append(axesSaved, len(axis) == 6)
@@ -160,7 +162,7 @@ func s1VoiceStatus() map[string]any {
 		"echoCancellation": arrayReady,
 		"arrayReady":       arrayReady,
 		"direction":        direction,
-		"ringLights":       lights,
+		"ringLights":       ringFrame,
 		"indicatorRGB":     indicator,
 		"microphoneMap":    s1Array.profile.Orientation,
 		"microphoneDbfs":   micLevels,

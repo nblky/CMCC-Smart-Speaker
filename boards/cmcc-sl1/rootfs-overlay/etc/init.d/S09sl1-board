@@ -17,6 +17,12 @@ load() (
     insmod "/lib/modules/$module.ko" "$@" || logger -t sl1 "Could not load $module"
 )
 for m in nvmem_mtk-efuse mtk-socinfo i2c-algo-bit i2c-gpio sl1-es7210 snd-soc-mtk-common snd-soc-mt8516-afe sl1-sound gpio_keys pwm-mediatek leds-pwm; do load "$m"; done
+# Reserve the half-second 16 kHz, 8-channel S16 capture buffer before radio
+# and media services fragment DMA memory. ALSA expresses this value in KiB.
+capture_prealloc=/proc/asound/card0/pcm0c/sub0/prealloc
+if [ -w "$capture_prealloc" ]; then
+    echo 128 > "$capture_prealloc" || logger -t sl1 "Could not reserve capture DMA buffer"
+fi
 if /usr/sbin/sl1-radio-nvram; then
     load sl1_radio
     load wlan_gen2 probe_pause_ms=900 poll_events=0

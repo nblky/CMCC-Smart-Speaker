@@ -182,7 +182,7 @@ func listenS1HABoard() {
 }
 
 func s1HABoardCommand(name, value string) error {
-	if model != "CMCC-S1" && (name == "ring_brightness" || name == "speaker_ring" || name == "music_lights") {
+	if !sharedVoiceBoard() && (name == "ring_brightness" || name == "speaker_ring" || name == "music_lights") {
 		return errors.New("ring control unavailable")
 	}
 	switch name {

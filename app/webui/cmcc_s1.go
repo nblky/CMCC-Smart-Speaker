@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -56,9 +57,13 @@ func s1RingPreferences() s1RingSettings {
 }
 
 func loadS1Ring() {
-	s1Ring.settings = s1DefaultRing
+	defaults := s1DefaultRing
+	if model == "CMCC-SL1" {
+		defaults.Idle = [3]int{28, 28, 28}
+	}
+	s1Ring.settings = defaults
 	if data, err := os.ReadFile(filepath.Join(configDir, "ring.json")); err == nil {
-		saved := s1DefaultRing
+		saved := defaults
 		if json.Unmarshal(data, &saved) == nil && saved.valid() {
 			s1Ring.settings = saved
 		}
@@ -67,6 +72,9 @@ func loadS1Ring() {
 	if marker, err := os.OpenFile("/run/cmcc-s1-ring-started", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600); err == nil {
 		marker.Close()
 		s1Ring.bootAt = time.Now()
+		if model == "CMCC-SL1" {
+			s1Ring.bootUntil = s1Ring.bootAt.Add(2400 * time.Millisecond)
+		}
 	}
 }
 
@@ -153,6 +161,9 @@ func setS1RingSetting(name, value string) error {
 
 func ringChannel(light, color int) string {
 	// Each consecutive triple is wired red, green, blue on the S1 board.
+	if model == "CMCC-SL1" {
+		return "/sys/class/leds/" + [...]string{"red", "green", "blue"}[color] + "/brightness"
+	}
 	return fmt.Sprintf("/sys/class/leds/ring:channel-%02d/brightness", light*3+color+1)
 }
 
@@ -200,7 +211,11 @@ func s1VolumeLights(count int) [s1RingLEDs][3]int {
 
 func writeS1Lights(lights [s1RingLEDs][3]int) error {
 	var err error
-	for light, colorValues := range lights {
+	count := len(lights)
+	if model == "CMCC-SL1" {
+		count = 1
+	}
+	for light, colorValues := range lights[:count] {
 		for color, value := range colorValues {
 			if s1Ring.initialized && value == s1Ring.display[light][color] {
 				continue
@@ -252,18 +267,45 @@ func showS1VolumeRing(step int) {
 	s1Ring.volumeUntil = time.Now().Add(2 * time.Second)
 }
 
-func followS1Ring() {
+// The SL1 panel publishes the effective master percentage for every receiver
+// and the keys. Its twelve key positions use the factory gain percentages.
+func sl1LightStep(percent int) int {
+	if percent == 0 {
+		return 0
+	}
+	best := 0
+	for i, level := range s1GainSteps {
+		if math.Abs(float64(level-percent)) < math.Abs(float64(s1GainSteps[best]-percent)) {
+			best = i
+		}
+	}
+	return best + 1
+}
+
+func followSpeakerLights() {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
 	var lastError time.Time
+	lastPercent := -1
 	for now := range ticker.C {
 		phase := s1VoicePhase()
 		audio, _ := s1Snapshot()
+		if model == "CMCC-SL1" {
+			value, _, _ := strings.Cut(read("/run/sl1-speaker.state"), " ")
+			if percent, err := strconv.Atoi(value); err == nil {
+				if lastPercent >= 0 && percent != lastPercent {
+					showS1VolumeRing(sl1LightStep(percent))
+				}
+				lastPercent = percent
+			}
+			audio.MediaMuted = lastPercent == 0
+			audio.MicMuted = exists("/run/sl1-mic-muted")
+		}
 		if audio.MicMuted {
 			phase = ""
 		}
 		var direction *float64
-		if phase == "listening" {
+		if phase == "listening" && model != "CMCC-SL1" {
 			direction = s1RecentVoiceDirection(now)
 		}
 		var rgb [3]int
@@ -296,7 +338,11 @@ func followS1Ring() {
 		switch {
 		case !prefs.Enabled:
 		case !s1Ring.bootAt.IsZero() && (s1Ring.bootUntil.IsZero() || now.Before(s1Ring.bootUntil)):
-			if prefs.Boot {
+			if prefs.Boot && model == "CMCC-SL1" {
+				if now.Sub(s1Ring.bootAt)/(400*time.Millisecond)%2 == 0 {
+					lights[0] = [3]int{0, 0, 32}
+				}
+			} else if prefs.Boot {
 				var frame [s1RingLEDs][3]int
 				position := int(now.Sub(s1Ring.bootAt)/(60*time.Millisecond)) % s1RingLEDs
 				frame[position] = [3]int{0, 24, 64}
@@ -308,7 +354,11 @@ func followS1Ring() {
 		case phase != "":
 			lights = s1RingLightsByPWM(s1VoiceLights(rgb, s1Ring.direction))
 		case now.Before(s1Ring.volumeUntil):
-			lights = s1VolumeLights(s1Ring.volume)
+			if model == "CMCC-SL1" {
+				lights[0] = [3]int{8 * s1Ring.volume, 3 * s1Ring.volume, 0}
+			} else {
+				lights = s1VolumeLights(s1Ring.volume)
+			}
 		case audio.MicMuted:
 			lights = s1VoiceLights([3]int{48, 0, 0}, nil)
 		default:
