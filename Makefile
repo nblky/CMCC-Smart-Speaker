@@ -6,7 +6,9 @@ KBUILDER := cmcc-speaker-kernel:local
 DOWNLOADS := $(CURDIR)/.cache/dl
 .DEFAULT_GOAL := firmware
 
-ifeq ($(BOARD),cmcc-sl1)
+ifeq ($(BOARD),mini-s1)
+include boards/mini-s1/firmware.mk
+else ifeq ($(BOARD),cmcc-sl1)
 include boards/cmcc-sl1/firmware.mk
 else
 ifneq ($(strip $(CMCC_S1_KEY_DIR)),)

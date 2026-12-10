@@ -2,6 +2,10 @@
 
 本仓库按 `BOARD` 构建智能音箱固件。CMCC-S1 和 CMCC-SL1 使用同一份 Linux 7.3.8、Buildroot 2026.02.3、Web UI、原厂「和苗和苗」唤醒包、声学算法、ESPHome／Sendspin 和配网流程。公共服务位于 `boards/common` 和 `package`，网页和声学算法位于 `app/webui`。每款设备在 `boards/<型号>` 配置设备树、驱动、ALSA 通道、面板与分区格式。两套固件按型号独立生成。
 
+## 构建 DuerOS MINI-S1 内存诊断镜像
+
+君正 X1830 的 MINI-S1 使用同一份 Linux 7.3.8 源码。运行 `make BOARD=mini-s1 ram-image` 生成 MIPS32 小端内存诊断镜像。[MINI-S1 构建及 USB 验证](boards/mini-s1/README.md)
+
 ## 构建 CMCC-SL1
 
 导入 SL1 板级资源和 S1 唤醒资源后，运行 `make BOARD=cmcc-sl1 SL1_VERSION=版本号 web-upgrade`。内核 FIT、Buildroot 系统镜像和签名网页升级包输出到 `out/cmcc-sl1/firmware/`。已安装兼容 A/B 引导的 SL1 可在 `#system` 上传签名包，交替更新 A、B 槽。SL1 的首装和引导由独立工程管理。[CMCC-SL1 构建及验证](boards/cmcc-sl1/README.md)

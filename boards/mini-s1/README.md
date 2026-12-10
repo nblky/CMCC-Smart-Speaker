@@ -1,0 +1,18 @@
+# DuerOS MINI-S1
+
+MINI-S1 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM。现阶段的构建目标是 Linux 7.3.8 内存启动诊断。镜像内置设备树、BusyBox 和 DWC2 USB CDC ACM。内核禁用 MTD。
+
+```sh
+make BOARD=mini-s1 ram-image
+```
+
+构建使用本仓库锁定的 Linux 源码和 Docker 内的 MIPS 小端交叉工具链。输出位于 `out/mini-s1/ram/`。`minis1-ram.uImage` 使用原厂镜像的加载及入口地址 `0x81f00000`，封装 MIPS 自解压内核和追加设备树。`minis1-ram.bin` 是相同的 uImage 载荷。两者均供 RAM 启动测试使用。
+
+## Micro-USB 验证
+
+- 原厂 Linux 3.10.14 使用 ADB，Mac 识别为 `18d1:d002` 和 `Duros_dev`。
+- 无按键冷上电及 `adb reboot bootloader` 均回到原厂 ADB。监听未捕获 X1830 BootROM 下载设备。
+- X1830 手册第 21.3.3、32.4 和 32.6.3 节说明，复位采样的 `BOOT_SEL[1:0]` 由 PC01、PC00 提供。采样值为 `11` 时，BootROM 通过 Micro-USB 枚举为 `a108:4785`。MINI-S1 上 PC01 对应的测试点或按钮待确认。 [X1830 编程手册](https://github.com/Ingenic-community/datasheets/blob/main/X/X1830_PM_20200316.pdf)
+- 进入 BootROM 后，第一阶段加载器需要初始化这块板的 DDR，再加载内核到 RAM。启动成功后，Mac 应出现 `/dev/cu.usbmodem*`。通过该端口执行 `uname -r` 和 `dmesg` 即可验收版本和启动日志。
+
+已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。7.3.8 的真机启动仍待验证。
