@@ -58,6 +58,8 @@ chroot /rootfs /bin/sh -exc '
     /usr/bin/linux-voice-assistant-cpp --help 2>&1 | grep -q -- --capture-channels
     /usr/bin/shairport-sync -V
     /usr/bin/gmediarender --version
+    # With no soundcard, the packaged ALSA configuration must still resolve null.
+    /usr/bin/aplay -L | grep -qx null
     /opt/cmcc-factory-wake/run --pcm </dev/null
     ip link set lo up
     export CMCC_USB_IP=127.0.0.1 CMCC_USB_PEER=127.0.0.1
