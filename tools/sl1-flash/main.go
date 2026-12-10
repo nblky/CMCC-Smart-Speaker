@@ -187,10 +187,22 @@ func main() {
 	addr := flag.String("addr", "http://192.168.77.1", "音箱 USB 或 Wi-Fi 管理地址")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "CMCC-SL1 签名 A/B 刷机工具\n用法：sl1-flash [-addr URL] status | check 升级包 | install 升级包\ncheck 只校验。install 写入备用槽并等待重启确认。")
+		fmt.Fprintln(os.Stderr, "首装模式：factory-check 首装包 | factory-backup 首装包 新备份目录 | factory-backup-check 首装包 备份目录 | factory-install 首装包 备份目录（需先进入 SL1 RAM 维护环境）")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
 	args := flag.Args()
+	if len(args) == 2 && args[0] == "factory-check" || len(args) == 3 && (args[0] == "factory-backup" || args[0] == "factory-backup-check" || args[0] == "factory-install") {
+		dir := ""
+		if len(args) == 3 {
+			dir = args[2]
+		}
+		if err := runFactory(args[0], args[1], dir); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if !(len(args) == 1 && args[0] == "status" || len(args) == 2 && (args[0] == "check" || args[0] == "install")) {
 		flag.Usage()
 		os.Exit(2)

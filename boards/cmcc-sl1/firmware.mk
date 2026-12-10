@@ -102,12 +102,12 @@ verify-ab: $(OUTPUT)/nandsim-Image flash-tools sl1-ubi-builder
 	$(SL1_BOARD)/verify-ab.sh
 
 .PHONY: host-flasher
-host-flasher:
+host-flasher: $(SL1_PUBLIC_KEY)
 	mkdir -p "$(OUTPUT)/host-flasher"
-	cd tools/sl1-flash && set -eu; for os in darwin linux windows; do \
+	cd tools/sl1-flash && set -eu; key=$$(od -An -v -tx1 "$(SL1_PUBLIC_KEY)" | tr -d " \n"); for os in darwin linux windows; do \
 		for arch in amd64 arm64; do \
 			suffix=; if [ "$$os" = windows ]; then suffix=.exe; fi; \
-			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w" -o "$(CURDIR)/$(OUTPUT)/host-flasher/sl1-flash-$$os-$$arch$$suffix" .; \
+			CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -trimpath -ldflags="-s -w -X main.factoryKey=$$key" -o "$(CURDIR)/$(OUTPUT)/host-flasher/sl1-flash-$$os-$$arch$$suffix" .; \
 		done; \
 	done
 	cd "$(OUTPUT)/host-flasher" && shasum -a 256 sl1-flash-* > SHA256SUMS
@@ -116,3 +116,15 @@ host-flasher:
 # Package the already signed release selected by the firmware builder.
 host-flasher-kit: host-flasher
 	python3 tools/sl1-flash/package-kit.py "$(OUTPUT)"
+
+.PHONY: factory-kit
+# Package the selected signed firmware and the matching cold-boot and reader builds.
+factory-kit: host-flasher $(OUTPUT)/factory/reader.bin
+	python3 $(SL1_BOARD)/factory/package.py "$(OUTPUT)" "$(SL1_KEY_DIR)"
+	python3 tools/sl1-flash/package-kit.py "$(OUTPUT)" factory
+
+$(OUTPUT)/factory/reader.bin: $(wildcard $(SL1_BOARD)/factory/reader/*) | sl1-bootloader-builder
+	mkdir -p "$(dir $@)"
+	docker run --rm --network none --platform linux/arm64 -v "$(CURDIR)/$(SL1_BOARD)/factory/reader:/src:ro" \
+		-v "$(CURDIR)/$(OUTPUT)/factory:/out" $(SL1_UBOOT_IMAGE) sh -ec \
+		'gcc -Os -ffreestanding -fno-stack-protector -fno-pie -mgeneral-regs-only -nostdlib -static -Wl,--build-id=none,-T,/src/linker.ld -o /tmp/reader /src/start.S /src/nand_reader.c && objcopy -O binary /tmp/reader /out/reader.bin'

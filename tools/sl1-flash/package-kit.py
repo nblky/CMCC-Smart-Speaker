@@ -9,6 +9,9 @@ dest = root / "host-flasher"
 firmware = root / "firmware" / "CMCC-SL1-ab-update.tar.gz"
 files = [dest / ("sl1-flash-" + os + "-" + arch + (".exe" if os == "windows" else ""))
          for os in ("darwin", "linux", "windows") for arch in ("amd64", "arm64")]
+factory = len(sys.argv) == 3 and sys.argv[2] == "factory"
+if factory:
+    firmware = root / "firmware" / "CMCC-SL1-factory-install.zip"
 files.append(firmware)
 checksums = "".join(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n" for path in files)
 guide = """CMCC-SL1 双槽升级工具
@@ -32,6 +35,9 @@ Intel/AMD 的 64 位处理器选择 amd64 文件。Linux 选择 linux 文件。
 install 会进行包校验、写备用槽、读回、重启和新槽健康确认。
 """
 target = dest / "CMCC-SL1-AB-flasher.zip"
+if factory:
+    target = dest / "CMCC-SL1-factory-kit.zip"
+    guide = (Path(__file__).resolve().parents[2] / "boards/cmcc-sl1/factory/README.md").read_text()
 temp = target.with_suffix(".zip.tmp")
 try:
     with zipfile.ZipFile(temp, "w") as kit:

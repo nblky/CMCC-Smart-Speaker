@@ -50,7 +50,7 @@ make verify-bootloader BOARD=cmcc-sl1
 
 旧 SL1 工程在从 RAM 运行的维护 Linux 中刷写。工具包中的 `flash_erase`、`nandwrite`、`nanddump` 负责原始 NAND 分区的擦除、写入和读回。`ubiformat` 负责写入已脱离 UBI 的系统分区，其他 UBI 工具负责附着、检查和挂载所需的块设备。普通系统的设备树对引导及系统分区使用只读标记。维护时按目标机报告的分区名称、起点和长度核对，旧实验脚本中的 MTD 编号和旧机镜像摘要仅适用于对应实验。
 
-原厂 LK 机器经 Micro-USB 首装自制引导和整套 Buildroot 的主机端安装流程仍待集成和实机验收。当前自制 U-Boot 使用 Fastboot 做 RAM 调试，构建配置关闭了 Fastboot 分区刷写。工具目录中的 `verify_boot_nand.py` 可离线校验旧测试机的原厂 NAND 转储，使用 Python 3 与 bchlib，分区摘要见[原厂测试机基线](baseline/partitions.json)。
+原厂首装候选工具提供 BROM 全片备份、备份复核，以及进入 RAM 维护 Linux 后的三分区写入。原厂机从 BROM 自动转入维护环境和首次 NAND 冷启动仍待验收。构建、主机依赖和使用步骤见[原厂首装说明](factory/README.md)。当前自制 U-Boot 使用 Fastboot 做 RAM 调试，构建配置关闭了 Fastboot 分区刷写。工具目录中的 `verify_boot_nand.py` 可离线校验旧测试机的原厂 NAND 转储，使用 Python 3 与 bchlib，分区摘要见[原厂测试机基线](baseline/partitions.json)。
 
 ## A/B 网页升级
 
