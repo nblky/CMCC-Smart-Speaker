@@ -27,6 +27,8 @@ case "$1" in
         start_wifi
         ;;
     start)
+        name=$(/opt/sl1-web/default-receiver-name)
+        case "$name" in *-Souds-????) hostname "$name" ;; esac
         start_wifi || logger -t cmcc-web "Wi-Fi station startup failed"
         start-stop-daemon -S -q -b -m -p /run/cmcc-web.pid -x /usr/bin/cmcc-web -O /run/cmcc-web.log
         ;;

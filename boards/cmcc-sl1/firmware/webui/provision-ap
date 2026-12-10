@@ -32,8 +32,7 @@ esac
 [ -f /run/sl1-settings-ready ] && [ -e "$ctrl" ] || exit 1
 [ ! -e "$d/ready" ] || exit 0
 trap 'stop' EXIT
-mac=$(cat /sys/class/net/wlan0/address)
-ssid=$(printf '%s\n' "$mac" | awk -F: 'NF==6 && $5 ~ /^[[:xdigit:]][[:xdigit:]]$/ && $6 ~ /^[[:xdigit:]][[:xdigit:]]$/ {print "XiaoYan-"toupper($5 $6)}')
+ssid=$(/opt/sl1-web/default-receiver-name)
 [ -n "$ssid" ]
 echo 1 >"$ctrl"
 ip link set ap0 up

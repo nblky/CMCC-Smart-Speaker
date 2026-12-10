@@ -69,6 +69,8 @@ chown cmccdlna:audio "$run/home"
 chgrp audio /run/sl1-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
 chmod 660 /run/sl1-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
 mac=$(tr -d ':\n' </sys/class/net/wlan0/address)
+# GLib decodes command-line strings using the locale. Web receiver names are UTF-8.
+export CHARSET=UTF-8
 export XDG_CACHE_HOME="$run/home"
 export GST_REGISTRY_FORK=no
 export SL1_DLNA_HANDOFF_PCM=cmcc_mix

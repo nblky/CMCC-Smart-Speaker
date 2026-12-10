@@ -52,6 +52,15 @@ chroot /rootfs /bin/sh -exc '
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     . /etc/default/cmcc-web
     test "$CMCC_MODEL" = CMCC-SL1
+    mkdir -p /run/sl1-radio-nvram /run/sl1-config
+    # Fixture for the six-byte Gen2 WLAN address, also usable before wlan0 appears.
+    printf "\000\000\000\000\002\021\042\063\252\274" >/run/sl1-radio-nvram/WIFI
+    test "$(/opt/sl1-web/default-receiver-name)" = SL1-Souds-AABC
+    touch /run/sl1-settings-ready
+    echo "{\"operation\":false,\"startup\":true}" >/run/sl1-config/sounds.json
+    /usr/bin/cmcc-web load-sounds
+    test -e /run/cmcc-operation-sounds-off
+    test ! -e /run/cmcc-startup-chime-off
     test -x /sbin/init
     for path in /usr/bin/linux-voice-assistant-cpp /opt/cmcc-factory-wake/run /usr/bin/sl1-panel /usr/bin/bluealsa; do test -x "$path"; done
     command -v wpa_cli
@@ -70,6 +79,9 @@ chroot /rootfs /bin/sh -exc '
     done
     grep -q "<title>CMCC-SL1</title>" /tmp/page
     wget -qO /tmp/voice http://127.0.0.1:8080/api/voice
+    wget -qO /tmp/sounds http://127.0.0.1:8080/api/sound-settings
+    grep -q "\"operation\":false" /tmp/sounds
+    grep -q "\"startup\":true" /tmp/sounds
     grep -q "和苗和苗" /tmp/voice
     grep -q "\"wakeAvailable\":true" /tmp/voice
 

@@ -5,12 +5,12 @@ umask 077
 dest=/run/sl1-radio-nvram
 [ -s "$dest/WIFI" ] && [ -s "$dest/BT_Addr" ] && exit 0
 mtd=$(awk -F: '/"NVRAM"$/ { print $1 }' /proc/mtd)
-test -c "/dev/${mtd}ro"
+test -n "$mtd" && test -c "/dev/$mtd"
 erase=$(cat "/sys/class/mtd/$mtd/erasesize")
 tmp=$(mktemp -d /run/.sl1-radio.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/records"
-nanddump --bb skipbad -f "$tmp/nvram" "/dev/${mtd}ro"
+nanddump --bb skipbad -f "$tmp/nvram" "/dev/$mtd"
 
 # The first good eraseblock holds the index. Record offsets are relative
 # to the data area starting in the next good eraseblock.

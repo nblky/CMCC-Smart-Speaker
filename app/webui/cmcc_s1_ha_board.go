@@ -38,14 +38,26 @@ func s1SoundPreferences() s1SoundSettings {
 	return s1Sounds.settings
 }
 
-func applyS1WakeChime(enabled bool) error {
+func setSoundMarker(path string, enabled bool) error {
 	if enabled {
-		if err := os.Remove(s1WakeChimeDisabled); err != nil && !os.IsNotExist(err) {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 		return nil
 	}
-	return os.WriteFile(s1WakeChimeDisabled, nil, 0600)
+	return os.WriteFile(path, nil, 0600)
+}
+
+func applySoundMarkers(settings s1SoundSettings) error {
+	if model == "CMCC-SL1" {
+		if err := setSoundMarker("/run/cmcc-operation-sounds-off", settings.Operation); err != nil {
+			return err
+		}
+		if err := setSoundMarker("/run/cmcc-startup-chime-off", settings.Startup); err != nil {
+			return err
+		}
+	}
+	return setSoundMarker(s1WakeChimeDisabled, settings.Wake)
 }
 
 func loadS1SoundSettings() {
@@ -54,8 +66,8 @@ func loadS1SoundSettings() {
 			s1Sounds.settings = saved
 		}
 	}
-	if err := applyS1WakeChime(s1Sounds.settings.Wake); err != nil {
-		log.Printf("S1 wake prompt: %v", err)
+	if err := applySoundMarkers(s1Sounds.settings); err != nil {
+		log.Printf("sound settings: %v", err)
 	}
 }
 
@@ -83,9 +95,6 @@ func setS1Sound(name string, enabled bool) error {
 	switch name {
 	case "wake_chime":
 		next.Wake = enabled
-		if err := applyS1WakeChime(enabled); err != nil {
-			return err
-		}
 	case "startup_chime":
 		next.Startup = enabled
 	case "operation_sounds":
@@ -93,15 +102,15 @@ func setS1Sound(name string, enabled bool) error {
 	default:
 		return errors.New("unknown sound setting")
 	}
+	if err := applySoundMarkers(next); err != nil {
+		return errors.Join(err, applySoundMarkers(s1Sounds.settings))
+	}
 	data, err := json.Marshal(next)
 	if err == nil {
 		err = saveSetting("sounds.json", data)
 	}
 	if err != nil {
-		if name == "wake_chime" {
-			_ = applyS1WakeChime(s1Sounds.settings.Wake)
-		}
-		return err
+		return errors.Join(err, applySoundMarkers(s1Sounds.settings))
 	}
 	s1Sounds.settings = next
 	return nil
@@ -173,6 +182,9 @@ func listenS1HABoard() {
 }
 
 func s1HABoardCommand(name, value string) error {
+	if model != "CMCC-S1" && (name == "ring_brightness" || name == "speaker_ring" || name == "music_lights") {
+		return errors.New("ring control unavailable")
+	}
 	switch name {
 	case "bluetooth_pair":
 		return openPairWindow()

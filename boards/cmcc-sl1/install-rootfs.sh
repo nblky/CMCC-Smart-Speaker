@@ -6,7 +6,7 @@ fw=$board/firmware
 kernel=$BR2_EXTERNAL_CMCC_SPEAKER_PATH/out/cmcc-sl1/kernel
 assets=$BR2_EXTERNAL_CMCC_SPEAKER_PATH/.cache/sl1-bsp
 cc=$HOST_DIR/bin/aarch64-none-linux-gnu-gcc
-mkdir -p "$root/var/lib/bluetooth" "$root"/lib/firmware/sl1 "$root"/lib/modules "$root"/opt/sl1-voice/sounds "$root"/mnt/sl1-userdata "$root"/usr/lib/alsa-lib
+mkdir -p "$root/var/lib/pulse" "$root/var/lib/bluetooth" "$root"/lib/firmware/sl1 "$root"/lib/modules "$root"/opt/sl1-voice/sounds "$root"/mnt/sl1-userdata "$root"/usr/lib/alsa-lib
 install -m 644 "$kernel"/modules/*.ko "$root/lib/modules/"
 install -m 644 "$assets"/firmware/* "$root/lib/firmware/"
 for record in WIFI BT_Addr; do ln -snf "/run/sl1-radio-nvram/$record" "$root/lib/firmware/sl1/$record"; done

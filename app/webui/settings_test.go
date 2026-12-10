@@ -22,13 +22,20 @@ func TestFactoryLoginLifecycle(t *testing.T) {
 		if body != "" {
 			method = "POST"
 		}
-		r := httptest.NewRequest(method, "http://192.168.1.4/api/"+action, strings.NewReader(body))
+		localIP := "192.168.1.4"
+		if action == "set-auth" {
+			localIP = usbAddress
+		}
+		r := httptest.NewRequest(method, "http://"+localIP+"/api/"+action, strings.NewReader(body))
+		if action == "set-auth" {
+			r.RemoteAddr = net.JoinHostPort(usbPeer, "32000")
+		}
 		r.Header.Set("X-SL1-Request", "1")
 		r.Header.Set("Content-Type", "application/json")
 		if cookie != "" {
 			r.Header.Set("Cookie", cookie)
 		}
-		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP("192.168.1.4"), Port: 80}))
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(localIP), Port: 80}))
 		w := httptest.NewRecorder()
 		serve(w, r)
 		return w

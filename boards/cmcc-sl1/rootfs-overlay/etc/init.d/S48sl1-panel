@@ -1,6 +1,8 @@
 #!/bin/sh
 case "$1" in
     start)
+        . /etc/default/cmcc-web
+        /usr/bin/cmcc-web load-sounds || exit 1
         chgrp audio /dev/snd/pcmC0D2p /dev/snd/controlC0 /dev/snd/timer
         chmod 660 /dev/snd/pcmC0D2p /dev/snd/controlC0 /dev/snd/timer
         amixer -q -D sl1 cset 'name=Audio Amp Playback Volume' 1,1

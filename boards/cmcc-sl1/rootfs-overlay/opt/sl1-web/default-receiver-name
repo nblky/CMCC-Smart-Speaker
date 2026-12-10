@@ -1,4 +1,0 @@
-#!/bin/sh
-name=$(cat /run/sl1-web/bt-name 2>/dev/null) && { echo "$name"; exit; }
-suffix=$(awk -F: 'NF==6 {print toupper($5 $6)}' /sys/class/net/wlan0/address 2>/dev/null)
-echo "XiaoYan${suffix:+-$suffix}"

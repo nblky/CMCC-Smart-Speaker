@@ -94,6 +94,40 @@ function cmccS1Top(parent, scale) {
     return [segs.appendChild(svg("use", attrs)), halos.appendChild(svg("use", attrs))];
   });
 }
+function cmccSL1Top(parent, scale) {
+  const id = "cmcc-sl1-" + echoes++;
+  const cover = parent.appendChild(svg("g", {class: "echo cmcc-sl1-top",
+    transform: "scale(" + scale + ") translate(-50 -50)"}));
+  cover.innerHTML = `
+    <defs>
+      <radialGradient id="${id}-cap" cx="35%" cy="20%" r="85%">
+        <stop stop-color="#f3f0e7"/><stop offset="1" stop-color="#cdc8ba"/>
+      </radialGradient>
+      <filter id="${id}-glow" x="-50%" y="-180%" width="200%" height="460%">
+        <feGaussianBlur stdDeviation="1.3"/>
+      </filter>
+    </defs>
+    <circle cx="50" cy="50" r="49.6" fill="url(#${id}-cap)" stroke="#b9b5a9" stroke-width=".6"/>
+    <path d="M27 74Q15 67 15 48a35 35 0 0 1 70 0q0 15-10 26Z"
+      fill="#e1ddcf" stroke="#b8b4a9" stroke-width=".65"/>
+    <g fill="#373732">
+      <circle class="mic-hole" cx="29" cy="15" r=".86"/><circle class="mic-hole" cx="70" cy="15" r=".86"/>
+      <circle class="mic-hole" cx="8" cy="48" r=".86"/><circle class="mic-hole" cx="92" cy="48" r=".86"/>
+      <circle class="mic-hole" cx="29" cy="85" r=".86"/><circle class="mic-hole" cx="72" cy="85" r=".86"/>
+    </g>
+    <g fill="none" stroke="#656357" stroke-width=".8" stroke-linecap="round" stroke-linejoin="round">
+      <path class="mute-key" d="M49 23v-1.7a1 1 0 0 1 2 0v2a1 1 0 0 1-.2.6M48.2 23a1.8 1.8 0 0 0 3.2 1.2M50 25v.8m-1.2 0h2.4m-3.4-5.5 4.3 5"/>
+      <path class="volume-down-key" d="M22.5 48h4"/><path class="volume-up-key" d="M74 48h4m-2-2v4"/>
+      <path class="play-key" d="M49 63.3v3.4l2.6-1.7Z"/>
+    </g>
+    <path d="M47 94h6" stroke="#b6b4aa" stroke-width="2" stroke-linecap="round"/>
+  `;
+  const line = {d:"M47 94h6", fill:"none", "stroke-linecap":"round", opacity:0};
+  const glow = cover.appendChild(svg("path", {...line, "stroke-width":3, filter:"url(#" + id + "-glow)"}));
+  const led = cover.appendChild(svg("path", {...line, "stroke-width":2}));
+  return [[led, glow]];
+}
+if (sl1Buildroot) echoTop = cmccSL1Top;
 if (s1Speaker) echoTop = cmccS1Top;
 const sl1FactoryBands = [
   {slot: 1, hz: 250, db: -5, q: 1.2},
@@ -125,9 +159,9 @@ async function boardStats() {
   ]);
   const speakerTuning = s1Speaker ? s.speakerEQ : s.panel;
   if (revision === tuningRevision && !tuningWrites) renderSpeakerTuning(speakerTuning);
-  if (s1Speaker) {
+  if (sharedVoice) {
     $("temps").closest(".card").hidden = !metrics.temps.length;
-    $("rails").closest(".card").hidden = !metrics.rails?.length;
+    $("rails").closest(".card").hidden = !metrics.rails?.length && !sl1Buildroot;
     for (const [id, visible] of [
       ["cpu-freq", metrics.cpu.freq_khz.some(value => value != null)],
       ["cpu-max", metrics.cpu.max_khz != null],
@@ -163,8 +197,9 @@ async function boardStats() {
     mic_muted: micMuted,
     mic: s.mic,
     media: s.media,
-    ring: s.ringLights || [rgb || s.led.map(Number)],
-    rails: metrics.rails || [],
+    ring: s.ringLights || [s.led.map(Number)],
+    rails: (metrics.rails || []).map(rail => rail.source === "regulator"
+      ? {...rail, name: rail.name + " · " + t("sl1.voltageSetting")} : rail),
   };
 }
 async function boardNetwork() {
@@ -218,7 +253,7 @@ api = async function (query, post) {
     case "logout":
       return boardRequest("logout", {});
     case "reboot":
-      if (s1Speaker) return boardRequest("reboot", {});
+      if (sharedVoice) return boardRequest("reboot", {});
       throw new ApiError(unsupported());
     case "auth_set": {
       const [scope, kind, current, password] = post.body.split("\n");
@@ -348,7 +383,7 @@ api = async function (query, post) {
     }
     case "set":
     case "unset":
-      if (s1Speaker && key === "unset" && ["bluetooth.name", "airplay.name", "dlna.name"].includes(value)) {
+      if (sharedVoice && key === "unset" && ["bluetooth.name", "airplay.name", "dlna.name"].includes(value)) {
         const prefs = await boardRequest("receiver-settings", {});
         return value === "bluetooth.name" ? boardRequest("bt-name", {name:prefs.defaultName})
           : boardRequest("set-receiver", {id:value, name:prefs.defaultName}, 18000);
@@ -674,7 +709,7 @@ const boardStrings = {
   "wf.note":
     "Choose a WPA2-Personal network over USB or the speaker hotspot. The speaker saves it after connecting.",
   "wf.forgotten": "Network forgotten.",
-  "wf.airplay": "AirPlay receiver: CMCC SL1 AirPlay",
+  "wf.airplay": "AirPlay receiver",
   "wf.airplayNote": "",
   "sl1.accept": "Confirm pairing",
   "sl1.decline": "Decline",
@@ -707,7 +742,7 @@ STRINGS.zh = {
   "wf.rate": "链路速率",
   "wf.saved": "已配置网络",
   "wf.forgotten": "已忘记网络。",
-  "wf.airplay": "AirPlay 接收名称为 CMCC SL1 AirPlay。",
+  "wf.airplay": "AirPlay 接收器。",
   "wf.airplayNote": "",
   "wf.forget": "忘记网络",
   "wf.other": "其他网络…",
@@ -840,13 +875,13 @@ for (const [selector, key, en, zh] of [
     }
   }
 }
-$("model").textContent = "CMCC SL1";
-document.querySelector("#login .grad").textContent = "CMCC SL1";
+$("model").textContent = document.title;
+document.querySelector("#login .grad").textContent = document.title;
 $("data-import").accept = ".json,application/json";
 $("data-pick").disabled = false;
 $("data-restore-need").hidden = true;
 for (const id of [
-  ...(!s1Speaker ? ["reboot"] : []),
+  ...(!sharedVoice ? ["reboot"] : []),
   "upd-check",
   "vc-model-get",
   "vc-key-test",
@@ -904,7 +939,7 @@ if (onSetupAP) {
 }
 const micDetail = el("p", "muted");
 const s1RingDefaults = {"visualizer.style":"level", "ring.brightness":"100", "ring.standby":"on", "volume.ring":"on"};
-if (s1Speaker) {
+if (sharedVoice) {
   SETUP_STEPS.splice(0, SETUP_STEPS.length, "welcome", "auth", "wifi", "name", "done");
   DEVICE_NAMES.push("dlna.name");
   SETUP.done.apply = () => { location.hash = "overview"; return false; };
@@ -939,15 +974,15 @@ if (s1Speaker) {
     ["sys.restart", "Restart", "重启", "Neustart"],
     ["sys.reboot", "Restart", "重启", "Neu starten"],
     ["sys.restartNote", "Playback stops until the speaker is back.", "音箱恢复在线前，播放会中断。", "Die Wiedergabe stoppt bis zum Neustart."],
-    ["sys.rebootQ", "Restart CMCC-S1?", "重启 CMCC‑S1？", "CMCC-S1 neu starten?"],
+    ["sys.rebootQ", "Restart the speaker?", "重启音箱？", "Lautsprecher neu starten?"],
     ["sys.rebootText", "The page will reconnect when the speaker is back.", "音箱重新上线后，管理页会自动连接。", "Die Seite verbindet sich nach dem Neustart wieder."],
-    ["com.restarting", "CMCC-S1 is restarting. The page will reconnect.", "CMCC‑S1 正在重启，管理页会自动连接。", "CMCC-S1 startet neu. Die Seite verbindet sich wieder."],
+    ["com.restarting", "The speaker is restarting. The page will reconnect.", "音箱正在重启，管理页会自动连接。", "Der Lautsprecher startet neu. Die Seite verbindet sich wieder."],
     ["wz.setup", "Setup", "设置向导", "Einrichtung"],
-    ["wz.intro", "Set up your CMCC-S1 speaker.", "配置你的 CMCC‑S1 音箱。", "CMCC-S1-Lautsprecher einrichten."],
+    ["wz.intro", "Set up your speaker.", "配置你的音箱。", "Lautsprecher einrichten."],
     ["wz.stepAuth", "Protect the Web interface.", "设置网页登录。", "Webzugang schützen."],
     ["wz.stepWifi", "Connect the speaker to Wi-Fi.", "连接 Wi‑Fi。", "Lautsprecher mit WLAN verbinden."],
     ["wz.stepName", "Set the Bluetooth, DLNA and AirPlay name.", "设置蓝牙、DLNA 和 AirPlay 名称。", "Name für Bluetooth, DLNA und AirPlay festlegen."],
-    ["wz.authText", "Use a PIN or password to protect Web access to CMCC-S1.", "可以用 PIN 或密码保护 CMCC‑S1 管理页。", "Webzugang mit PIN oder Passwort schützen."],
+    ["wz.authText", "Use a PIN or password to protect Web access to the speaker.", "可以用 PIN 或密码保护 音箱管理页。", "Webzugang mit PIN oder Passwort schützen."],
     ["wz.authNote", "Connect through USB to change login settings.", "通过 USB 管理页修改登录设置。", "Anmeldeeinstellungen über USB ändern."],
     ["wz.nameText", "The name appears in Bluetooth, DLNA and AirPlay device lists.", "此名称会显示在蓝牙、DLNA 和 AirPlay 的设备列表中。", "Der Name erscheint in den Gerätelisten von Bluetooth, DLNA und AirPlay."],
     ["wz.nameNote", "Use up to 48 bytes and omit the percent sign.", "名称最多 48 字节，请避开百分号。", "Bis zu 48 Byte ohne Prozentzeichen."],
@@ -957,7 +992,7 @@ if (s1Speaker) {
     STRINGS.zh[key] = zh;
     STRINGS.de[key] = de;
   }
-  $("wz-name").placeholder = "S1-Souds-XXXX";
+  $("wz-name").placeholder = document.title.replace("CMCC-", "") + "-Souds-XXXX";
 
 }
 if (sharedVoice) {
@@ -1405,7 +1440,7 @@ if (sharedVoice) {
   every(1600, () => view === "home" && !document.hidden && isAdmin(), refreshIntegrations);
 
 }
-if (s1Speaker) {
+if (sharedVoice) {
   const soundCard = el("div", "card");
   const soundHeading = el("h3", "ct"), soundRows = el("ul", "rows");
   soundHeading.dataset.i18n = "s1.sounds";
@@ -1471,6 +1506,8 @@ if (s1Speaker) {
     renderSounds();
   });
 
+}
+if (s1Speaker) {
   const ringSettings = document.querySelector('#view-ring [data-switch="ring"]').closest(".card");
   ringSettings.querySelector("[data-rows]").dataset.rows = "ring.brightness ring.standby volume.ring svc:bootanim";
   SETTINGS["ring.brightness"] = {unit:"%"};
@@ -1556,8 +1593,8 @@ if (sharedVoice) {
       STRINGS.de[label] = de;
       BEAM_BUTTONS[angle / 90] = [angle, label];
     }
-    Object.assign(STRINGS.zh, {"s1.front":"正前方 · 0°", "s1.right":"右侧 · 90°", "s1.orientHelp":"选定机身正面，在正前方约半米处点击测量并说两秒，再移至右侧重复。", "s1.hint":"0° 为校准时选定的正面，角度顺时针增加。"});
-    Object.assign(STRINGS.en, {"s1.front":"Front · 0°", "s1.right":"Right · 90°", "s1.orientHelp":"Face the speaker from half a metre away. Measure two seconds of speech from the front, then from the right.", "s1.hint":"Angles increase clockwise from the calibrated front."});
+    Object.assign(STRINGS.zh, {"s1.front":"上方静音键 · 0°", "s1.right":"右侧音量＋ · 90°", "s1.orientHelp":"从静音键一侧约半米处说两秒，再从音量＋一侧重复。", "s1.hint":"俯视图以静音键为 0°，音量＋为 90°。下方短条是状态灯。"});
+    Object.assign(STRINGS.en, {"s1.front":"Mute · 0°", "s1.right":"Volume up · 90°", "s1.orientHelp":"Measure two seconds of speech from half a metre away, first by the mute key, then by volume up.", "s1.hint":"Top view. Mute is 0°, volume up is 90°. The lower bar is the status light."});
   }
   STRINGS.en["vc.hint"] = STRINGS.en["s1.hint"];
   STRINGS.zh["vc.hint"] = STRINGS.zh["s1.hint"];
@@ -1667,7 +1704,17 @@ if (sharedVoice) {
 
   const upstreamWakeState = wakeState;
   wakeState = function(data) {
-    if (!data.board || !s1Speaker) return upstreamWakeState(data);
+    if (!data.board) return upstreamWakeState(data);
+    if (sl1Buildroot) {
+      const rgb = data.board.indicatorRGB || [0, 0, 0];
+      const peak = Math.max(...rgb);
+      for (const [led, glow] of wakeLeds) {
+        led.style.stroke = glow.style.stroke = "rgb(" + rgb.map(v => peak ? Math.round(v * 255 / peak) : 0).join(",") + ")";
+        led.style.opacity = Math.pow(peak / 255, .45);
+        glow.style.opacity = led.style.opacity * .8;
+      }
+      return;
+    }
     const modes = {listening:"wake", thinking:"think", speaking:"speak"};
     const mode = modes[data.board.phase] || "";
     if (wakeRing.mode !== mode) wakeRing.since = performance.now() / 1000;
@@ -1745,6 +1792,22 @@ if (sharedVoice) {
   $("vc-listen").before(micCard);
 }
 
+STRINGS.zh["sl1.voltageSetting"] = "稳压器设定值";
+STRINGS.en["sl1.voltageSetting"] = "regulator setting";
+STRINGS.de["sl1.voltageSetting"] = "Regler-Sollwert";
+if (sl1Buildroot) {
+  const voltageNote = el("p", "note");
+  voltageNote.dataset.i18n = "sl1.voltageNote";
+  STRINGS.zh["sl1.voltageNote"] = "当前内核未提供输入电压实时读数。";
+  STRINGS.en["sl1.voltageNote"] = "The kernel provides no live input voltage reading.";
+  STRINGS.de["sl1.voltageNote"] = "Der Kernel liefert keinen Messwert für die Eingangsspannung.";
+  $("rails").after(voltageNote);
+  const upstreamRails = renderRails;
+  renderRails = function(rails) {
+    upstreamRails(rails);
+    voltageNote.hidden = rails.some(rail => rail.source !== "regulator");
+  };
+}
 const macTerm = el("dt");
 macTerm.dataset.i18n = "sl1.mac";
 const macValue = el("dd");

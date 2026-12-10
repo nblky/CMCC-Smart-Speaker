@@ -464,7 +464,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, s1Integrations())
 		return
 	}
-	if action == "sound-settings" && r.Method == "GET" && model == "CMCC-S1" {
+	if action == "sound-settings" && r.Method == "GET" && sharedVoiceBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -619,7 +619,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("missing microphone position")
 		}
 	case "sound-settings":
-		if model != "CMCC-S1" {
+		if !sharedVoiceBoard() {
 			fail(w, 404, "sound settings unavailable")
 			return
 		}
@@ -631,7 +631,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		err = setS1Sound(in.ID, *in.Value == 1)
 		result = s1SoundPreferences()
 	case "reboot":
-		if model != "CMCC-S1" {
+		if !sharedVoiceBoard() {
 			fail(w, 404, "reboot unavailable")
 			return
 		}
@@ -913,6 +913,10 @@ func main() {
 	} else if exists("/etc/sl1/persist-settings") {
 		storageUnavailable = true
 	}
+	if len(os.Args) == 2 && os.Args[1] == "load-sounds" {
+		loadS1SoundSettings()
+		return
+	}
 	if !storageUnavailable {
 		if err := os.Symlink(configDir, receiverDir); err != nil && !os.IsExist(err) {
 			log.Fatal(err)
@@ -927,6 +931,8 @@ func main() {
 		loadS1EQ()
 		startS1Audio()
 	} else if model == "CMCC-SL1" {
+		loadS1SoundSettings()
+		go listenS1HABoard()
 		go confirmSL1Trial()
 		go listenS1Array()
 		go publishS1HABoard()

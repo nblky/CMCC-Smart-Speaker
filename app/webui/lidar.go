@@ -203,7 +203,7 @@ func telemetry() map[string]any {
 		}
 	}
 	rails := []map[string]any{}
-	if model == "CMCC-S1" {
+	if sharedVoiceBoard() {
 		hwmons, _ := filepath.Glob("/sys/class/hwmon/hwmon*")
 		for _, hwmon := range hwmons {
 			for _, kind := range []string{"temp", "in"} {
@@ -226,6 +226,14 @@ func telemetry() map[string]any {
 						rails = append(rails, map[string]any{"name": name, "mv": v})
 					}
 				}
+			}
+		}
+	}
+	if model == "CMCC-SL1" {
+		regulators, _ := filepath.Glob("/sys/class/regulator/regulator.*")
+		for _, regulator := range regulators {
+			if uv, ok := readNumber(regulator + "/microvolts").(int64); ok && uv > 0 {
+				rails = append(rails, map[string]any{"name": read(regulator + "/name"), "mv": float64(uv) / 1000, "source": "regulator"})
 			}
 		}
 	}

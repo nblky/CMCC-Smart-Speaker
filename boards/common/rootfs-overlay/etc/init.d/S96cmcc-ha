@@ -28,6 +28,7 @@ start() {
             mkdir -m 0700 "$data/conf"
         fi
     fi
+    device_name=$(/opt/sl1-web/default-receiver-name)
     prefs=/data/conf/preferences.json
     start-stop-daemon -S -q -b -m -p "$run/pulse.pid" -x "$pulse" \
         -O "$run/pulse.log" -- --system --daemonize=no --disable-shm \
@@ -35,7 +36,7 @@ start() {
     for attempt in $(seq 1 30); do
         if [ -S "$run/pulse-native" ] && [ -S /run/sl1-media-volume.sock ]; then
             start-stop-daemon -S -q -b -m -p "$run/voice.pid" -x "$voice" \
-                -O "$run/voice.log" -- --name "$CMCC_MODEL" --port 6053 \
+                -O "$run/voice.log" -- --name "$device_name" --port 6053 \
                 --preferences-file "$prefs" --audio-device pulse/cmcc_speaker \
                 --capture-backend alsa --capture-alsa-device cmcc_array \
                 --capture-channels "$CMCC_CAPTURE_CHANNELS" --capture-mic-channel 0 --capture-ref-channels "$CMCC_REF_CHANNELS" \

@@ -105,6 +105,10 @@ static void start_voice(void)
 
 static void prompt(const char *name)
 {
+    const char *disabled = "/run/cmcc-operation-sounds-off";
+    if (!strcmp(name, "startup_ring")) disabled = "/run/cmcc-startup-chime-off";
+    if (!strcmp(name, "wakeup_response_1")) disabled = "/run/cmcc-ha-wake-chime-off";
+    if (access(disabled, F_OK) == 0) return;
     /* State announcements take priority over a pending key tick. */
     if (player > 0) {
         if (tonefd >= 0) { close(tonefd); tonefd = -1; }
@@ -215,6 +219,10 @@ static bool send_event(int action, int value)
 static void stream_command(bool tick)
 {
     volume_due = 0;
+    if (tick && access("/run/cmcc-operation-sounds-off", F_OK) == 0) {
+        if (tonefd >= 0) send_event(STREAM_LEVEL, media_muted ? VOLUME_LEVELS : gain);
+        return;
+    }
     if (player <= 0) {
         int ctl[2];
         if (pipe2(ctl, O_CLOEXEC)) return;

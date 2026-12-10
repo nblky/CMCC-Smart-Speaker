@@ -2,6 +2,8 @@
 # Device identity and calibration belong to this speaker's NAND.
 [ "$1" = start ] || exit 0
 mkdir -p -m 0700 /run/sl1-web /run/sl1-config
+# PulseAudio's system daemon verifies this directory and requires writable state.
+mount -t tmpfs -o mode=0700,size=1m,nodev,nosuid,noexec tmpfs /var/lib/pulse
 mkdir -p /var/lib/bluetooth /run/sl1-bt /run/sl1-airplay
 for mtd in /sys/class/mtd/mtd[0-9]*; do
     [ "$(cat "$mtd/name" 2>/dev/null)" = USRDATA ] || continue
