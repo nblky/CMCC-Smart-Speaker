@@ -35,3 +35,5 @@
 Apple Silicon Mac 通过 Micro-USB 从 A/B 测试机的 BROM 读取 65,536 页，已复读七个位置，并重新校验 132 MiB 原始备份和 128 MiB 逻辑备份。测试机正常断电上电后从 A 槽进入 7.3.8-ab.12。历史原厂备份与当前机器的 Wi-Fi 和蓝牙工厂记录分别逐字节一致。
 
 原厂镜像在 QEMU 模拟 NAND 上通过三个写入和读回步骤，A 槽及 MISC 的读回摘要一致。测试客户端会拒绝已迁移机器的备份和被改过的签名包。Windows 和 Linux 的四个程序已交叉构建，USB 驱动和真机通信尚待对应主机验证。
+
+用同机备份恢复原厂时，实机读回的 LK、BOOTIMG1、ROOTFS1、MISC 和 USRDATA 的 SHA-256 均与备份一致，BOOTIMG2 和 ROOTFS2 已逐区验证为擦除态。恢复操作保留了本机 NVRAM。维护系统重启后，Mac 从原厂无线地址连续收到三次应答并核对了 MAC。
