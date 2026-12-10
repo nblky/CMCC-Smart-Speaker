@@ -72,12 +72,12 @@ func abCommitted(ctrl string) (abRecord, error) {
 }
 
 func abStore(ctrl string, block uint32, r abRecord) error {
-	ix := strconv.Itoa(int(block))
-	if err := s1upgrade.Run(nil, "flash_erase", "-N", ctrl, ix, "1"); err != nil {
+	offset := strconv.Itoa(int(block) * abErase)
+	if err := s1upgrade.Run(nil, "flash_erase", "-N", ctrl, offset, "1"); err != nil {
 		return err
 	}
 	data := r.page()
-	if err := s1upgrade.Run(bytes.NewReader(data), "nandwrite", "-N", "-q", "-s", strconv.Itoa(int(block)*abErase), ctrl, "-"); err != nil {
+	if err := s1upgrade.Run(bytes.NewReader(data), "nandwrite", "-N", "-q", "-s", offset, ctrl, "-"); err != nil {
 		return err
 	}
 	page, err := abPageAt(ctrl, block)

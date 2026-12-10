@@ -35,7 +35,8 @@ echo 0x0 >/attrs/readonly
 echo "root=/dev/ubiblock0_0 ubi.mtd=ROOTFS$slot,2048" >/attrs/cmdline
 mount --bind /attrs/cmdline /proc/cmdline
 if [ "$slot" = 1 ]; then
-    nandwrite -p -s 131072 /dev/mtd4 /confirmed-a
+    nandwrite -p /dev/mtd4 /confirmed-a
+    nandwrite -p -s 131072 /dev/mtd4 /confirmed-b
 fi
 test "$(cat /sys/block/vda/ro)" = 1
 test "$(cat /sys/block/vdb/ro)" = 1
@@ -107,6 +108,10 @@ upload /tmp/update.tar.gz "firmware-install?id=$id"
 test "$base" = "$(sha256sum "/dev/mtd${active}ro" "/dev/mtd${slot}ro")"
 dd if=/dev/mtd4ro of=/tmp/trial bs=2048 skip=128 count=1
 cmp /tmp/trial /expected-trial
+dd if=/dev/mtd4ro bs=2048 skip=64 count=1 | cmp - /confirmed-b
+if [ "$slot" = 1 ]; then
+    dd if=/dev/mtd4ro bs=2048 count=1 | cmp - /confirmed-a
+fi
 ubiattach /dev/ubi_ctrl -d 5 -m "$inactive" -O 2048
 test "$(sha256sum /dev/ubi5_0 | cut -d' ' -f1)" = "$(cat /root-digest)"
 if [ "$slot" = 1 ]; then
@@ -151,8 +156,8 @@ slot, tmp = int(sys.argv[1]), Path(sys.argv[2])
 def page(gen, active):
     data=struct.pack("<III", 0x31424153, gen, active)
     return (data+struct.pack("<I",zlib.crc32(data))).ljust(2048,b"\xff")
-(tmp/"expected-trial").write_bytes(page(2,3-slot))
-(tmp/"confirmed-a").write_bytes(page(1,1))
+(tmp/"expected-trial").write_bytes(page(3 if slot == 1 else 2,3-slot))
+(tmp/"confirmed-a").write_bytes(page(2,1))
 (tmp/"confirmed-b").write_bytes(page(1,2))
 (tmp/"expected-accepted").write_bytes(page(2,1))
 (tmp/"blank-page").write_bytes(b"\xff"*2048)
