@@ -40,10 +40,10 @@ index aff45b4..53f56b3 100644
          const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
 diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/ArrayBeamformer.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/ArrayBeamformer.h
 new file mode 100644
-index 0000000..b9d7cd6
+index 0000000..147ad7e
 --- /dev/null
 +++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/ArrayBeamformer.h
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,139 @@
 +// SPDX-License-Identifier: Apache-2.0
 +#pragma once
 +
@@ -79,15 +79,28 @@ index 0000000..b9d7cd6
 +            center[1] += mic[1] / microphones.size();
 +        }
 +        for (unsigned beam = 0; beam < kBeams; ++beam) {
++            std::array<float, kMaxMics> projections{};
++            float positive = 0;
++            float negative = 0;
 +            for (unsigned ch = 0; ch < microphones.size(); ++ch) {
 +                const auto& mic = microphones[ch];
 +                const auto& bearing = bearings[beam];
 +                const float projection = (mic[0] - center[0]) * bearing[0] +
 +                                         (mic[1] - center[1]) * bearing[1];
++                projections[ch] = projection;
++                positive += std::max(0.f, projection);
++                negative += std::min(0.f, projection);
 +                const float delay = kLatency + projection * (16000.0f / 343.0f);
 +                if (!(delay >= 0 && delay < kHistory - 1)) return false;
 +                const auto whole = static_cast<unsigned>(delay);
 +                delays_[beam][ch] = {whole, delay - whole};
++            }
++            if (positive < .005f || negative > -.005f) return false;
++            // A balanced difference of the aligned channels approximately
++            // nulls the target and supplies a reference for off-axis energy.
++            for (unsigned ch = 0; ch < microphones.size(); ++ch) {
++                const float projection = projections[ch];
++                blocking_[beam][ch] = projection / (projection >= 0 ? positive : -negative) * .5f;
 +            }
 +        }
 +        channels_ = microphones.size();
@@ -98,6 +111,7 @@ index 0000000..b9d7cd6
 +
 +    void Reset() {
 +        history_ = {};
++        suppressors_ = {};
 +        next_ = 0;
 +    }
 +
@@ -108,15 +122,20 @@ index 0000000..b9d7cd6
 +
 +            for (unsigned beam = 0; beam < kBeams; ++beam) {
 +                float sum = 0;
++                float blocked = 0;
 +                for (unsigned ch = 0; ch < channels_; ++ch) {
 +                    const Delay& delay = delays_[beam][ch];
 +                    const unsigned index = (next_ - delay.whole) & (kHistory - 1);
 +                    const float newer = history_[ch][index];
 +                    const float older = history_[ch][(index - 1) & (kHistory - 1)];
-+                    sum += newer + delay.fraction * (older - newer);
++                    const float aligned = newer + delay.fraction * (older - newer);
++                    sum += aligned;
++                    blocked += aligned * blocking_[beam][ch];
 +                }
++                auto& suppressor = suppressors_[beam];
++                const float enhanced = suppressor.Process(sum / channels_, blocked);
 +                output[beam][i] = static_cast<std::int16_t>(std::clamp(
-+                    std::lround(sum / channels_), -32768L, 32767L));
++                    std::lround(enhanced), -32768L, 32767L));
 +            }
 +            next_ = (next_ + 1) & (kHistory - 1);
 +        }
@@ -126,7 +145,38 @@ index 0000000..b9d7cd6
 +    static constexpr unsigned kHistory = 32;
 +    static constexpr float kLatency = 12;  // 0.75 ms at 16 kHz
 +    struct Delay { unsigned whole; float fraction; };
++    struct Suppressor {
++        static constexpr unsigned kTaps = 16;
++        std::array<float, kTaps> reference{}, target{}, weights{};
++        unsigned cursor = 0;
++
++        float Process(float signal, float blocked) {
++            reference[cursor] = blocked;
++            target[cursor] = signal;
++            const float delayed = target[(cursor - kTaps / 2) & (kTaps - 1)];
++            float estimate = 0;
++            float power = 0;
++            for (unsigned tap = 0; tap < kTaps; ++tap) {
++                const float x = reference[(cursor - tap) & (kTaps - 1)];
++                estimate += weights[tap] * x;
++                power += x * x;
++            }
++            // Regularization limits adaptation when the blocking output is
++            // nearly silent. Keep a direct component and bound the weights so
++            // geometry error or reverberation cannot fully erase the target.
++            const float error = delayed - estimate;
++            const float step = .045f * error / (power + 1e6f);
++            for (unsigned tap = 0; tap < kTaps; ++tap) {
++                const float x = reference[(cursor - tap) & (kTaps - 1)];
++                weights[tap] = std::clamp(.99998f * weights[tap] + x * step, -.8f, .8f);
++            }
++            cursor = (cursor + 1) & (kTaps - 1);
++            return delayed - .60f * estimate;
++        }
++    };
 +    std::array<std::array<Delay, kMaxMics>, kBeams> delays_{};
++    std::array<std::array<float, kMaxMics>, kBeams> blocking_{};
++    std::array<Suppressor, kBeams> suppressors_{};
 +    std::array<std::array<float, kHistory>, kMaxMics> history_{};
 +    unsigned channels_ = 0;
 +    unsigned next_ = 0;
