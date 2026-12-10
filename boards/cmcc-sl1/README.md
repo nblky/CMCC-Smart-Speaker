@@ -55,7 +55,7 @@ make verify-bootloader BOARD=cmcc-sl1
 A 槽对应 `BOOTIMG1` 和 `ROOTFS1`，B 槽对应 `BOOTIMG2` 和 `ROOTFS2`。两槽共用本机 `USRDATA` 设置。升级包包含内核 FIT（含设备树）和 SquashFS 根文件系统。
 
 ```sh
-make bootloader-ab web-upgrade BOARD=cmcc-sl1 SL1_VERSION=7.3.8-ab.1
+make bootloader-ab web-upgrade BOARD=cmcc-sl1 SL1_VERSION=7.3.8-ab.3
 (cd app/webui && go run ./cmd/cmcc-s1-upgrade verify-sl1 \
     ../../.cache/cmcc-sl1-upgrade-key/public \
     ../../out/cmcc-sl1/firmware/CMCC-SL1-ab-update.tar.gz)
@@ -86,6 +86,14 @@ make bootloader-ab web-upgrade BOARD=cmcc-sl1 SL1_VERSION=7.3.8-ab.1
 make verify-firmware verify-ab BOARD=cmcc-sl1
 ```
 
-第二项需要 qemu-system-aarch64。它在 QEMU 中模拟 BOOTIMG2 与 ROOTFS2 两个 NAND 分区，使用生成的 ARM64 刷机工具擦写并读回比对 FIT，再写入 ROOTFS2、重新附着 UBI、挂载 SquashFS。随后运行镜像中的 ARM64 服务程序和 ARM32 唤醒引擎并请求 Web 页面。模拟环境还用虚拟音频输入启动语音助手，通过网页 API 检查 ESPHome 和 Sendspin 的监听状态。实机冷启动、六麦校准、播放回采、真人唤醒、Wi-Fi／蓝牙及 HA 手机配网需要在 SL1 上分别验收。
+第二项需要 qemu-system-aarch64。它在 QEMU 中模拟 BOOTIMG2 与 ROOTFS2 两个 NAND 分区，使用生成的 ARM64 刷机工具擦写并读回比对 FIT，再写入 ROOTFS2、重新附着 UBI、挂载 SquashFS。随后运行镜像中的 ARM64 服务程序和 ARM32 唤醒引擎并请求 Web 页面。模拟环境还用虚拟音频输入启动语音助手，通过网页 API 检查 ESPHome 和 Sendspin 的监听状态。六麦校准、播放回采、真人唤醒、Wi-Fi／蓝牙及 HA 手机配网需要在 SL1 上分别验收。
 
-先构建网页升级包再运行 `verify-ab`。此目标对生产选槽代码和实际 DTB 检查试启动、回退和活动槽保护，并用 QEMU、模拟 NAND、实际 Web 程序验证 A → B、B → A、传输中断和健康确认。QEMU 中的看门狗接口用测试文件代替。SL1 实机仍需验收双槽冷启动、NAND 控制器对试启动块的擦除及看门狗超时复位。
+先构建网页升级包再运行 `verify-ab`。此目标对生产选槽代码和实际 DTB 检查试启动、回退和活动槽保护，并用 QEMU、模拟 NAND、实际 Web 程序验证 A → B、B → A、传输中断和健康确认。QEMU 中的看门狗接口用测试文件代替。
+
+### 2026-12-10 实机验收
+
+测试机使用双槽引导，通过 Micro-USB 完成签名包的 B → A 和 A → B 安装。两个方向均由管理接口读回当前槽、持久化状态和升级就绪状态。A 槽在早一轮验证中通过断电冷启动。最终 A、B 两槽均为 `7.3.8-ab.3`，正常断电重接后从 NAND 的 B 槽启动，管理页报告 `7.3.8-cmcc-sl1`、`settingsPersistent=true` 和 `installReady=true`。
+
+实机回退试验从已确认的 A 槽更新 B。测试系统仅在设备树显示 B 槽且处于试启动时枚举为 `SL1 rollback test B`，不提交健康确认。Mac 在 08:52:03 识别到该 USB 设备，08:52:47 观察到它断开，08:53:17 从重新上线的管理页读到已确认的 A 槽。全程保持供电。随后用相同的网页接口将正式版装回 B 槽。
+
+`7.3.8-ab.3` 修正了两处实机问题。SL1 原厂设备树的看门狗中断为 SPI 198 下降沿，继承 SoC 的低电平触发会在内核启动时引发连续预超时中断。旧版网页升级程序把块编号传给要求字节偏移的 `flash_erase`，在下一次升级时可能擦掉 A 槽确认记录。当前实现对同一条记录使用相同的擦除和写入偏移，模拟 NAND 测试会逐页检查两份确认记录是否保留。
