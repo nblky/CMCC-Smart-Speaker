@@ -8,6 +8,14 @@ make BOARD=mini-s1 ram-image
 
 构建使用本仓库锁定的 Linux 源码和 Docker 内的 MIPS 小端交叉工具链。输出位于 `out/mini-s1/ram/`。`minis1-ram.uImage` 使用原厂镜像的加载及入口地址 `0x81f00000`，封装 MIPS 自解压内核和追加设备树。`minis1-ram.bin` 是相同的 uImage 载荷。两者均供 RAM 启动测试使用。
 
+## 主板识别
+
+照片中 PCB 丝印为 `RNS_MINI S1_X1830_AI-V1.0`，日期为 `2018-09-26`。X1830 位于 U1，U2 是 Paragon `PN26G01AWSIUG`，无线模块是 Fn-Link `6223A-SRD`，原厂系统读到 SDIO ID `024c:d723`。
+
+Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB 页、128 B OOB 和 128 KiB 擦除块与原厂读数相符。NAND 适配还需要 X1830 SFC 控制器驱动，以及原厂 UBI 的只读验证。
+
+芯片这一面的白色七针连接器及圆形测试点无引脚标注。启动选择信号的走线待核对。
+
 ## Micro-USB 验证
 
 - 原厂 Linux 3.10.14 使用 ADB，Mac 识别为 `18d1:d002` 和 `Duros_dev`。
