@@ -101,26 +101,40 @@ function cmccSL1Top(parent, scale) {
   cover.innerHTML = `
     <defs>
       <radialGradient id="${id}-cap" cx="35%" cy="20%" r="85%">
-        <stop stop-color="#f3f0e7"/><stop offset="1" stop-color="#cdc8ba"/>
+        <stop stop-color="#fafafa"/><stop offset=".73" stop-color="#f2f2f1"/><stop offset="1" stop-color="#e5e5e4"/>
       </radialGradient>
+      <linearGradient id="${id}-keys" x2=".2" y2="1">
+        <stop stop-color="#f8f7f3"/><stop offset="1" stop-color="#efeee9"/>
+      </linearGradient>
+      <linearGradient id="${id}-bevel" x1=".35" y1="0" x2=".6" y2="1">
+        <stop stop-color="#fbfbfb"/><stop offset=".35" stop-color="#f1f2f2"/><stop offset="1" stop-color="#d9dcdd"/>
+      </linearGradient>
+      <linearGradient id="${id}-reflection">
+        <stop stop-color="white" stop-opacity="0"/><stop offset=".25" stop-color="white"/>
+        <stop offset=".66" stop-color="white" stop-opacity=".85"/><stop offset="1" stop-color="white" stop-opacity="0"/>
+      </linearGradient>
       <filter id="${id}-glow" x="-50%" y="-180%" width="200%" height="460%">
         <feGaussianBlur stdDeviation="1.3"/>
       </filter>
     </defs>
-    <circle cx="50" cy="50" r="49.6" fill="url(#${id}-cap)" stroke="#b9b5a9" stroke-width=".6"/>
+    <circle cx="50" cy="50" r="49.6" fill="url(#${id}-cap)" stroke="#c9cbca" stroke-width=".6"/>
     <path d="M27 74Q15 67 15 48a35 35 0 0 1 70 0q0 15-10 26Z"
-      fill="#e1ddcf" stroke="#b8b4a9" stroke-width=".65"/>
+      fill="url(#${id}-keys)" stroke="#d4d4ce" stroke-width=".65"/>
     <g fill="#373732">
       <circle class="mic-hole" cx="29" cy="15" r=".86"/><circle class="mic-hole" cx="70" cy="15" r=".86"/>
       <circle class="mic-hole" cx="8" cy="48" r=".86"/><circle class="mic-hole" cx="92" cy="48" r=".86"/>
       <circle class="mic-hole" cx="29" cy="85" r=".86"/><circle class="mic-hole" cx="72" cy="85" r=".86"/>
     </g>
-    <g fill="none" stroke="#656357" stroke-width=".8" stroke-linecap="round" stroke-linejoin="round">
+    <g fill="none" stroke="#777873" stroke-width=".8" stroke-linecap="round" stroke-linejoin="round">
       <path class="mute-key" d="M49 23v-1.7a1 1 0 0 1 2 0v2a1 1 0 0 1-.2.6M48.2 23a1.8 1.8 0 0 0 3.2 1.2M50 25v.8m-1.2 0h2.4m-3.4-5.5 4.3 5"/>
       <path class="volume-down-key" d="M22.5 48h4"/><path class="volume-up-key" d="M74 48h4m-2-2v4"/>
       <path class="play-key" d="M49 63.3v3.4l2.6-1.7Z"/>
     </g>
-    <path d="M47 94h6" stroke="#b6b4aa" stroke-width="2" stroke-linecap="round"/>
+    <path class="indicator-bevel" d="M18.6 88.1Q50 88.4 81.4 88.1A49.4 49.4 0 0 1 18.6 88.1Z"
+      fill="url(#${id}-bevel)"/>
+    <path d="M19.6 88.3Q34 88.8 60 88.5Q49 90.3 29 89.6Q23 89.3 19.6 88.3Z"
+      fill="url(#${id}-reflection)"/>
+    <path d="M47 94h6" stroke="#899196" stroke-width="2.1" stroke-linecap="round"/>
   `;
   const line = {d:"M47 94h6", fill:"none", "stroke-linecap":"round", opacity:0};
   const glow = cover.appendChild(svg("path", {...line, "stroke-width":3, filter:"url(#" + id + "-glow)"}));
