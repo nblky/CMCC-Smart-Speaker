@@ -38,6 +38,7 @@ func arrayMicCount() int {
 }
 
 type s1AcousticProfile struct {
+	Bearings    *[8][]float64          `json:"bearings,omitempty"`
 	Axes        [2][]float64           `json:"axes,omitempty"`
 	Orientation [4]int                 `json:"orientation"`
 	Room        *acoustics.RoomProfile `json:"room,omitempty"`
@@ -393,8 +394,14 @@ func calibrateS1Room() error {
 	if err := errors.Join(err, closeErr); err != nil {
 		return err
 	}
+	device := "cmcc_speaker"
+	if model == "CMCC-SL1" {
+		// The SL1 media path attenuates even a moderate sweep by 24 dB at the default volume.
+		// Use the quiet, amplitude-limited sweep directly through the board's playback mixer.
+		device = "spk"
+	}
 	capture, err := s1CaptureAcoustics(3, func() error {
-		_, err := command(5, "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "16000", "-D", "cmcc_speaker", f.Name())
+		_, err := command(5, "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "16000", "-D", device, f.Name())
 		return err
 	})
 	if err != nil {
@@ -460,9 +467,67 @@ func sl1Geometry(axes [2][]float64) (pos [6][2]float64, ready bool) {
 	return pos, xx > .0004 && yy > .0004 && xx*yy-xy*xy > .15*xx*yy
 }
 
+// The first two indices also identify the two axes saved by earlier firmware.
+var sl1BearingAngles = [8]int{0, 90, 180, 270, 30, 150, 210, 330}
+
+func (profile s1AcousticProfile) sl1Bearings() (samples [8][]float64) {
+	if profile.Bearings != nil {
+		return *profile.Bearings
+	}
+	copy(samples[:], profile.Axes[:])
+	return
+}
+
+// Fit x and y against each measured projection x*sin(angle) + y*cos(angle).
+// Collinear observations can be saved until another direction supplies the second axis.
+func fitSL1Bearings(samples [8][]float64) (axes [2][]float64, err error) {
+	var xx, xy, yy float64
+	var xp, yp [6]float64
+	for i, row := range samples {
+		if len(row) != 6 {
+			continue
+		}
+		x, y := math.Sincos(float64(sl1BearingAngles[i]) * math.Pi / 180)
+		xx += x * x
+		xy += x * y
+		yy += y * y
+		for j, projection := range row {
+			xp[j] += x * projection
+			yp[j] += y * projection
+		}
+	}
+	det := xx*yy - xy*xy
+	if det < .1 {
+		return axes, nil
+	}
+	axes = [2][]float64{make([]float64, 6), make([]float64, 6)}
+	for ch := range xp {
+		axes[0][ch] = (xx*yp[ch] - xy*xp[ch]) / det
+		axes[1][ch] = (yy*xp[ch] - xy*yp[ch]) / det
+	}
+	if _, ok := sl1Geometry(axes); !ok {
+		return axes, errors.New("inconsistent microphone directions")
+	}
+	for i, row := range samples {
+		if len(row) != 6 {
+			continue
+		}
+		x, y := math.Sincos(float64(sl1BearingAngles[i]) * math.Pi / 180)
+		var residual float64
+		for ch, projection := range row {
+			residual += math.Pow(projection-x*axes[1][ch]-y*axes[0][ch], 2)
+		}
+		// One 16 kHz sample corresponds to approximately 21 mm of propagation.
+		if math.Sqrt(residual/6) > 343./acoustics.Rate {
+			return axes, errors.New("inconsistent microphone directions")
+		}
+	}
+	return axes, nil
+}
+
 func calibrateSL1Axis(axis int) error {
-	if axis < 0 || axis > 1 {
-		return errors.New("select front or right")
+	if axis < 0 || axis >= len(sl1BearingAngles) {
+		return errors.New("invalid SL1 calibration direction")
 	}
 	pcm, err := s1CaptureAcoustics(2, nil)
 	if err != nil {
@@ -475,11 +540,12 @@ func calibrateSL1Axis(axis int) error {
 	s1Array.Lock()
 	defer s1Array.Unlock()
 	profile := s1Array.profile
-	profile.Axes[axis] = values
-	if len(profile.Axes[1-axis]) > 0 {
-		if _, ok := sl1Geometry(profile.Axes); !ok {
-			return errors.New("front and right must be distinct directions")
-		}
+	samples := profile.sl1Bearings()
+	samples[axis] = values
+	axes, err := fitSL1Bearings(samples)
+	if err != nil {
+		return err
 	}
+	profile.Axes, profile.Bearings = axes, &samples
 	return saveS1Acoustics(profile)
 }

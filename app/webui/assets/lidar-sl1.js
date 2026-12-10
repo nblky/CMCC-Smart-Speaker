@@ -1610,6 +1610,22 @@ if (sharedVoice) {
     Object.assign(STRINGS.zh, {"s1.front":"上方静音键 · 0°", "s1.right":"右侧音量＋ · 90°", "s1.orientHelp":"从静音键一侧约半米处说两秒，再从音量＋一侧重复。", "s1.hint":"俯视图以静音键为 0°，音量＋为 90°。下方短条是状态灯。"});
     Object.assign(STRINGS.en, {"s1.front":"Mute · 0°", "s1.right":"Volume up · 90°", "s1.orientHelp":"Measure two seconds of speech from half a metre away, first by the mute key, then by volume up.", "s1.hint":"Top view. Mute is 0°, volume up is 90°. The lower bar is the status light."});
   }
+  if (sl1Buildroot) {
+    for (const [key, en, zh] of [
+      ["bottom", "Play · 180°", "下方播放键 · 180°"], ["left", "Volume down · 270°", "左侧音量－ · 270°"],
+      ["upperRight", "Upper right · 30°", "右上拾音孔 · 30°"], ["lowerRight", "Lower right · 150°", "右下拾音孔 · 150°"],
+      ["lowerLeft", "Lower left · 210°", "左下拾音孔 · 210°"], ["upperLeft", "Upper left · 330°", "左上拾音孔 · 330°"],
+    ]) {
+      STRINGS.en["s1." + key] = en;
+      STRINGS.zh["s1." + key] = zh;
+    }
+    STRINGS.zh["s1.orientHelp"] = "站在所选方位，距音箱约半米，点「测量」并说话两秒。可先测静音键和音量＋两侧，再按需补测其他方位。";
+    STRINGS.en["s1.orientHelp"] = "Speak for two seconds from the selected direction, half a metre away. Start at mute and volume up, then measure other directions as needed.";
+    STRINGS.zh["sl1.axisUnclear"] = "未取得稳定时差。请从所选方位说话两秒。";
+    STRINGS.en["sl1.axisUnclear"] = "No stable arrival times. Speak from the selected direction for two seconds.";
+    STRINGS.zh["sl1.axisConflict"] = "测得的方位与已保存的结果不一致，请确认位置后重测。";
+    STRINGS.en["sl1.axisConflict"] = "This measurement disagrees with the saved directions. Check the position and measure again.";
+  }
   STRINGS.en["vc.hint"] = STRINGS.en["s1.hint"];
   STRINGS.zh["vc.hint"] = STRINGS.zh["s1.hint"];
   if (s1Speaker) BEAM_BUTTONS.splice(0, BEAM_BUTTONS.length,
@@ -1661,7 +1677,7 @@ if (sharedVoice) {
   const positions = el("div", "s1-mic-positions");
   positions.setAttribute("role", "group");
   positions.dataset.i18nAria = "s1.orientation";
-  const micSides = sl1Buildroot ? ["front", "right"] : ["front", "right", "bottom", "left"];
+  const micSides = sl1Buildroot ? ["front", "right", "bottom", "left", "upperRight", "lowerRight", "lowerLeft", "upperLeft"] : ["front", "right", "bottom", "left"];
   let selectedPosition;
   const positionButtons = micSides.map((side, index) => {
     const button = el("button", "ghost");
@@ -1693,6 +1709,8 @@ if (sharedVoice) {
     } catch (error) {
       const messages = {
         "orientation signal unclear": "s1.tryCloser",
+        "no consistent voice direction": "sl1.axisUnclear",
+        "inconsistent microphone directions": "sl1.axisConflict",
         "microphone already mapped to another position": "s1.usedMic",
       };
       const message = error.name === "TimeoutError" || error instanceof TypeError

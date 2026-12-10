@@ -25,7 +25,9 @@ make -j2 firmware BOARD=cmcc-sl1 JOBS=8
 | ROOTFS2.ubi | ROOTFS2，45 MiB。静态 UBI 卷 0 包含只读 SquashFS，内核从 /dev/ubiblock0_0 启动 |
 | SHA256SUMS | 上述两个镜像的 SHA-256 |
 
-USRDATA 的现有 `useradata` 卷保存 Wi-Fi、面板设置、蓝牙配对和 HA 首选项。USB NCM 管理地址为 `http://192.168.77.1/`。首次从 NAND 启动且没有 Wi-Fi 配置时，设备尝试发布 `XiaoYan-XXXX` 热点和 Improv via BLE。可从 USB 管理页的 `#wifi` 再次选择「开启配网模式」。连接热点后打开 `http://192.168.76.1/`。HA 手机配网经由 Improv，HA Assist 语音连接经由 ESPHome 原生 API 的 TCP 6053。Sendspin 使用 TCP 8928。
+USRDATA 的现有 `useradata` 卷保存 Wi-Fi、面板设置、蓝牙配对和 HA 首选项。USB NCM 管理地址为 `http://192.168.77.1/`。首次从 NAND 启动且没有 Wi-Fi 配置时，设备尝试发布 `SL1-Souds-XXXX` 热点和 Improv via BLE。可从 USB 管理页的 `#wifi` 再次选择「开启配网模式」。连接热点后打开 `http://192.168.76.1/`。HA 手机配网经由 Improv，HA Assist 语音连接经由 ESPHome 原生 API 的 TCP 6053。Sendspin 使用 TCP 8928。
+
+S1 与 SL1 的音量键短按调节主音量，播放／暂停键短按控制播放、长按 3.5 秒切换蓝牙，麦克风键短按切换静音、长按 8 秒恢复自制固件的初始设置。长按动作在松开时执行。SL1 的重置范围为 USRDATA 中的 `cmcc-sl1-settings`。S1 中间的电话键短按唤醒、长按 6 秒配网。SL1 可通过 USB 管理页的 `#wifi` 开启配网。
 
 ## 自制引导与刷机工具
 

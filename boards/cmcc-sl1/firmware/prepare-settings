@@ -11,6 +11,14 @@ for dev in /sys/class/ubi/ubi[0-9]*; do
     mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "${dev##*/}:useradata" "$base"
     cfg=$base/cmcc-sl1-settings
     [ ! -L "$cfg" ] || exit 1
+    marker=$base/.cmcc-sl1-factory-reset
+    if [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(cat "$marker")" = pending ]; then
+        rm -rf -- "$cfg"
+        mkdir -m 0700 "$cfg"
+        sync
+        rm -f "$marker"
+        sync
+    fi
     mkdir -p "$cfg"
     chmod 700 "$cfg"
     mount --bind "$cfg" /run/sl1-config

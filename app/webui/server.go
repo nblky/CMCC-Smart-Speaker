@@ -933,6 +933,7 @@ func main() {
 	} else if model == "CMCC-SL1" {
 		loadS1SoundSettings()
 		go listenS1HABoard()
+		go listenSpeakerKeys()
 		go confirmSL1Trial()
 		go listenS1Array()
 		go publishS1HABoard()

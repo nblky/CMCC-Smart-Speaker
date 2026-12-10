@@ -66,6 +66,18 @@ chroot /rootfs /usr/sbin/ubimkvol /dev/ubi1 -n 0 -N useradata -m
 mkdir -p /rootfs/run/sl1-web
 chroot /rootfs /usr/sbin/prepare-settings
 test -f /rootfs/run/sl1-settings-ready
+# Verify a settings-only reset on this disposable USRDATA volume.
+base=/rootfs/mnt/sl1-userdata
+touch "$base/factory-record" /rootfs/run/sl1-config/old-setting
+printf 'pending\n' >"$base/.cmcc-sl1-factory-reset"
+umount /rootfs/var/lib/bluetooth
+umount /rootfs/run/sl1-config
+umount "$base"
+chroot /rootfs /usr/sbin/prepare-settings
+test -f "$base/factory-record"
+test ! -e "$base/.cmcc-sl1-factory-reset"
+test ! -e /rootfs/run/sl1-config/old-setting
+
 start_web() {
 chroot /rootfs /bin/sh -c '
     . /etc/default/cmcc-web

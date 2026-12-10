@@ -138,7 +138,7 @@ func s1VoiceStatus() map[string]any {
 			indicator = append(indicator, int(level))
 		}
 		_, ready = sl1Geometry(s1Array.profile.Axes)
-		for _, axis := range s1Array.profile.Axes {
+		for _, axis := range s1Array.profile.sl1Bearings() {
 			axesSaved = append(axesSaved, len(axis) == 6)
 		}
 		if phase != "muted" && phase != "offline" {

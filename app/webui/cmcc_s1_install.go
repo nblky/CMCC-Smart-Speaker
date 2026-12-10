@@ -155,11 +155,15 @@ func queueS1Reboot() {
 	})
 }
 
-func requestS1FactoryReset() error {
+func requestSpeakerFactoryReset() error {
 	if configDir != "/run/sl1-config" {
 		return errors.New("persistent settings unavailable")
 	}
-	if err := saveSettingAt("/run/cmcc-s1-data", "factory-reset", []byte("pending\n")); err != nil {
+	dir, marker := "/run/cmcc-s1-data", "factory-reset"
+	if model == "CMCC-SL1" {
+		dir, marker = "/mnt/sl1-userdata", ".cmcc-sl1-factory-reset"
+	}
+	if err := saveSettingAt(dir, marker, []byte("pending\n")); err != nil {
 		return err
 	}
 	queueS1Reboot()

@@ -339,6 +339,9 @@ static void control(int fd, bool volume_only)
     const char *error = NULL;
     if (!strcmp(cmd, "state")) {
         /* Reply below. */
+    } else if (!volume_only && sscanf(cmd, "key %d%c", &v, &extra) == 1 &&
+               (v == KEY_VOLUMEUP || v == KEY_VOLUMEDOWN || v == KEY_PLAYPAUSE || v == KEY_MICMUTE)) {
+        key(v);
     } else if (sscanf(cmd, "volume %d%c", &v, &extra) == 1 && v >= 0 && v < 12) {
         /* Old backups store a factory level. Match its previous digital gain. */
         static const int legacy_percent[] = {10,18,25,33,40,45,47,50,56,62,64,70};
@@ -419,7 +422,8 @@ int main(int argc, char **argv)
     if (fds[1].fd < 0) return 1;
     fds[2] = (struct pollfd){control_socket("/run/sl1-media-volume.sock", true), POLLIN, 0};
     glob_t paths = {0};
-    if (!glob("/dev/input/event*", 0, NULL, &paths)) {
+    bool external_keys = getenv("CMCC_PANEL_EXTERNAL_KEYS") != NULL;
+    if (!external_keys && !glob("/dev/input/event*", 0, NULL, &paths)) {
         for (size_t i = 0; i < paths.gl_pathc && n < 10; ++i) {
             int fd = open(paths.gl_pathv[i], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (fd < 0) continue;
@@ -430,7 +434,7 @@ int main(int argc, char **argv)
         }
     }
     globfree(&paths);
-    if (n < 5) { fprintf(stderr, "SL1 key devices missing\n"); return 1; }
+    if (!external_keys && n < 5) { fprintf(stderr, "SL1 key devices missing\n"); return 1; }
     muted = access("/run/sl1-mic-muted", F_OK) == 0;
     if (getenv("SL1_PANEL_RESUME")) idle_light();
     else {

@@ -328,7 +328,7 @@ func startS1Audio() {
 	go followS1AirPlayVolume()
 	go followS1BluetoothConnections()
 	go followS1BluetoothVolume()
-	go listenS1Keys()
+	go listenSpeakerKeys()
 	go followS1Ring()
 	go followS1ReceiverPlayback()
 	go listenS1Array()
