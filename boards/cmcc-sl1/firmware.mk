@@ -111,3 +111,8 @@ host-flasher:
 		done; \
 	done
 	cd "$(OUTPUT)/host-flasher" && shasum -a 256 sl1-flash-* > SHA256SUMS
+
+.PHONY: host-flasher-kit
+# Package the already signed release selected by the firmware builder.
+host-flasher-kit: host-flasher
+	python3 tools/sl1-flash/package-kit.py "$(OUTPUT)"
