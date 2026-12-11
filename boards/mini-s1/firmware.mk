@@ -4,7 +4,7 @@ MINIS1_BRBUILDER := cmcc-speaker-minis1-buildroot:local
 
 .DEFAULT_GOAL := ram-image
 
-.PHONY: sources kernel-builder ram-image rootfs-builder rootfs buildroot-ram-image
+.PHONY: sources kernel-builder ram-image rootfs-builder rootfs buildroot-ram-image nand-kernel nand-images
 sources:
 	./tools/fetch-sources.sh linux
 	SOURCES_LOCK="$(MINIS1_BOARD)/busybox.lock" ./tools/fetch-sources.sh busybox
@@ -35,3 +35,13 @@ buildroot-ram-image: rootfs sources kernel-builder
 		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(OUTPUT)/ram-buildroot:/out" \
 		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh \
 		/project/$(OUTPUT)/rootfs/rootfs.cpio
+
+nand-kernel: sources kernel-builder
+	mkdir -p "$(OUTPUT)/nand-candidate"
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(OUTPUT)/nand-candidate:/out" \
+		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh --nand-kernel
+
+nand-images: rootfs nand-kernel
+	cp "$(OUTPUT)/rootfs/rootfs.ubifs" "$(OUTPUT)/nand-candidate/system.ubifs"
+	cd "$(OUTPUT)/nand-candidate" && shasum -a 256 minis1-nand.uImage system.ubifs > SHA256SUMS

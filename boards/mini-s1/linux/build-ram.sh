@@ -7,6 +7,9 @@ cross=mipsel-linux-gnu-
 export ARCH=mips CROSS_COMPILE="$cross"
 jobs=${JOBS:-8}
 rootfs=${1:-}
+dtb=minis1-box-v2
+image=minis1-ram
+description=RAM
 config="$board/ram.config"
 required="USB_G_SERIAL U_SERIAL_CONSOLE"
 kernel_archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.lock)
@@ -14,14 +17,23 @@ kernel_archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.loc
 mkdir -p /work/kernel
 tar -xf "$sources/$kernel_archive" --strip-components=1 -C /work/kernel
 if [ -n "$rootfs" ]; then
-	test -s "$rootfs"
 	# Keep the diagnostics image as a separate target with the legacy serial gadget.
 	config=/work/buildroot-ram.config
 	sed '/^CONFIG_INITRAMFS_SOURCE=/d; /^CONFIG_USB_G_SERIAL=/d' "$board/ram.config" > "$config"
 	cat "$board/buildroot-ram.config" >> "$config"
-	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$rootfs" >> "$config"
-	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET INITRAMFS_COMPRESSION_XZ MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
 	required="$required RFKILL SERIAL_DEV_BUS SERIAL_DEV_CTRL_TTYPORT BT_BREDR BT_LE BT_HCIUART_RTL"
+	if [ "$rootfs" = --nand-kernel ]; then
+		dtb=minis1-nand
+		image=minis1-nand
+		description=NAND
+		printf 'CONFIG_DEVTMPFS_MOUNT=y\n' >> "$config"
+		required="$required DEVTMPFS_MOUNT"
+	else
+		test -s "$rootfs"
+		printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$rootfs" >> "$config"
+		required="$required INITRAMFS_COMPRESSION_XZ"
+	fi
 else
 	busybox_archive=$(awk '$2 ~ /^busybox-[0-9]/ {print $2}' "$board/../busybox.lock")
 	mkdir -p /work/busybox
@@ -52,6 +64,7 @@ fi
 
 cd /work/kernel
 cp "$board/minis1-box-v2.dts" arch/mips/boot/dts/ingenic/
+cp "$board/minis1-nand.dts" arch/mips/boot/dts/ingenic/
 cp "$board/spi-ingenic-sfc.c" drivers/spi/
 printf '\nobj-$(CONFIG_SPI_MEM) += spi-ingenic-sfc.o\n' >> drivers/spi/Makefile
 cp "$board/pwm-minis1.c" drivers/pwm/
@@ -75,11 +88,15 @@ for option in BLK_DEV_INITRD INGENIC_CGU_X1830 INGENIC_IRQ INGENIC_SYSOST PINCTR
 		exit 1
 	fi
 done
-make -j "$jobs" vmlinuz.bin ingenic/minis1-box-v2.dtb
+make -j "$jobs" vmlinuz.bin "ingenic/$dtb.dtb"
 
 boot=arch/mips/boot
-cat "$boot/vmlinuz.bin" "$boot/dts/ingenic/minis1-box-v2.dtb" > /work/minis1-ram.bin
+cat "$boot/vmlinuz.bin" "$boot/dts/ingenic/$dtb.dtb" > "/work/$image.bin"
 mkimage -A mips -O linux -T kernel -C none -a 0x81f00000 -e 0x81f00000 \
-	-n "MINI-S1 $(make -s kernelrelease) RAM" -d /work/minis1-ram.bin /work/minis1-ram.uImage
-install -m 644 /work/minis1-ram.uImage /work/minis1-ram.bin \
-	"$boot/dts/ingenic/minis1-box-v2.dtb" .config /out/
+	-n "MINI-S1 $(make -s kernelrelease) $description" -d "/work/$image.bin" "/work/$image.uImage"
+if [ "$description" = NAND ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((8 * 1024 * 1024)) ]; then
+	echo "MINI-S1 kernel exceeds its 8 MiB NAND partition" >&2
+	exit 1
+fi
+install -m 644 "/work/$image.uImage" "/work/$image.bin" \
+	"$boot/dts/ingenic/$dtb.dtb" .config /out/

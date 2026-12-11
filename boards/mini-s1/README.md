@@ -105,6 +105,20 @@ mount -t ubifs -o ro ubi1:user_data /tmp/userdata
 
 2026-12-11 实机从 USB BootROM 启动该镜像。六个分区的大小和只读标记均通过检查，`uboot` 和 `nv` 的读回 SHA‑256 均与原厂备份一致。检测到 `kernel` 有一个坏块，`system` 有两个，与原厂记录一致。 `system` 的 581 个 LEB 和 `user_data` 的 168 个 LEB 均通过 UBI 识别并以只读方式挂载。读取过程中有 ECC 可纠正位翻转，六个分区的不可纠正计数均为零。实机日志位于 `out/mini-s1/nand-probe/`。
 
+## NAND 安装与网页升级
+
+```sh
+make BOARD=mini-s1 nand-images
+```
+
+`out/mini-s1/nand-candidate/` 包含 `minis1-nand.uImage`、`system.ubifs` 和 SHA-256 清单。内核以原厂 legacy uImage 格式封装，加载与入口地址均为 `0x81f00000`，附带 MINI-S1 设备树。Linux 从 `system` MTD 上的同名 UBI 卷挂载 UBIFS。根文件系统采用 2,048 字节最小 I/O 单元和 126,976 字节 LEB。候选内核的 MTD 分区保持只读，设置仍保存在 RAM。
+
+首次安装计划经 Micro-USB BootROM 启动独立维护环境，检查分区几何和坏块，备份原厂卷后更新现有 `system` UBI 卷，再向 `kernel` 写入跳过坏块的 uImage。两份载荷通过读回校验后，用原厂 SPL 做 NAND 冷启动测试。`uboot`、`nv`、原厂 `recovery` 和 `userdata` 留作首次安装时的恢复基础。维护镜像的 NAND 擦写、原厂 SPL 冷启动及还原路径仍待实机验证。
+
+原厂备份的 SHA-256 清单校验通过。离线读取旧 `system` 快照时，UBIFS 索引遍历在 LEB 431 报错。首次覆盖前需要在独立维护环境中重新读取原厂卷并验证可还原的备份。
+
+网页升级沿用 CMCC-S1 的上传、Ed25519 验签、重启与恢复环境写入流程。MINI-S1 的包需要独立的机型标识、镜像大小和格式检查。先检查 `userdata` 的可用空间，再将完整包持久化到 UBI `user_data` 卷。独立 recovery 重新验签并流式更新 `system` 与 `kernel`，通过回读后清除升级请求。MINI-S1 的原厂 SPL 读取 `nv` 字段和 SoC 重启标记，需要验证热重启进入 recovery，以及写入中断后冷上电能否继续恢复。现有分区只提供一套正常系统。
+
 ## 原厂系统上的用户态验证
 
 在 Linux 3.10.14 上通过 Micro-USB ADB 连到 `Duros_dev`，用 `GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0` 构建共用的 `cmcc-web`。将程序放到设备 `/tmp` 的临时根目录，以 `MINI-S1` 运行并监听设备回环地址。Mac 通过 ADB 转发请求首页收到 HTTP 200。测试结束后清理了程序和转发。

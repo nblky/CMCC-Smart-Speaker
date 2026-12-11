@@ -41,7 +41,7 @@ if [ "$board" = cmcc-sl1 ]; then
 fi
 if [ "$board" = mini-s1 ]; then
     make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
-    cp "$out/images/rootfs.cpio" "$out/.config" "$images/"
+    cp "$out/images/rootfs.cpio" "$out/images/rootfs.ubifs" "$out/.config" "$images/"
     exit
 fi
 # A 64 MiB XZ dictionary exhausts the S1 during full initramfs extraction.

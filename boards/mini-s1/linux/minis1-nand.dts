@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "minis1-box-v2.dts"
+
+/ {
+	chosen {
+		bootargs = "console=ttyS1,115200n8 console=ttyGS0,115200n8 earlycon clk_ignore_unused ubi.mtd=system,2048 root=ubi0:system rootfstype=ubifs ro";
+	};
+};
