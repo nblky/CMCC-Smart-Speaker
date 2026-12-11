@@ -994,6 +994,7 @@ func main() {
 			loadSharedVolume()
 			go listenS1Volume()
 			go followS1AirPlayVolume()
+			go followS1BluetoothVolume()
 		}
 		go followSpeakerLights()
 		go followS1ReceiverPlayback()

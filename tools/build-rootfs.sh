@@ -40,14 +40,20 @@ if [ "$board" = cmcc-sl1 ]; then
     exit
 fi
 if [ "$board" = mini-s1 ]; then
-    # BlueZ's generated plugin table can survive a reconfigure.
-    for plugins in "$out"/build/bluez5_utils-*/src/builtin.h; do
-        if [ -f "$plugins" ] && grep -qx 'BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y' "$out/.config" &&
-            ! grep -q '__bluetooth_builtin_a2dp' "$plugins"; then
-            make -C "$out" BR2_DL_DIR=/downloads bluez5_utils-dirclean
-        fi
-    done
+    bluez_input=$(cat /project/boards/common/patches/bluez5_utils/*.patch | sha256sum)
+    if [ "$bluez_input" != "$(cat "$out/bluez.input" 2>/dev/null || :)" ]; then
+        make -C "$out" BR2_DL_DIR=/downloads bluez5_utils-dirclean
+    else
+        # BlueZ's generated plugin table can survive a reconfigure.
+        for plugins in "$out"/build/bluez5_utils-*/src/builtin.h; do
+            if [ -f "$plugins" ] && grep -qx 'BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y' "$out/.config" &&
+                ! grep -q '__bluetooth_builtin_a2dp' "$plugins"; then
+                make -C "$out" BR2_DL_DIR=/downloads bluez5_utils-dirclean
+            fi
+        done
+    fi
     make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
+    printf '%s\n' "$bluez_input" > "$out/bluez.input"
     cp "$out/images/rootfs.cpio" "$out/images/rootfs.ubifs" "$out/.config" "$images/"
     exit
 fi
