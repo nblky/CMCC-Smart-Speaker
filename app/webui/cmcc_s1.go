@@ -325,9 +325,9 @@ func followSpeakerLights() {
 	bootRGB, muteRGB := [3]int{0, 0, 32}, [3]int{48, 0, 0}
 	listenRGB, thinkRGB, speakRGB := [3]int{0, 52, 64}, [3]int{26, 0, 52}, [3]int{0, 30, 64}
 	if model == "MINI-S1" {
-		// start_led_demo and led_effect.json from the MINI-S1 factory image.
+		// Boot, mute and speech use the factory palette. Green marks a local wake.
 		bootRGB, muteRGB = [3]int{150, 150, 150}, [3]int{255, 0, 153}
-		listenRGB = [3]int{0, 0, 255}
+		listenRGB = [3]int{0, 200, 0}
 		thinkRGB, speakRGB = [3]int{51, 153, 204}, [3]int{51, 153, 204}
 	}
 	var lastError time.Time
