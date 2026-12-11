@@ -15,7 +15,7 @@ tar -xf "$sources/$busybox_archive" --strip-components=1 -C /work/busybox
 
 cd /work/busybox
 make ARCH=mips allnoconfig
-for option in STATIC ASH SH_IS_ASH CAT DMESG ECHO LS MOUNT SLEEP UNAME; do
+for option in STATIC ASH SH_IS_ASH CAT DD DMESG ECHO LS MKDIR MOUNT SHA256SUM SLEEP UBIATTACH UMOUNT UNAME; do
 	sed -i "s/^# CONFIG_${option} is not set$/CONFIG_${option}=y/" .config
 done
 yes '' | make ARCH=mips oldconfig > /dev/null
@@ -31,15 +31,18 @@ nod /dev/console 0600 0 0 c 5 1
 file /init $board/ram-init.sh 0755 0 0
 file /bin/busybox /work/busybox-mipsel 0755 0 0
 LIST
-for applet in cat dmesg echo ls mount sh sleep uname; do
+for applet in cat dd dmesg echo ls mkdir mount sha256sum sh sleep ubiattach umount uname; do
 	echo "slink /bin/$applet busybox 0777 0 0" >> /work/initramfs.list
 done
 
 cd /work/kernel
 cp "$board/minis1-box-v2.dts" arch/mips/boot/dts/ingenic/
+cp "$board/spi-ingenic-sfc.c" drivers/spi/
+printf '\nobj-$(CONFIG_SPI_MEM) += spi-ingenic-sfc.o\n' >> drivers/spi/Makefile
 KCONFIG_ALLCONFIG="$board/ram.config" make allnoconfig
 for option in BLK_DEV_INITRD INGENIC_CGU_X1830 INGENIC_IRQ INGENIC_SYSOST PINCTRL_INGENIC \
-	MIPS_RAW_APPENDED_DTB PHY_INGENIC_USB USB_DWC2_PERIPHERAL USB_G_SERIAL U_SERIAL_CONSOLE; do
+	MIPS_RAW_APPENDED_DTB PHY_INGENIC_USB USB_DWC2_PERIPHERAL USB_G_SERIAL U_SERIAL_CONSOLE \
+	SPI_MEM MTD_OF_PARTS MTD_SPI_NAND MTD_UBI UBIFS_FS UBIFS_FS_LZO UBIFS_FS_ZLIB; do
 	if ! grep -qx "CONFIG_${option}=y" .config; then
 		echo "Required kernel configuration CONFIG_${option}=y was not selected" >&2
 		exit 1

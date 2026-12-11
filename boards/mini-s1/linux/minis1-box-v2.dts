@@ -2,6 +2,7 @@
 /dts-v1/;
 
 #include "x1830.dtsi"
+#include <dt-bindings/clock/ingenic,x1830-cgu.h>
 #include <dt-bindings/clock/ingenic,sysost.h>
 
 / {
@@ -20,6 +21,60 @@
 	memory@0 {
 		device_type = "memory";
 		reg = <0x0 0x08000000>;
+	};
+
+	spi@13440000 {
+		compatible = "ingenic,x1830-sfc";
+		reg = <0x13440000 0x2000>;
+		clocks = <&cgu X1830_CLK_SFC>;
+		clock-names = "sfc";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_sfc>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		flash@0 {
+			compatible = "spi-nand";
+			reg = <0>;
+			spi-max-frequency = <12000000>;
+
+			partitions {
+				compatible = "fixed-partitions";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				partition@0 {
+					label = "uboot";
+					reg = <0x00000000 0x00100000>;
+					read-only;
+				};
+				partition@100000 {
+					label = "nv";
+					reg = <0x00100000 0x00100000>;
+					read-only;
+				};
+				partition@200000 {
+					label = "kernel";
+					reg = <0x00200000 0x00800000>;
+					read-only;
+				};
+				partition@a00000 {
+					label = "recovery";
+					reg = <0x00a00000 0x01000000>;
+					read-only;
+				};
+				partition@1a00000 {
+					label = "system";
+					reg = <0x01a00000 0x04a00000>;
+					read-only;
+				};
+				partition@6400000 {
+					label = "userdata";
+					reg = <0x06400000 0x01800000>;
+					read-only;
+				};
+			};
+		};
 	};
 };
 
@@ -48,6 +103,11 @@
 };
 
 &pinctrl {
+	pins_sfc: sfc {
+		function = "sfc";
+		groups = "sfc-data", "sfc-clk", "sfc-ce";
+	};
+
 	pins_uart1: uart1 {
 		function = "uart1";
 		groups = "uart1-data";

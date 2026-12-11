@@ -1,6 +1,6 @@
 # DuerOS MINI-S1
 
-MINI-S1 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM。现阶段的构建目标是 Linux 7.3.8 内存启动诊断。镜像内置设备树、BusyBox 和 DWC2 USB CDC ACM。内核禁用 MTD。
+MINI-S1 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM。现阶段的构建目标是 Linux 7.3.8 内存启动诊断。镜像内置设备树、BusyBox、DWC2 USB CDC ACM，以及 SPI-NAND 和 UBI 只读诊断所需的驱动。
 
 ```sh
 make BOARD=mini-s1 ram-image
@@ -12,7 +12,7 @@ make BOARD=mini-s1 ram-image
 
 照片中 PCB 丝印为 `RNS_MINI S1_X1830_AI-V1.0`，日期为 `2018-09-26`。X1830 位于 U1，U2 是 Paragon `PN26G01AWSIUG`，无线模块是 Fn-Link `6223A-SRD`，原厂系统读到 SDIO ID `024c:d723`。
 
-Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB 页、128 B OOB 和 128 KiB 擦除块与原厂读数相符。NAND 适配还需要 X1830 SFC 控制器驱动，以及原厂 UBI 的只读验证。
+Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB 页、128 B OOB 和 128 KiB 擦除块与原厂读数相符。SFC 驱动参考 Ingenic 社区 Linux 6.1 树，诊断版使用 12 MHz 单线 SPI 和 PIO 轮询。六个原厂分区均由设备树标记为只读，系统启动后可先通过 `/proc/mtd` 及 `/sys/class/mtd` 核对分区，再手动挂接 UBI。 [SFC 参考驱动](https://github.com/Ingenic-community/linux/blob/91fe78280ac7dd0dae0f58cb271e821bd39ba97e/drivers/spi/spi-ingenic-sfc.c)
 
 白色七针连接器通过线束接到独立 Micro-USB 小板的 `CN2`。小板丝印为 `RNS_MINI S1_USB_AI-V1.0`。照片可见 Micro-USB 插座、连接器和固定孔。两端的引脚功能及启动选择信号的走线待测。主板另一面与触摸板粘合。
 
@@ -41,6 +41,23 @@ python3 boards/mini-s1/usb/ram-boot.py /path/to/mtdblock0_uboot.img out/mini-s1/
 ```
 
 加载器从原厂备份提取 SPL 的板级 DDR 初始化代码，运行到 NAND 启动前即返回 BootROM。完成两个 DDR 区域及内核载荷的读回后，再启动内核。芯片每次冷启动只执行一次第一阶段程序。
+
+## 检查原厂 NAND
+
+在 USB 诊断终端运行 `cat /proc/mtd`。原厂布局依次为 `uboot`、`nv`、`kernel`、`recovery`、`system` 和 `userdata`。从 `/sys/class/mtd/mtdN` 读取 `flags`、`bad_blocks` 和 `ecc_failures`。六个分区的 `flags` 应清除 `MTD_WRITEABLE`（`0x400`），此时可以用 `sha256sum /dev/mtd0ro` 与原厂的 U-Boot 备份比对。
+
+确认 `mtd4` 和 `mtd5` 的分区名及只读标记后，再挂接和挂载 UBI：
+
+```sh
+ubiattach -m 4 -d 0 /dev/ubi_ctrl
+ubiattach -m 5 -d 1 /dev/ubi_ctrl
+cat /sys/class/ubi/ubi0/ro_mode /sys/class/ubi/ubi1/ro_mode
+mkdir -p /tmp/system /tmp/userdata
+mount -t ubifs -o ro ubi0:system /tmp/system
+mount -t ubifs -o ro ubi1:user_data /tmp/userdata
+```
+
+2026-12-11 实机从 USB BootROM 启动该镜像。六个分区的大小和只读标记均通过检查，`uboot` 和 `nv` 的读回 SHA‑256 均与原厂备份一致。检测到 `kernel` 有一个坏块，`system` 有两个，与原厂记录一致。 `system` 的 581 个 LEB 和 `user_data` 的 168 个 LEB 均通过 UBI 识别并以只读方式挂载。读取过程中有 ECC 可纠正位翻转，六个分区的不可纠正计数均为零。实机日志位于 `out/mini-s1/nand-probe/`。
 
 ## 原厂系统上的用户态验证
 
