@@ -19,3 +19,8 @@ install -m 0644 "$(dirname "$0")/rtl8723ds_config.bin" "$radio/rtl8723ds_config.
 if [ -r /cmcc-mini-s1-upgrade.pub ]; then
 	install -D -m 0644 /cmcc-mini-s1-upgrade.pub "$1/etc/cmcc-mini-s1-upgrade.pub"
 fi
+
+if [ -x "$1/usr/bin/bluealsa" ]; then
+	mkdir -p "$1/var/lib"
+	ln -sfn /run/sl1-config/bluealsa "$1/var/lib/bluealsa"
+fi

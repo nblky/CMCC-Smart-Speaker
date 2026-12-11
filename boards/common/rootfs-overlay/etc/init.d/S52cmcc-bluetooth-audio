@@ -5,6 +5,9 @@ run=/run/sl1-bt
 
 start() {
     [ -x /usr/bin/bluealsa ] || return 0
+    if [ "$(readlink /var/lib/bluealsa)" = /run/sl1-config/bluealsa ]; then
+        mkdir -m 0700 -p /run/sl1-config/bluealsa
+    fi
     mkdir -p "$run"
     for attempt in $(seq 1 15); do
         if timeout 2 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then

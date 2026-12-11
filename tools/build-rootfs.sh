@@ -40,6 +40,14 @@ if [ "$board" = cmcc-sl1 ]; then
     exit
 fi
 if [ "$board" = mini-s1 ]; then
+    # BlueALSA selects BlueZ's audio profile at Kconfig time. Reconfigure
+    # cached BlueZ builds made before that profile was enabled.
+    for log in "$out"/build/bluez5_utils-*/config.log; do
+        if [ -f "$log" ] && grep -qx 'BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y' "$out/.config" &&
+            grep -q -- '--disable-a2dp' "$log"; then
+            make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads bluez5_utils-reconfigure
+        fi
+    done
     make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
     cp "$out/images/rootfs.cpio" "$out/images/rootfs.ubifs" "$out/.config" "$images/"
     exit
