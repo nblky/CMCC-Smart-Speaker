@@ -4,10 +4,13 @@ MINIS1_BRBUILDER := cmcc-speaker-minis1-buildroot:local
 
 .DEFAULT_GOAL := ram-image
 
-.PHONY: sources kernel-builder ram-image rootfs-builder rootfs buildroot-ram-image nand-kernel nand-images
+.PHONY: sources radio-sources kernel-builder ram-image rootfs-builder rootfs buildroot-ram-image nand-kernel nand-images
 sources:
 	./tools/fetch-sources.sh linux
 	SOURCES_LOCK="$(MINIS1_BOARD)/busybox.lock" ./tools/fetch-sources.sh busybox
+
+radio-sources:
+	./tools/fetch-sources.sh rtl8723ds-bt
 
 kernel-builder:
 	docker build --platform linux/arm64 -t $(MINIS1_KBUILDER) -f tools/docker/mips-kernel.Dockerfile tools/docker
@@ -15,9 +18,8 @@ kernel-builder:
 rootfs-builder:
 	docker build --platform linux/amd64 -t $(MINIS1_BRBUILDER) -f tools/docker/buildroot.Dockerfile tools/docker
 
-rootfs: rootfs-builder
+rootfs: rootfs-builder radio-sources
 	./tools/fetch-sources.sh buildroot
-	./tools/fetch-sources.sh rtl8723ds-bt
 	mkdir -p "$(OUTPUT)/rootfs" "$(DOWNLOADS)"
 	docker run --rm --platform linux/amd64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \
 		-v "$(CURDIR):/project" -v cmcc-speaker-minis1-buildroot:/build -v "$(DOWNLOADS):/downloads" \
@@ -36,7 +38,7 @@ buildroot-ram-image: rootfs sources kernel-builder
 		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh \
 		/project/$(OUTPUT)/rootfs/rootfs.cpio
 
-nand-kernel: sources kernel-builder
+nand-kernel: sources radio-sources kernel-builder
 	mkdir -p "$(OUTPUT)/nand-candidate"
 	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
 		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(OUTPUT)/nand-candidate:/out" \

@@ -27,8 +27,21 @@ if [ -n "$rootfs" ]; then
 		dtb=minis1-nand
 		image=minis1-nand
 		description=NAND
-		printf 'CONFIG_DEVTMPFS_MOUNT=y\n' >> "$config"
-		required="$required DEVTMPFS_MOUNT"
+		# HCI UART probes while UBI is still attaching the NAND root filesystem.
+		firmware_root=/work/firmware-root
+		"$board/../install-rootfs.sh" "$firmware_root"
+		install -D -m 0644 \
+			/project/boards/cmcc-s1/rootfs-overlay/lib/firmware/rtw88/rtw8723d_fw.bin \
+			"$firmware_root/lib/firmware/rtw88/rtw8723d_fw.bin"
+		sed -i '/^CONFIG_EXTRA_FIRMWARE=/d; /^CONFIG_EXTRA_FIRMWARE_DIR=/d' "$config"
+		# SPI-NAND status polls sleep for microseconds. Keep them off the 100 Hz tick.
+		cat >> "$config" <<'KCONFIG'
+CONFIG_EXTRA_FIRMWARE="rtw88/rtw8723d_fw.bin rtl_bt/rtl8723ds_fw.bin rtl_bt/rtl8723ds_config.bin"
+CONFIG_EXTRA_FIRMWARE_DIR="/work/firmware-root/lib/firmware"
+CONFIG_HIGH_RES_TIMERS=y
+CONFIG_DEVTMPFS_MOUNT=y
+KCONFIG
+		required="$required HIGH_RES_TIMERS DEVTMPFS_MOUNT"
 	else
 		test -s "$rootfs"
 		printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$rootfs" >> "$config"

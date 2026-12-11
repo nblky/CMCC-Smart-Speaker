@@ -121,6 +121,10 @@ make BOARD=mini-s1 nand-images
 
 2026-12-11 实机正常断电上电后，原厂 SPL 从 NAND 启动 Linux 7.3.8，并从 `ubi0:system` 挂载 UBIFS 根文件系统。内核约第 12 秒完成 MTD 分区探测，第 24 秒完成 UBI 扫描，第 27 秒启动 `/sbin/init`，第 38 秒建立 USB 管理接口。Mac 通过 DHCP 获得 `192.168.78.2`，管理页和 Wi-Fi 扫描通过检查。蓝牙控制器在根文件系统挂载前请求固件，冷启动日志报文件未找到。设置仍保存在 RAM。实机日志位于 `out/mini-s1/first-install/`。
 
+原厂 Linux 的 `jz_sfc_resources` 和 `sfc_res_init` 请求 100 MHz 的 SFC 时钟，对应约 50 MHz 的 SPI 时钟。`PN26G01AW` 的参数开启了 `0x6b` 四线页缓存读取，原厂还提供较长读取的 DMA 路径。自制内核目前使用 12 MHz 单线 PIO。
+
+NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态轮询可以及时唤醒。蓝牙固件和板级 UART 配置也随内核内置，H5 初始化可在 UBI 挂接期间完成。实机从 BootROM 加载新版内核到 RAM，再只读挂载现有 NAND 根文件系统。UBI 挂接从内核第 24.59 秒提前到第 4.01 秒，USB 枚举从第 38.45 秒提前到第 7.50 秒。管理页返回 HTTP 200，蓝牙报告固件版本 `0xaa6c133b`，`hci0` 为 `UP RUNNING`。时间从内核开始计，实机记录位于 `out/mini-s1/boot-optimization/buildroot-console.log`。
+
 网页升级沿用 CMCC-S1 的上传、Ed25519 验签、重启与恢复环境写入流程。MINI-S1 的包需要独立的机型标识、镜像大小和格式检查。先检查 `userdata` 的可用空间，再将完整包持久化到 UBI `user_data` 卷。独立 recovery 重新验签并流式更新 `system` 与 `kernel`，通过回读后清除升级请求。MINI-S1 的原厂 SPL 读取 `nv` 字段和 SoC 重启标记，需要验证热重启进入 recovery，以及写入中断后冷上电能否继续恢复。现有分区只提供一套正常系统。
 
 ## 原厂系统上的用户态验证
