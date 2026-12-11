@@ -64,8 +64,11 @@ func s1RingPreferences() s1RingSettings {
 
 func loadS1Ring() {
 	defaults := s1DefaultRing
-	if model == "CMCC-SL1" {
+	switch model {
+	case "CMCC-SL1":
 		defaults.Idle = [3]int{28, 28, 28}
+	case "MINI-S1":
+		defaults.Idle = [3]int{0, 0, 150}
 	}
 	s1Ring.settings = defaults
 	if data, err := os.ReadFile(filepath.Join(configDir, "ring.json")); err == nil {
@@ -319,6 +322,14 @@ func sl1LightStep(percent int) int {
 func followSpeakerLights() {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
+	bootRGB, muteRGB := [3]int{0, 0, 32}, [3]int{48, 0, 0}
+	listenRGB, thinkRGB, speakRGB := [3]int{0, 52, 64}, [3]int{26, 0, 52}, [3]int{0, 30, 64}
+	if model == "MINI-S1" {
+		// start_led_demo and led_effect.json from the MINI-S1 factory image.
+		bootRGB, muteRGB = [3]int{150, 150, 150}, [3]int{255, 0, 153}
+		listenRGB = [3]int{0, 0, 255}
+		thinkRGB, speakRGB = [3]int{51, 153, 204}, [3]int{51, 153, 204}
+	}
 	var lastError time.Time
 	lastPercent := -1
 	for now := range ticker.C {
@@ -345,11 +356,11 @@ func followSpeakerLights() {
 		var rgb [3]int
 		switch phase {
 		case "listening":
-			rgb = [3]int{0, 52, 64}
+			rgb = listenRGB
 		case "thinking":
-			rgb = [3]int{26, 0, 52}
+			rgb = thinkRGB
 		case "speaking":
-			rgb = [3]int{0, 30, 64}
+			rgb = speakRGB
 		default:
 			phase = ""
 		}
@@ -374,7 +385,7 @@ func followSpeakerLights() {
 		case !s1Ring.bootAt.IsZero() && (s1Ring.bootUntil.IsZero() || now.Before(s1Ring.bootUntil)):
 			if prefs.Boot && singleZoneSpeakerLights() {
 				if now.Sub(s1Ring.bootAt)/(400*time.Millisecond)%2 == 0 {
-					lights[0] = [3]int{0, 0, 32}
+					lights[0] = bootRGB
 				}
 			} else if prefs.Boot {
 				var frame [s1RingLEDs][3]int
@@ -388,13 +399,17 @@ func followSpeakerLights() {
 		case phase != "":
 			lights = s1RingLightsByPWM(s1VoiceLights(rgb, s1Ring.direction))
 		case now.Before(s1Ring.volumeUntil):
-			if singleZoneSpeakerLights() {
+			if model == "MINI-S1" {
+				// Keep the common orange hue, using the full single-zone PWM range.
+				step := s1Ring.volume
+				lights[0] = [3]int{(255*step + 6) / 12, (96*step + 6) / 12, 0}
+			} else if singleZoneSpeakerLights() {
 				lights[0] = [3]int{8 * s1Ring.volume, 3 * s1Ring.volume, 0}
 			} else {
 				lights = s1VolumeLights(s1Ring.volume)
 			}
 		case audio.MicMuted:
-			lights = s1VoiceLights([3]int{48, 0, 0}, nil)
+			lights = s1VoiceLights(muteRGB, nil)
 		default:
 			lights = s1IdleOrMusicLights(now, prefs, playing, audio.MediaMuted)
 		}
