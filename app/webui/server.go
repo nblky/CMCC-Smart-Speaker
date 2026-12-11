@@ -497,7 +497,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, s1Integrations())
 		return
 	}
-	if action == "sound-settings" && r.Method == "GET" && sharedVoiceBoard() {
+	if action == "sound-settings" && r.Method == "GET" && sharedSoundBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -659,12 +659,17 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			err = errors.New("missing microphone position")
 		}
 	case "sound-settings":
-		if !sharedVoiceBoard() {
+		if !sharedSoundBoard() {
 			fail(w, 404, "sound settings unavailable")
 			return
 		}
-		if (in.ID != "operation_sounds" && in.ID != "startup_chime") ||
-			in.Value == nil || (*in.Value != 0 && *in.Value != 1) {
+		if in.Value == nil || (*in.Value != 0 && *in.Value != 1) {
+			fail(w, 400, "invalid sound setting")
+			return
+		}
+		switch in.ID {
+		case "operation_sounds", "startup_chime", "wake_chime":
+		default:
 			fail(w, 400, "invalid sound setting")
 			return
 		}
@@ -884,6 +889,9 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
+		if model == "MINI-S1" {
+			playS1Prompt("net_connecting")
+		}
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
 			if sharedVoiceBoard() {
@@ -944,6 +952,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 func sharedVoiceBoard() bool { return model == "CMCC-S1" || model == "CMCC-SL1" }
 func sharedLightBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
 
+func sharedSoundBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
+
 func usesSharedVolume() bool {
 	return model == "CMCC-S1" || (model == "MINI-S1" && exists(boardValue("CMCC_PLAYBACK_NODE", "/dev/snd/pcmC0D0p")))
 }
@@ -1000,11 +1010,14 @@ func main() {
 		loadS1Ring()
 		if usesSharedVolume() {
 			loadSharedVolume()
+			loadS1SoundSettings()
+			startS1Prompts("/usr/share/cmcc-mini-s1/sounds")
 			muteMiniWake(s1Audio.MicMuted)
 			go listenS1Array()
 			go followMiniWake()
 			go listenS1Volume()
 			go followS1AirPlayVolume()
+			go followS1BluetoothConnections()
 			go followS1BluetoothVolume()
 		}
 		go followSpeakerLights()

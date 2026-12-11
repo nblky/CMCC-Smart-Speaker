@@ -19,6 +19,8 @@ var miniWake struct {
 	stop                context.CancelFunc
 	done                chan struct{}
 	lastFrame, lastWake time.Time
+	promptPlaying       bool
+	promptTail          time.Time
 }
 
 func muteMiniWake(muted bool) {
@@ -32,6 +34,16 @@ func muteMiniWake(muted bool) {
 	if muted && stop != nil {
 		stop()
 		<-done
+	}
+}
+
+func setMiniWakePromptPlaying(playing bool) {
+	miniWake.Lock()
+	defer miniWake.Unlock()
+	miniWake.promptPlaying = playing
+	if !playing {
+		// A wake event can still arrive for samples queued before aplay drained.
+		miniWake.promptTail = time.Now().Add(350 * time.Millisecond)
 	}
 }
 
@@ -114,14 +126,22 @@ func runMiniWake(ctx context.Context) error {
 		event := scanner.Text()
 		now := time.Now()
 		miniWake.Lock()
+		accepted := false
 		if !miniWake.muted {
-			if event == "wake" {
-				miniWake.lastWake = now
-			} else if event == "frame" {
+			switch event {
+			case "frame":
 				miniWake.lastFrame = now
+			case "wake":
+				if !miniWake.promptPlaying && !now.Before(miniWake.promptTail) && now.Sub(miniWake.lastWake) >= 2*time.Second {
+					miniWake.lastWake = now
+					accepted = true
+				}
 			}
 		}
 		miniWake.Unlock()
+		if accepted {
+			playS1Prompt(s1WakePrompt)
+		}
 	}
 	cancel()
 	if err = worker.Wait(); err != nil {

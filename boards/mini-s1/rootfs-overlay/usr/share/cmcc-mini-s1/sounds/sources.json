@@ -1,0 +1,83 @@
+{
+  "startup_ring.wav": {
+    "original_path": "/duer/appresources/startup.wav",
+    "original_sha256": "19e76cbf2d1208ef2c1544f0fe1f4fb0b1fae6ec1348af95f8827e5b991f336f",
+    "gain_db": -15.87,
+    "sha256": "301f6a235324341d63a02f11ff4acabf970202b37ff12ae9b3c92f084604242a"
+  },
+  "wakeup_response_1.wav": {
+    "original_path": "/duer/appresources/du.mp3",
+    "original_sha256": "af765020b282a0bd197523a3d1ea4fcfd57a52680b7d13fe30c47ac5906d680a",
+    "gain_db": -9.09,
+    "sha256": "69d7ceb90ba1b84498007cc24515a4fefad6acab352389fc971aa65cfad1a4b1"
+  },
+  "adjust_volume.wav": {
+    "original_path": "/duer/appresources/volume.pcm",
+    "original_sha256": "4dc4bd8af3e2592d27b4bd671d461002f1b6d9e8a5d43b7ac8ca2e9773a7704d",
+    "gain_db": -15.83,
+    "sha256": "3799431f9e828fb556f57c1b0f1de35416328248de970da38d3aed87bd7ec7f4",
+    "pcm_format": "S16_LE mono interpreted at 16 kHz",
+    "silence_padding_ms": {
+      "before": 100,
+      "after": 150
+    }
+  },
+  "go_to_sleep_hand_1.wav": {
+    "original_path": "/duer/appresources/mic_close.mp3",
+    "original_sha256": "2f5788ccc16e47c11fab265e29df55e79224c490932588e0114b272e148cbdb6",
+    "gain_db": -12.71,
+    "sha256": "9ddd6af87063d7df1d6efbe01e2874bc9a3bdde15b6550ae620b26fe4115f38e"
+  },
+  "cancel_sleep.wav": {
+    "original_path": "/duer/appresources/mic_open.mp3",
+    "original_sha256": "a261bb73b9c5e1591d148ce62ee93632cfeb3e82ffa76c86c083ce3867b13293",
+    "gain_db": -12.71,
+    "sha256": "3ff80ed254e1fa383a477707a399dcdf421b2e4a2c332b047d87981b31897171"
+  },
+  "bluetooth_opened.wav": {
+    "original_path": "/duer/appresources/open_bluetooth.mp3",
+    "original_sha256": "4d6041b15856c3756fb8d28276d879bd9a74a0b01c2f2304a62fb8a39afb4ac6",
+    "gain_db": -4.14,
+    "sha256": "f01bc8bafebb1f25a3fedaf61f45c2e3a4a9097ebef4de76f16e44abe4cfa83c"
+  },
+  "bluetooth_closed.wav": {
+    "original_path": "/duer/appresources/close_bluetooth.mp3",
+    "original_sha256": "eaddc5c6aba1783f918f630abcbd8691cd88c3afa1971525adbec4a55bc56505",
+    "gain_db": -6.79,
+    "sha256": "ed3c9bc22bc73980b51482247edbb9c9fd53918cae286348e6930c4d4666047d"
+  },
+  "bluetooth_success.wav": {
+    "original_path": "/duer/appresources/bt_pair_success.mp3",
+    "original_sha256": "5978bf487d3ae47f40e590b7069766ab6e7bddc9a86738bb1b27b1a95d45e0fd",
+    "gain_db": -4.99,
+    "sha256": "a89c013d1853900875a80d922c0aa53e584bf4e4c8ac3187e8f4c7f001a78c0c"
+  },
+  "bluetooth_disconnected.wav": {
+    "original_path": "/duer/appresources/bt_disconnect.mp3",
+    "original_sha256": "6812fe3deeb5909bb2cb187a0f8e748e9639ed3f5f928610f1166b2488f6ff00",
+    "gain_db": -6.21,
+    "sha256": "7a4a00d122f24b8892d642da2ff658a46c491528aff606e391b306b55d8812de"
+  },
+  "net_connecting.wav": {
+    "original_path": "/duer/appresources/link_connecting.mp3",
+    "original_sha256": "df3ad27d5b7b5c76b1489e51ecd5c8384e6f27c8f9800faac680460b37b23360",
+    "gain_db": -3.59,
+    "sha256": "8dc2b706ea83b1ae188cd954debc591379410c8938487e1f30556e3095aadeb0"
+  },
+  "net_connected.wav": {
+    "original_path": "/duer/appresources/link_success.mp3",
+    "original_sha256": "84ff641ce3de361e6600b1939a4381630a13a2ce2e5b963ffb9dd6a98fd1df6d",
+    "gain_db": -8.62,
+    "sha256": "187f89c334aa090f1572433807c3bb828ae72c84efe6e9bc4e009bc399e50918"
+  },
+  "net_failed.wav": {
+    "original_path": "/duer/appresources/network_connect_failed.mp3",
+    "original_sha256": "de5ed7101810e1269a63d097732e07096fa0329b62f40565ca4a2d5c61e80bd1",
+    "gain_db": -8.17,
+    "sha256": "529e49dd8aa4aff9364112742eed289fce72efe82b108f10fa898071c12b7678"
+  },
+  "bluetooth_pairing.wav": {
+    "source": "Shared synthesized Bluetooth pairing chime",
+    "sha256": "fff6f36ecf27111d4a0abbf362e99d92bfa3c82330f0d27a80b9a35021570b2b"
+  }
+}

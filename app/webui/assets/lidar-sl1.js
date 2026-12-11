@@ -1506,7 +1506,7 @@ if (sharedVoice) {
   every(1600, () => view === "home" && !document.hidden && isAdmin(), refreshIntegrations);
 
 }
-if (sharedVoice) {
+if (sharedVoice || miniS1Speaker) {
   const soundCard = el("div", "card");
   const soundHeading = el("h3", "ct"), soundRows = el("ul", "rows");
   soundHeading.dataset.i18n = "s1.sounds";
@@ -1518,6 +1518,7 @@ if (sharedVoice) {
   const soundSwitches = [
     ["operation", "operation_sounds", "Operation sounds", "操作提示音", "Bedientöne"],
     ["startup", "startup_chime", "Startup chime", "开机提示音", "Startton"],
+    ["wake", "wake_chime", "Wake chime", "唤醒提示音", "Aktivierungston"],
   ].map(([setting, id, en, zh, de]) => {
     const key = "s1.sounds." + setting;
     STRINGS.en[key] = en;

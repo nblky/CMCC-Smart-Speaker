@@ -177,6 +177,13 @@ func applyBluetoothPower(enabled, wasEnabled bool) error {
 		if !enabled {
 			stopS1Improv()
 		}
+		if model == "MINI-S1" && wasEnabled != enabled {
+			if enabled {
+				playS1Prompt("bluetooth_opened")
+			} else {
+				playS1Prompt("bluetooth_closed")
+			}
+		}
 		return nil
 	}
 	arg := "down"

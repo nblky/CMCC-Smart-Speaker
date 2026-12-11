@@ -58,6 +58,7 @@ func (s s1AudioState) audibleStep() int {
 const (
 	s1StartupPrompt = "startup_ring"
 	s1VolumePrompt  = "adjust_volume"
+	s1WakePrompt    = "wakeup_response_1"
 )
 
 type s1PromptQueue struct {
@@ -228,13 +229,19 @@ func changeS1Audio(action string, value int, expectedRevision *uint64) error {
 	return nil
 }
 
-func playS1Prompt(name string) bool {
-	sounds := s1SoundPreferences()
-	enabled := sounds.Operation
-	if name == s1StartupPrompt {
-		enabled = sounds.Startup
+func (s s1SoundSettings) promptEnabled(name string) bool {
+	switch name {
+	case s1StartupPrompt:
+		return s.Startup
+	case s1WakePrompt:
+		return s.Wake
+	default:
+		return s.Operation
 	}
-	if model != "CMCC-S1" || !enabled {
+}
+
+func playS1Prompt(name string) bool {
+	if (model != "CMCC-S1" && model != "MINI-S1") || !s1SoundPreferences().promptEnabled(name) {
 		return false
 	}
 	s1Prompts.enqueue(name)
@@ -312,29 +319,8 @@ func startS1Audio() {
 	}
 	loadS1Ring()
 	loadS1SoundSettings()
-	go func() {
-		for range s1PromptReady {
-			for name := s1Prompts.next(); name != ""; name = s1Prompts.next() {
-				path := "/usr/share/cmcc-s1/sounds/" + name + ".wav"
-				pcm := "cmcc_prompt"
-				if name == s1VolumePrompt {
-					pcm = "cmcc_speaker"
-				}
-				if _, err := command(8, "aplay", "-q", "-D", pcm, "-B", "80000", "-F", "20000", path); err != nil {
-					log.Printf("S1 prompt %s: %v", name, err)
-				} else {
-					log.Printf("S1 prompt played: %s", name)
-				}
-				if name == s1StartupPrompt {
-					finishS1StartupPrompt()
-				}
-			}
-		}
-	}()
+	startS1Prompts("/usr/share/cmcc-s1/sounds")
 	if !s1Ring.bootAt.IsZero() {
-		if !playS1Prompt(s1StartupPrompt) {
-			finishS1StartupPrompt()
-		}
 		go provisionS1AtBoot()
 	}
 	go listenS1Volume()
@@ -347,6 +333,41 @@ func startS1Audio() {
 	go listenS1Array()
 	go listenS1HABoard()
 	go publishS1HABoard()
+}
+
+func startS1Prompts(directory string) {
+	go func() {
+		for range s1PromptReady {
+			for name := s1Prompts.next(); name != ""; name = s1Prompts.next() {
+				if s1SoundPreferences().promptEnabled(name) {
+					playS1PromptFile(directory, name)
+				}
+				if name == s1StartupPrompt {
+					finishS1StartupPrompt()
+				}
+			}
+		}
+	}()
+	if !s1Ring.bootAt.IsZero() && !playS1Prompt(s1StartupPrompt) && model == "CMCC-S1" {
+		finishS1StartupPrompt()
+	}
+}
+
+func playS1PromptFile(directory, name string) {
+	pcm := "cmcc_prompt"
+	if name == s1VolumePrompt {
+		pcm = "cmcc_speaker"
+	}
+	if model == "MINI-S1" {
+		setMiniWakePromptPlaying(true)
+		defer setMiniWakePromptPlaying(false)
+	}
+	path := filepath.Join(directory, name+".wav")
+	if _, err := command(8, "aplay", "-q", "-D", pcm, "-B", "80000", "-F", "20000", path); err != nil {
+		log.Printf("%s prompt %s: %v", model, name, err)
+	} else {
+		log.Printf("%s prompt played: %s", model, name)
+	}
 }
 
 func followS1BluetoothConnections() {
