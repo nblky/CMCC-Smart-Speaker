@@ -125,6 +125,8 @@ make BOARD=mini-s1 nand-images
 
 NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态轮询可以及时唤醒。蓝牙固件和板级 UART 配置也随内核内置，H5 初始化可在 UBI 挂接期间完成。实机从 BootROM 加载新版内核到 RAM，再只读挂载现有 NAND 根文件系统。UBI 挂接从内核第 24.59 秒提前到第 4.01 秒，USB 枚举从第 38.45 秒提前到第 7.50 秒。管理页返回 HTTP 200，蓝牙报告固件版本 `0xaa6c133b`，`hci0` 为 `UP RUNNING`。时间从内核开始计，实机记录位于 `out/mini-s1/boot-optimization/buildroot-console.log`。
 
+同日将 `23ddde8` 构建的新版 `minis1-nand.uImage` 写入测试机的 `kernel` 分区，读回 SHA-256 为 `7816881469275d94f6c2bbab0858dfb10ccf0f5366e5ad832763362ce0078d28`，与写入镜像一致。正常断电上电后，原厂 SPL 从 NAND 加载新版内核。UBI 在内核第 4.01 秒完成挂接，USB 在第 7.41 秒枚举，管理页返回 HTTP 200，`hci0` 为 `UP RUNNING`。烧录和冷启动日志位于 `out/mini-s1/boot-optimization/nand-install/`。
+
 网页升级沿用 CMCC-S1 的上传、Ed25519 验签、重启与恢复环境写入流程。MINI-S1 的包需要独立的机型标识、镜像大小和格式检查。先检查 `userdata` 的可用空间，再将完整包持久化到 UBI `user_data` 卷。独立 recovery 重新验签并流式更新 `system` 与 `kernel`，通过回读后清除升级请求。MINI-S1 的原厂 SPL 读取 `nv` 字段和 SoC 重启标记，需要验证热重启进入 recovery，以及写入中断后冷上电能否继续恢复。现有分区只提供一套正常系统。
 
 ## 原厂系统上的用户态验证
