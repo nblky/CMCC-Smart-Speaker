@@ -32,8 +32,20 @@ ifeq ($(BR2_mipsel),y)
 # pure Go and can use Go's static Linux/mipsle target without a cgo linker.
 CMCC_WEB_DEPENDENCIES += host-go
 
+ifeq ($(BR2_PACKAGE_SPEEXDSP),y)
+CMCC_WEB_DEPENDENCIES += speexdsp
+define CMCC_WEB_BUILD_MINI_ARRAY
+	$(TARGET_CC) $(TARGET_CFLAGS) $(TARGET_LDFLAGS) -Wall -Wextra -Werror $(@D)/pcm/minis1-array.c -lasound -lspeexdsp -o $(@D)/mini-s1-array
+endef
+CMCC_WEB_POST_BUILD_HOOKS += CMCC_WEB_BUILD_MINI_ARRAY
+define CMCC_WEB_INSTALL_MINI_ARRAY
+	$(INSTALL) -D -m 0755 $(@D)/mini-s1-array $(TARGET_DIR)/usr/bin/mini-s1-array
+endef
+CMCC_WEB_POST_INSTALL_TARGET_HOOKS += CMCC_WEB_INSTALL_MINI_ARRAY
+endif
+
 define CMCC_WEB_BUILD_CMDS
-	cd $(@D) && $(HOST_GO_COMMON_ENV) GOOS=linux GOARCH=mipsle GOMIPS=softfloat \
+	cd $(@D) && $(HOST_GO_COMMON_ENV) GOOS=linux GOARCH=mipsle GOMIPS=$(if $(filter y,$(BR2_MIPS_SOFT_FLOAT)),softfloat,hardfloat) \
 		$(CMCC_WEB_GO_ENV) $(GO_BIN) build -trimpath -ldflags "$(CMCC_WEB_LDFLAGS)" \
 		-o bin/cmcc-web .
 endef

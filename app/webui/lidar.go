@@ -56,7 +56,7 @@ var lidarPages = func() map[string]string {
 		"localStorage.getItem('theme') || 'auto'", "localStorage.getItem('theme') || 'dark'",
 		"'lidar ' + (s.release || '')", "s.release || '"+model+" Linux'",
 		"169.254.7.2", usbAddress).Replace(js)
-	if model == "CMCC-S1" {
+	if model == "CMCC-S1" || model == "MINI-S1" {
 		js = strings.NewReplacer(
 			// The S1 voice API starts at the bottom microphone, so the top is 180°.
 			"const a = (deg - 210) * Math.PI / 180;", "const a = (deg - 180) * Math.PI / 180;",

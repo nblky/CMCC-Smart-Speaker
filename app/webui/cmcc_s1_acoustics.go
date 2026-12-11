@@ -27,6 +27,9 @@ const (
 
 // SL1 measures its front/right baselines on the installed six-channel array.
 func arrayStride() int {
+	if model == "MINI-S1" {
+		return 6
+	}
 	if model == "CMCC-SL1" {
 		return 8
 	}
@@ -48,13 +51,14 @@ type s1AcousticProfile struct {
 
 var s1Array struct {
 	sync.Mutex
-	profile    s1AcousticProfile
-	record     chan []int16
-	last       time.Time
-	micPower   [6]float64
-	music      acoustics.PlaybackMeter
-	musicAt    time.Time
-	directions s1DirectionHistory
+	profile        s1AcousticProfile
+	record         chan []int16
+	last           time.Time
+	referenceReady bool
+	micPower       [6]float64
+	music          acoustics.PlaybackMeter
+	musicAt        time.Time
+	directions     s1DirectionHistory
 }
 
 type s1DirectionFrame struct {
@@ -204,11 +208,20 @@ func listenS1Array() {
 		if err != nil {
 			return
 		}
-		if n != len(frame) {
+		hasRef := n == len(frame)
+		if hasRef {
+			for i := range samples {
+				samples[i] = int16(binary.LittleEndian.Uint16(frame[2*i:]))
+			}
+		} else if model == "MINI-S1" && n == s1ArrayPeriod*mics*2 {
+			for i := 0; i < s1ArrayPeriod; i++ {
+				for ch := 0; ch < mics; ch++ {
+					samples[i*stride+ch] = int16(binary.LittleEndian.Uint16(frame[2*(i*mics+ch):]))
+				}
+				samples[i*stride+ref], samples[i*stride+ref+1] = 0, 0
+			}
+		} else {
 			continue
-		}
-		for i := range samples {
-			samples[i] = int16(binary.LittleEndian.Uint16(frame[2*i:]))
 		}
 		now := time.Now()
 		var powers [6]float64
@@ -269,6 +282,7 @@ func listenS1Array() {
 				s1Array.micPower[channel] += 0.04 * (power - s1Array.micPower[channel])
 			}
 		}
+		s1Array.referenceReady = hasRef
 		s1Array.last = now
 		recorder := s1Array.record
 		s1Array.Unlock()
@@ -477,6 +491,9 @@ func calibrateS1Room() error {
 		return err
 	}
 	device := "cmcc_speaker"
+	if model == "MINI-S1" {
+		device = "plug:cmcc_mix"
+	}
 	if model == "CMCC-SL1" {
 		// The SL1 media path attenuates even a moderate sweep by 24 dB at the default volume.
 		// Use the quiet, amplitude-limited sweep directly through the board's playback mixer.

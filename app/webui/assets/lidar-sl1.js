@@ -1766,7 +1766,7 @@ if (sharedVoice || miniS1Speaker) {
   }
   STRINGS.en["vc.hint"] = STRINGS.en["s1.hint"];
   STRINGS.zh["vc.hint"] = STRINGS.zh["s1.hint"];
-  if (s1Speaker) BEAM_BUTTONS.splice(0, BEAM_BUTTONS.length,
+  if (s1Speaker || miniS1Speaker) BEAM_BUTTONS.splice(0, BEAM_BUTTONS.length,
     [0, "s1.nearPlay"], [90, "vc.near.down"], [180, "vc.near.mic"], [270, "vc.near.up"]);
   $("vc-listen").append(micDetail, microphones);
 
@@ -1865,9 +1865,6 @@ if (sharedVoice || miniS1Speaker) {
   const roomActions = el("div", "bar");
   roomActions.append(calibrate);
   controls.after(roomActions, orientation);
-  if (miniS1Speaker) {
-    controls.hidden = roomActions.hidden = orientation.hidden = true;
-  }
 
   for (const id of ["vc-key", "vc-key-test", "vc-key-save", "vc-place-q", "vc-place-search",
     "vc-place-remove", "vc-say-text"]) {
@@ -1923,12 +1920,12 @@ if (sharedVoice || miniS1Speaker) {
     for (const [index, tile] of beamTiles.entries()) {
       // Angular sectors start at the bottom. The LED frame starts at the top.
       const rgb = status.ringLights?.[(index + BEAMS / 2) % BEAMS];
-      const active = status.direction != null && rgb?.some(value => value > 0);
+      const active = status.direction != null && (miniS1Speaker ? index === Math.floor(status.direction / 30) : rgb?.some(value => value > 0));
       tile.bg.toggleAttribute("data-s1-voice-lit", active);
     }
     const map = status.microphoneMap;
     for (const [channel, {label, reading}] of micLevels.entries()) {
-      const side = s1Speaker && status.orientationReady ? map.indexOf(channel) : -1;
+      const side = (s1Speaker || miniS1Speaker) && status.orientationReady ? map.indexOf(channel) : -1;
       label.textContent = side >= 0 ? t("s1." + micSides[side]) : t("s1.micChannel", [channel]);
       const level = status.microphoneDbfs?.[channel];
       reading.textContent = Number.isFinite(level) ? fix(level, 1) + " dBFS" : DASH;
@@ -1949,6 +1946,7 @@ if (sharedVoice || miniS1Speaker) {
     }
     calibrate.disabled = measuring || !isAdmin() || !status.arrayReady || status.phase !== "idle";
     measure.disabled = calibrate.disabled || selectedPosition == null;
+    if (miniS1Speaker && !status.echoCancellation) calibrate.disabled = true;
     if (status.phase === "listening") setText("vc-wake", t("ago.now"));
   };
   const upstreamAssistantState = assistantState;

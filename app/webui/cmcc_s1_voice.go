@@ -117,9 +117,6 @@ func s1RecentVoiceDirection(now time.Time) *float64 {
 }
 
 func s1VoiceStatus() map[string]any {
-	if model == "MINI-S1" {
-		return miniVoiceStatus()
-	}
 	phase := s1VoicePhase()
 	audio, _ := s1Snapshot()
 	if (audio.MicMuted || exists("/run/sl1-mic-muted")) && phase != "offline" {
@@ -133,12 +130,15 @@ func s1VoiceStatus() map[string]any {
 		lights = s1RingLightsByPosition(s1Ring.display)
 	}
 	s1Ring.Unlock()
+	var ringFrame any = lights
+	if model == "MINI-S1" {
+		ringFrame = speakerRingFrame()
+	}
 	s1Array.Lock()
 	defer s1Array.Unlock()
 	ready := validS1Orientation(s1Array.profile.Orientation)
 	var axesSaved []bool
 	var indicator []int
-	var ringFrame any = lights
 	if model == "CMCC-SL1" {
 		rgb := sl1IndicatorRGB()
 		indicator = rgb[:]
@@ -153,6 +153,16 @@ func s1VoiceStatus() map[string]any {
 			}
 		}
 	}
+	wakeWord, wakeBinary := "和苗和苗", "/opt/cmcc-factory-wake/listen"
+	if model == "MINI-S1" {
+		wakeWord, wakeBinary = "小度小度", miniWakeRoot+"/listen"
+		if ready && phase != "offline" && phase != "muted" {
+			if angle, ok := s1Array.directions.direction(time.Now()); ok {
+				fromBottom := math.Mod(angle+180, 360)
+				direction = &fromBottom
+			}
+		}
+	}
 	arrayReady := time.Since(s1Array.last) < time.Second
 	var micLevels []float64
 	if arrayReady && phase != "muted" && phase != "offline" {
@@ -163,9 +173,9 @@ func s1VoiceStatus() map[string]any {
 	}
 	return map[string]any{
 		"phase":            phase,
-		"wakeWord":         "和苗和苗",
-		"wakeAvailable":    exists("/opt/cmcc-factory-wake/listen"),
-		"echoCancellation": arrayReady,
+		"wakeWord":         wakeWord,
+		"wakeAvailable":    exists(wakeBinary),
+		"echoCancellation": arrayReady && s1Array.referenceReady && phase != "muted" && phase != "offline",
 		"arrayReady":       arrayReady,
 		"direction":        direction,
 		"ringLights":       ringFrame,

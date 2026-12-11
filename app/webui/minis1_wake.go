@@ -4,9 +4,7 @@ package main
 import (
 	"bufio"
 	"context"
-	"fmt"
 	"log"
-	"math"
 	"os"
 	"os/exec"
 	"sync"
@@ -21,7 +19,6 @@ var miniWake struct {
 	stop                context.CancelFunc
 	done                chan struct{}
 	lastFrame, lastWake time.Time
-	levels              [4]float64
 }
 
 func muteMiniWake(muted bool) {
@@ -57,20 +54,6 @@ func miniWakePhase() string {
 	return miniWakePhaseLocked()
 }
 
-func miniVoiceStatus() map[string]any {
-	frame := speakerRingFrame()
-	miniWake.Lock()
-	defer miniWake.Unlock()
-	phase := miniWakePhaseLocked()
-	ready := phase == "idle" || phase == "listening"
-	var levels []float64
-	if ready {
-		levels = append(levels, miniWake.levels[:]...)
-	}
-	return map[string]any{"phase": phase, "wakeWord": "小度小度", "wakeAvailable": exists(miniWakeRoot + "/listen"),
-		"arrayReady": ready, "microphoneDbfs": levels, "direction": nil, "echoCancellation": false, "orientationReady": false, "ringLights": frame}
-}
-
 func followMiniWake() {
 	if !exists(miniWakeRoot + "/listen") {
 		return
@@ -103,7 +86,7 @@ func followMiniWake() {
 func runMiniWake(ctx context.Context) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	capture := exec.CommandContext(ctx, "arecord", "-q", "-D", "hw:0,1", "-r", "16000", "-c", "4", "-f", "S16_LE", "-t", "raw")
+	capture := exec.CommandContext(ctx, "mini-s1-array")
 	capture.Stderr = os.Stderr
 	audio, err := capture.StdoutPipe()
 	if err != nil {
@@ -134,14 +117,8 @@ func runMiniWake(ctx context.Context) error {
 		if !miniWake.muted {
 			if event == "wake" {
 				miniWake.lastWake = now
-			} else {
-				var p [4]uint32
-				if n, _ := fmt.Sscanf(event, "power %d %d %d %d", &p[0], &p[1], &p[2], &p[3]); n == 4 {
-					miniWake.lastFrame = now
-					for i, v := range p {
-						miniWake.levels[i] = 10 * math.Log10(math.Max(1, float64(v))/(32768*32768))
-					}
-				}
+			} else if event == "frame" {
+				miniWake.lastFrame = now
 			}
 		}
 		miniWake.Unlock()

@@ -205,9 +205,17 @@ func state() map[string]any {
 			p, _ = json.Marshal(state)
 		}
 	}
+	aec := exists("/opt/sl1-voice/bin/sl1-aec")
+	calibrated := exists("/run/sl1-cal/front") && exists("/run/sl1-cal/right")
+	if model == "MINI-S1" {
+		s1Array.Lock()
+		aec = s1Array.referenceReady && time.Since(s1Array.last) < time.Second
+		calibrated = validS1Orientation(s1Array.profile.Orientation)
+		s1Array.Unlock()
+	}
 	return map[string]any{"model": model, "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
 		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/sl1-bt/ready"),
-		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": exists("/opt/sl1-voice/bin/sl1-aec"), "calibrated": exists("/run/sl1-cal/front") && exists("/run/sl1-cal/right"),
+		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": aec, "calibrated": calibrated,
 		"ringLights": ringLights, "songs": tracks, "used": used, "quota": quota, "settingsPersistent": configDir != runtimeDir, "ringRGB": rgb, "audio": audio, "speakerEQ": speakerEQ, "userEQ": currentUserEQ()}
 }
 func upload(r *http.Request) error {
@@ -639,7 +647,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		err = setLogin(cfg)
 	case "voice-calibrate", "voice-orient":
-		if !sharedVoiceBoard() {
+		if !sharedVoiceBoard() && model != "MINI-S1" {
 			fail(w, 404, "microphone array is unavailable")
 			return
 		}
@@ -993,6 +1001,7 @@ func main() {
 		if usesSharedVolume() {
 			loadSharedVolume()
 			muteMiniWake(s1Audio.MicMuted)
+			go listenS1Array()
 			go followMiniWake()
 			go listenS1Volume()
 			go followS1AirPlayVolume()
