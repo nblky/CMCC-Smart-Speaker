@@ -73,8 +73,8 @@ static const struct reg_sequence x1830_dac_disable[] = {
 	{ CODEC_ANALOG_DAC, 0, 10000 },
 };
 
-static const struct reg_sequence x1830_adc_enable[] = {
-	/* MINI-S1 stock capture uses the differential input and 0 dB gain. */
+/* The factory playback path also powers this analog block. */
+static const struct reg_sequence x1830_analog_enable[] = {
 	{ CODEC_ALC, 0x1f },
 	{ CODEC_ANALOG_ADC, 0x80, 10000 },
 	{ CODEC_ADC_POWER, 0x80, 10000 },
@@ -91,23 +91,23 @@ static const struct reg_sequence x1830_adc_enable[] = {
 	{ CODEC_GAIN_CONTROL, 0x08, 10000 },
 };
 
-static const struct reg_sequence x1830_adc_disable[] = {
+static const struct reg_sequence x1830_analog_disable[] = {
 	{ CODEC_MIC_CONTROL, 0, 10000 },
 	{ CODEC_ADC_POWER, 0, 10000 },
 	{ CODEC_ANALOG_ADC, 0 },
 };
 
-static int x1830_adc_event(struct snd_soc_dapm_widget *widget,
-			   struct snd_kcontrol *control, int event)
+static int x1830_analog_event(struct snd_soc_dapm_widget *widget,
+			      struct snd_kcontrol *control, int event)
 {
 	struct snd_soc_component *component = snd_soc_dapm_to_component(widget->dapm);
 	struct x1830_codec *codec = snd_soc_component_get_drvdata(component);
 
 	if (event == SND_SOC_DAPM_PRE_PMU)
-		return regmap_multi_reg_write(codec->registers, x1830_adc_enable,
-					      ARRAY_SIZE(x1830_adc_enable));
-	return regmap_multi_reg_write(codec->registers, x1830_adc_disable,
-				      ARRAY_SIZE(x1830_adc_disable));
+		return regmap_multi_reg_write(codec->registers, x1830_analog_enable,
+					      ARRAY_SIZE(x1830_analog_enable));
+	return regmap_multi_reg_write(codec->registers, x1830_analog_disable,
+				      ARRAY_SIZE(x1830_analog_disable));
 }
 
 static int x1830_dac_event(struct snd_soc_dapm_widget *widget,
@@ -146,15 +146,18 @@ static const struct snd_kcontrol_new x1830_controls[] = {
 };
 
 static const struct snd_soc_dapm_widget x1830_widgets[] = {
+	SND_SOC_DAPM_SUPPLY("Analog Power", SND_SOC_NOPM, 0, 0, x1830_analog_event,
+			    SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_DAC_E("DAC", "Playback", SND_SOC_NOPM, 0, 0,
 			   x1830_dac_event, SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
 	SND_SOC_DAPM_OUTPUT("HPOUT"),
 	SND_SOC_DAPM_INPUT("MIC"),
-	SND_SOC_DAPM_ADC_E("ADC", "Capture", SND_SOC_NOPM, 0, 0,
-			   x1830_adc_event, SND_SOC_DAPM_PRE_PMU | SND_SOC_DAPM_POST_PMD),
+	SND_SOC_DAPM_ADC("ADC", "Capture", SND_SOC_NOPM, 0, 0),
 };
 
 static const struct snd_soc_dapm_route x1830_routes[] = {
+	{ "DAC", NULL, "Analog Power" },
+	{ "ADC", NULL, "Analog Power" },
 	{ "HPOUT", NULL, "DAC" },
 	{ "ADC", NULL, "MIC" },
 };
