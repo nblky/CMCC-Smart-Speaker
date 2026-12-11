@@ -42,6 +42,7 @@ const (
 	s1KeyDirectionTail        = 180 * time.Millisecond
 	sl1VolumeCueDirectionHold = 760 * time.Millisecond
 	s1KeyMinHold              = 55 * time.Millisecond
+	miniFactoryResetHold      = 8 * time.Second
 	speakerKeyProvision       = 1 << 14
 	s1KeyHoldFlag             = 1 << 15
 )
@@ -90,11 +91,34 @@ func speakerKeyGesture(code uint16, held time.Duration) uint16 {
 			if held >= 6*time.Second {
 				return speakerKeyProvision
 			}
-		} else if held >= 8*time.Second {
+		} else if model != "MINI-S1" && held >= 8*time.Second {
 			return code | s1KeyHoldFlag
 		}
 	}
 	return code
+}
+
+type miniResetKeys struct {
+	micDown, playDown bool
+	suppress          bool
+}
+
+func (keys *miniResetKeys) observe(event s1KeyEvent) bool {
+	if event.value > 1 {
+		return false
+	}
+	switch event.code {
+	case s1KeyMicMute:
+		keys.micDown = event.value == 1
+	case s1KeyPlayPause:
+		keys.playDown = event.value == 1
+	default:
+		return false
+	}
+	// Once the buttons overlap, consume both gestures through their releases.
+	swallow := keys.suppress || (keys.micDown && keys.playDown)
+	keys.suppress = swallow && (keys.micDown || keys.playDown)
+	return swallow
 }
 
 func readSpeakerKeys(path string, adc bool) error {
@@ -166,6 +190,16 @@ func readSpeakerKeys(path string, adc bool) error {
 	pressed := make(map[uint16]time.Duration)
 	var contact s1KeyContact
 	var quiet <-chan time.Time
+	var resetKeys miniResetKeys
+	var resetTimer *time.Timer
+	var resetDeadline <-chan time.Time
+	stopResetTimer := func() {
+		if resetTimer != nil {
+			resetTimer.Stop()
+			resetTimer, resetDeadline = nil, nil
+		}
+	}
+	defer stopResetTimer()
 	for {
 		select {
 		case event, ok := <-events:
@@ -174,11 +208,24 @@ func readSpeakerKeys(path string, adc bool) error {
 			}
 			if event.code == 0 {
 				clear(pressed)
+				stopResetTimer()
+				resetKeys = miniResetKeys{}
 				contact = s1KeyContact{}
 				quiet = nil
 				continue
 			}
 			if !adc {
+				if model == "MINI-S1" && resetKeys.observe(event) {
+					delete(pressed, s1KeyMicMute)
+					delete(pressed, s1KeyPlayPause)
+					if !resetKeys.micDown || !resetKeys.playDown {
+						stopResetTimer()
+					} else if resetTimer == nil {
+						resetTimer = time.NewTimer(miniFactoryResetHold)
+						resetDeadline = resetTimer.C
+					}
+					continue
+				}
 				if code := discreteKey(pressed, event); code != 0 {
 					actions <- code
 				}
@@ -191,6 +238,13 @@ func readSpeakerKeys(path string, adc bool) error {
 				// Commit the longest hold once the whole contact has ended.
 				quiet = time.After(s1KeyQuietTime)
 			}
+		case <-resetDeadline:
+			resetDeadline = nil
+			go func() {
+				if err := requestSpeakerFactoryReset(); err != nil {
+					log.Printf("MINI-S1 factory reset: %v", err)
+				}
+			}()
 		case <-quiet:
 			if code := contact.key(); code != 0 {
 				actions <- code

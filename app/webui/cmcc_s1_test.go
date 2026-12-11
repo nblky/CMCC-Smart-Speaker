@@ -47,6 +47,10 @@ func TestS1LongPressThresholds(t *testing.T) {
 	t.Cleanup(func() { model = savedModel })
 	for _, board := range []string{"CMCC-S1", "MINI-S1"} {
 		model = board
+		longMute := uint16(s1KeyMicMute)
+		if board == "CMCC-S1" {
+			longMute |= s1KeyHoldFlag
+		}
 		for _, test := range []struct {
 			code   uint16
 			hold   time.Duration
@@ -54,7 +58,7 @@ func TestS1LongPressThresholds(t *testing.T) {
 		}{
 			{s1KeyPlayPause, 3500 * time.Millisecond, s1KeyPlayPause | s1KeyHoldFlag},
 			{s1KeyPhone, 6 * time.Second, speakerKeyProvision},
-			{s1KeyMicMute, 8 * time.Second, s1KeyMicMute | s1KeyHoldFlag},
+			{s1KeyMicMute, 8 * time.Second, longMute},
 		} {
 			contact := s1KeyContact{best: test.code, held: test.hold - time.Millisecond}
 			if got := contact.key(); got != test.code {
@@ -63,6 +67,36 @@ func TestS1LongPressThresholds(t *testing.T) {
 			contact.held = test.hold
 			if got := contact.key(); got != test.action {
 				t.Fatalf("key %d at threshold: got %d, want %d", test.code, got, test.action)
+			}
+		}
+	}
+}
+
+func TestMiniFactoryResetConsumesBothKeysUntilRelease(t *testing.T) {
+	for _, order := range [][2]uint16{{s1KeyMicMute, s1KeyPlayPause}, {s1KeyPlayPause, s1KeyMicMute}} {
+		first, second := order[0], order[1]
+		var keys miniResetKeys
+		for _, step := range []struct {
+			event    s1KeyEvent
+			consumed bool
+			bothDown bool
+		}{
+			{s1KeyEvent{code: first, value: 1}, false, false},
+			{s1KeyEvent{code: second, value: 1}, true, true},
+			{s1KeyEvent{code: second, value: 2}, false, true},
+			{s1KeyEvent{code: s1KeyVolumeUp, value: 1}, false, true},
+			{s1KeyEvent{code: first, value: 0}, true, false},
+			{s1KeyEvent{code: first, value: 1}, true, true},
+			{s1KeyEvent{code: first, value: 0}, true, false},
+			{s1KeyEvent{code: second, value: 0}, true, false},
+			{s1KeyEvent{code: second, value: 1}, false, false},
+			{s1KeyEvent{code: second, value: 0}, false, false},
+		} {
+			consumed := keys.observe(step.event)
+			bothDown := keys.micDown && keys.playDown
+			if consumed != step.consumed || bothDown != step.bothDown {
+				t.Fatalf("first key %d, event %+v: consumed=%v, bothDown=%v, want %v, %v",
+					first, step.event, consumed, bothDown, step.consumed, step.bothDown)
 			}
 		}
 	}

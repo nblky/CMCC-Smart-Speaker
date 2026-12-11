@@ -205,6 +205,16 @@ func requestSpeakerFactoryReset() error {
 	if err := saveSettingAt(dir, marker, []byte("pending\n")); err != nil {
 		return err
 	}
+	if model == "MINI-S1" {
+		flashMiniFactoryReset()
+		err := exec.Command("/sbin/reboot").Run()
+		if err != nil {
+			s1Ring.Lock()
+			s1Ring.resetFlashing = false
+			s1Ring.Unlock()
+		}
+		return err
+	}
 	queueS1Reboot()
 	return nil
 }

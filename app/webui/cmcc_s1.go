@@ -24,15 +24,16 @@ var s1RingPWMByPosition = [s1RingLEDs]int{3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4}
 
 var s1Ring struct {
 	sync.Mutex
-	settings    s1RingSettings
-	volume      int
-	volumeUntil time.Time
-	bootAt      time.Time
-	bootUntil   time.Time
-	voicePhase  string
-	direction   *float64
-	display     [s1RingLEDs][3]int
-	initialized bool
+	settings      s1RingSettings
+	volume        int
+	volumeUntil   time.Time
+	bootAt        time.Time
+	bootUntil     time.Time
+	voicePhase    string
+	direction     *float64
+	display       [s1RingLEDs][3]int
+	initialized   bool
+	resetFlashing bool
 }
 
 type s1RingSettings struct {
@@ -319,6 +320,29 @@ func sl1LightStep(percent int) int {
 	return best + 1
 }
 
+func flashMiniFactoryReset() {
+	const interval = 100 * time.Millisecond
+	var dark, red [s1RingLEDs][3]int
+	red[0] = [3]int{255, 0, 0}
+
+	s1Ring.Lock()
+	s1Ring.resetFlashing = true
+	s1Ring.Unlock()
+
+	// Start with a dark interval so four pulses are visible even when
+	// standby was already set to red. Use the hardware brightness.
+	frames := [9][s1RingLEDs][3]int{dark, red, dark, red, dark, red, dark, red, dark}
+	for _, frame := range frames {
+		s1Ring.Lock()
+		err := writeS1Lights(frame)
+		s1Ring.Unlock()
+		if err != nil {
+			log.Printf("MINI-S1 factory reset light: %v", err)
+		}
+		time.Sleep(interval)
+	}
+}
+
 func followSpeakerLights() {
 	ticker := time.NewTicker(50 * time.Millisecond)
 	defer ticker.Stop()
@@ -365,6 +389,10 @@ func followSpeakerLights() {
 			phase = ""
 		}
 		s1Ring.Lock()
+		if s1Ring.resetFlashing {
+			s1Ring.Unlock()
+			continue
+		}
 		phaseChanged := phase != s1Ring.voicePhase
 		if phase == "" || (phaseChanged && phase == "listening") {
 			s1Ring.direction = nil
