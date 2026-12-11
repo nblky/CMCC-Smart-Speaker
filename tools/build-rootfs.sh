@@ -3,7 +3,7 @@ set -eu
 buildroot=buildroot-2026.02.3
 src=/build/$buildroot
 board=${1:-cmcc-s1}
-case "$board" in cmcc-s1|cmcc-sl1) ;; *) exit 2 ;; esac
+case "$board" in cmcc-s1|cmcc-sl1|mini-s1) ;; *) exit 2 ;; esac
 config=$(echo "$board" | tr - _)_defconfig
 out=/build/$board
 images=/project/out/$board/rootfs
@@ -11,7 +11,7 @@ mkdir -p /build "$images"
 if [ ! -d "$src" ]; then
     tar -xJf "/project/.cache/sources/$buildroot.tar.xz" -C /build
 fi
-if [ ! -x /build/toolchain/bin/aarch64-none-linux-gnu-gcc ]; then
+if [ "$board" != mini-s1 ] && [ ! -x /build/toolchain/bin/aarch64-none-linux-gnu-gcc ]; then
     archive=/project/.cache/sources/arm-gnu-toolchain-14.3.rel1-aarch64-aarch64-none-linux-gnu.tar.xz
     unpack=$(mktemp -d /build/toolchain.XXXXXX)
     trap 'rm -rf "$unpack"' EXIT
@@ -24,17 +24,24 @@ if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.in
     cp /project/configs/$config "$out/$config.input"
 fi
 # Reapply downstream patches when reusing a Docker build volume.
-voice_input=$(cat /project/package/linux-voice-assistant-cpp/*.patch | sha256sum)
-if [ -d "$(echo "$out"/build/linux-voice-assistant-cpp-*)" ] && [ "$voice_input" != "$(cat "$out/voice.input" 2>/dev/null || :)" ]; then
-    make -C "$out" linux-voice-assistant-cpp-dirclean
+if [ "$board" != mini-s1 ]; then
+    voice_input=$(cat /project/package/linux-voice-assistant-cpp/*.patch | sha256sum)
+    if [ -d "$(echo "$out"/build/linux-voice-assistant-cpp-*)" ] && [ "$voice_input" != "$(cat "$out/voice.input" 2>/dev/null || :)" ]; then
+        make -C "$out" linux-voice-assistant-cpp-dirclean
+    fi
+    printf '%s\n' "$voice_input" > "$out/voice.input"
 fi
-printf '%s\n' "$voice_input" > "$out/voice.input"
 if [ -d "$out/build/cmcc-web-1" ]; then
     make -C "$out" -j "${JOBS:-9}" BR2_DL_DIR=/downloads cmcc-web-rebuild
 fi
 if [ "$board" = cmcc-sl1 ]; then
     make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
     cp "$out/images/rootfs.squashfs" "$out/.config" "$images/"
+    exit
+fi
+if [ "$board" = mini-s1 ]; then
+    make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
+    cp "$out/images/rootfs.cpio" "$out/.config" "$images/"
     exit
 fi
 # A 64 MiB XZ dictionary exhausts the S1 during full initramfs extraction.

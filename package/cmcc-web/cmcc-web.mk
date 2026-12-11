@@ -27,4 +27,24 @@ define CMCC_WEB_INSTALL_TARGET_CMDS
 	done
 endef
 
+ifeq ($(BR2_mipsel),y)
+# Buildroot's Go infrastructure does not list 32-bit MIPS. The application is
+# pure Go and can use Go's static Linux/mipsle target without a cgo linker.
+CMCC_WEB_DEPENDENCIES += host-go
+
+define CMCC_WEB_BUILD_CMDS
+	cd $(@D) && $(HOST_GO_COMMON_ENV) GOOS=linux GOARCH=mipsle GOMIPS=softfloat \
+		$(CMCC_WEB_GO_ENV) $(GO_BIN) build -trimpath -ldflags "$(CMCC_WEB_LDFLAGS)" \
+		-o bin/cmcc-web .
+endef
+
+define CMCC_WEB_INSTALL_MINIS1_SERVICE
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_CMCC_SPEAKER_PATH)/boards/common/rootfs-overlay/etc/init.d/S49cmcc-web $(TARGET_DIR)/etc/init.d/S49cmcc-web
+	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_CMCC_SPEAKER_PATH)/boards/common/rootfs-overlay/opt/sl1-web/default-receiver-name $(TARGET_DIR)/opt/sl1-web/default-receiver-name
+endef
+CMCC_WEB_POST_INSTALL_TARGET_HOOKS += CMCC_WEB_INSTALL_MINIS1_SERVICE
+
+$(eval $(generic-package))
+else
 $(eval $(golang-package))
+endif

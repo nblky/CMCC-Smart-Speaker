@@ -20,6 +20,7 @@ SPL_ENTRY = 0x80001800
 SPL_COPY_SIZE = 0x7000
 KERNEL_ADDRESS = 0x81f00000
 SHIM_ADDRESS = 0x81eff000
+MAX_RAM_IMAGE = 16 * 1024 * 1024
 UNCACHED_ALIAS = 0x20000000
 BULK_OUT, BULK_IN = 0x01, 0x81
 
@@ -187,12 +188,12 @@ def load_image(rom, cached_address, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stock_backup', type=Path)
-    parser.add_argument('kernel', type=Path, help='The minis1-ram.bin file from make ram-image')
+    parser.add_argument('kernel', type=Path, help='Raw minis1-ram.bin from a MINI-S1 RAM image build')
     parser.add_argument('--llvm-bin', type=Path, default=Path('/opt/homebrew/opt/llvm/bin'))
     args = parser.parse_args()
     kernel = args.kernel.read_bytes()
-    if not 0 < len(kernel) <= 8 * 1024 * 1024 or kernel.startswith(bytes.fromhex('27051956')):
-        parser.error('Use the raw minis1-ram.bin payload, up to 8 MiB')
+    if not 0 < len(kernel) <= MAX_RAM_IMAGE or kernel.startswith(bytes.fromhex('27051956')):
+        parser.error('Use the raw minis1-ram.bin payload, up to 16 MiB')
     source = Path(__file__).resolve().parent
     with TemporaryDirectory() as build:
         stage = build_stage1(args.stock_backup.read_bytes(), assemble(source / 'ddr-wrapper.S', args.llvm_bin, Path(build)))

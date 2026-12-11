@@ -4,6 +4,7 @@
 #include "x1830.dtsi"
 #include <dt-bindings/clock/ingenic,x1830-cgu.h>
 #include <dt-bindings/clock/ingenic,sysost.h>
+#include <dt-bindings/gpio/gpio.h>
 
 / {
 	compatible = "ingenic,x1830";
@@ -21,6 +22,21 @@
 	memory@0 {
 		device_type = "memory";
 		reg = <0x0 0x08000000>;
+	};
+
+	wifi_supply: regulator-wifi {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi-bt-3v3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpb 18 GPIO_ACTIVE_LOW>;
+		startup-delay-us = <200000>;
+	};
+
+	wifi_pwrseq: wifi-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		reset-gpios = <&gpb 30 GPIO_ACTIVE_LOW>;
+		post-power-on-delay-ms = <20>;
 	};
 
 	spi@13440000 {
@@ -102,7 +118,25 @@
 	status = "okay";
 };
 
+&msc1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pins_mmc1>;
+	bus-width = <4>;
+	max-frequency = <25000000>;
+	non-removable;
+	no-sd;
+	no-mmc;
+	vmmc-supply = <&wifi_supply>;
+	mmc-pwrseq = <&wifi_pwrseq>;
+	status = "okay";
+};
+
 &pinctrl {
+	pins_mmc1: mmc1 {
+		function = "mmc1";
+		groups = "mmc1-1bit", "mmc1-4bit";
+	};
+
 	pins_sfc: sfc {
 		function = "sfc";
 		groups = "sfc-data", "sfc-clk", "sfc-ce";

@@ -8,6 +8,18 @@ make BOARD=mini-s1 ram-image
 
 构建使用本仓库锁定的 Linux 源码和 Docker 内的 MIPS 小端交叉工具链。输出位于 `out/mini-s1/ram/`。`minis1-ram.uImage` 使用原厂镜像的加载及入口地址 `0x81f00000`，封装 MIPS 自解压内核和追加设备树。`minis1-ram.bin` 是相同的 uImage 载荷。两者均供 RAM 启动测试使用。
 
+## Buildroot 管理系统
+
+```sh
+make BOARD=mini-s1 buildroot-ram-image
+```
+
+MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `cmcc-web`。根文件系统在 `out/mini-s1/rootfs/`，完整 RAM 镜像在 `out/mini-s1/ram-buildroot/`。用同一个 BootROM 加载器加载这里的 `minis1-ram.bin`。启动时建立 CDC ECM 网口与 CDC ACM 串口，USB DHCP 地址为 `192.168.78.2/30`，管理服务监听 `192.168.78.1:80`。
+
+原厂 RTL8723DS 初始化读取的控制器是 MSC1。`rtk_wlan_bt_power_ctrl` 将 PB18 拉低开启 Wi-Fi 与蓝牙的 3.3 V 电源，并在约 200 ms 后将 Wi-Fi 复位 PB30 拉高。Buildroot 镜像通过设备树和主线 `rtw88_8723ds` 接入 Wi-Fi。
+
+2026-12-11 实机冷启动后，Mac 通过 DHCP 从 `192.168.78.1` 获得 `192.168.78.2`。管理页和 Wi-Fi 扫描接口均返回 HTTP 200，实机日志位于 `out/mini-s1/ram-buildroot/`。当前测试覆盖 Wi-Fi 扫描。关联、无线 DHCP 和音频驱动仍待验证。
+
 ## 主板识别
 
 照片中 PCB 丝印为 `RNS_MINI S1_X1830_AI-V1.0`，日期为 `2018-09-26`。X1830 位于 U1，U2 是 Paragon `PN26G01AWSIUG`，无线模块是 Fn-Link `6223A-SRD`，原厂系统读到 SDIO ID `024c:d723`。
@@ -63,4 +75,6 @@ mount -t ubifs -o ro ubi1:user_data /tmp/userdata
 
 在 Linux 3.10.14 上通过 Micro-USB ADB 连到 `Duros_dev`，用 `GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0` 构建共用的 `cmcc-web`。将程序放到设备 `/tmp` 的临时根目录，以 `MINI-S1` 运行并监听设备回环地址。Mac 通过 ADB 转发请求首页收到 HTTP 200。测试结束后清理了程序和转发。
 
-原厂 ALSA 已注册内置编解码器的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。用户态验证可继续用 Micro-USB 完成。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。BootROM 下载入口、USB 加载器和 DDR 初始化均已在真机上验证。
+原厂 ALSA 已注册 `internalcodec` 的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。原厂播放链路使用 48 kHz 单声道，`pcm.aeq` 从 `/etc/aeq/config.ini` 读取十段频率、增益、Q 值及前级增益。原始配置的本地副本位于 `out/mini-s1/stock-probe/stock-aeq.ini`。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。
+
+原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。Linux 7.3.8 的 MINI-S1 Buildroot 镜像还没有注册声卡。
