@@ -188,14 +188,14 @@ func state() map[string]any {
 		audio = &value
 		speakerEQ = currentS1EQ()
 	}
-	if sharedVoiceBoard() {
+	if sharedLightBoard() {
 		rgb = ringColor()
 	}
 	var ringLights any
-	if model == "CMCC-S1" {
-		ringLights = s1RingLights()
-	} else if model == "CMCC-SL1" {
-		ringLights = [1][3]int{sl1IndicatorRGB()}
+	if sharedLightBoard() {
+		ringLights = speakerRingFrame()
+	}
+	if model == "CMCC-SL1" {
 		// Existing backup clients also consume the legacy panel.rgb field.
 		var state map[string]any
 		if json.Unmarshal(p, &state) == nil && state != nil {
@@ -507,17 +507,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if r.Method == "GET" && sharedVoiceBoard() && (action == "ring-settings" || action == "ring-frame") {
+	if r.Method == "GET" && sharedLightBoard() && (action == "ring-settings" || action == "ring-frame") {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
 		}
 		if action == "ring-settings" {
 			reply(w, 200, s1RingPreferences())
-		} else if model == "CMCC-SL1" {
-			reply(w, 200, [1][3]int{sl1IndicatorRGB()})
 		} else {
-			reply(w, 200, s1RingLights())
+			reply(w, 200, speakerRingFrame())
 		}
 		return
 	}
@@ -684,13 +682,13 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "RGB required")
 			return
 		}
-		if sharedVoiceBoard() {
+		if sharedLightBoard() {
 			err = setRingColor(in.RGB)
 		} else {
 			result, err = panel(fmt.Sprintf("rgb %d %d %d", in.RGB[0], in.RGB[1], in.RGB[2]))
 		}
 	case "set-ring":
-		if !sharedVoiceBoard() {
+		if !sharedLightBoard() {
 			fail(w, 404, "light ring settings unavailable")
 			return
 		}
@@ -926,6 +924,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, result)
 }
 func sharedVoiceBoard() bool { return model == "CMCC-S1" || model == "CMCC-SL1" }
+func sharedLightBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
 
 func main() {
 	if filepath.Base(os.Args[0]) == "tr-volume" {
@@ -975,6 +974,10 @@ func main() {
 		go listenS1Array()
 		go publishS1HABoard()
 		go provisionS1AtBoot()
+	} else if model == "MINI-S1" {
+		loadS1Ring()
+		go followSpeakerLights()
+		go listenSpeakerKeys()
 	}
 
 	s := http.Server{Addr: listenAddress, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}

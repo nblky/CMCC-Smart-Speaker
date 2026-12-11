@@ -50,6 +50,10 @@ var s1DefaultRing = s1RingSettings{
 }
 var s1AnalyzeMusic atomic.Bool
 
+func singleZoneSpeakerLights() bool {
+	return model == "CMCC-SL1" || model == "MINI-S1"
+}
+
 func s1RingPreferences() s1RingSettings {
 	s1Ring.Lock()
 	defer s1Ring.Unlock()
@@ -72,7 +76,7 @@ func loadS1Ring() {
 	if marker, err := os.OpenFile("/run/cmcc-s1-ring-started", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600); err == nil {
 		marker.Close()
 		s1Ring.bootAt = time.Now()
-		if model == "CMCC-SL1" {
+		if singleZoneSpeakerLights() {
 			s1Ring.bootUntil = s1Ring.bootAt.Add(2400 * time.Millisecond)
 		}
 	}
@@ -161,7 +165,7 @@ func setS1RingSetting(name, value string) error {
 
 func ringChannel(light, color int) string {
 	// Each consecutive triple is wired red, green, blue on the S1 board.
-	if model == "CMCC-SL1" {
+	if singleZoneSpeakerLights() {
 		return "/sys/class/leds/" + [...]string{"red", "green", "blue"}[color] + "/brightness"
 	}
 	return fmt.Sprintf("/sys/class/leds/ring:channel-%02d/brightness", light*3+color+1)
@@ -180,6 +184,19 @@ func s1RingLights() [s1RingLEDs][3]int {
 	s1Ring.Lock()
 	defer s1Ring.Unlock()
 	return s1RingLightsByPosition(s1Ring.display)
+}
+
+func speakerRingFrame() any {
+	switch model {
+	case "CMCC-SL1":
+		return [1][3]int{sl1IndicatorRGB()}
+	case "MINI-S1":
+		s1Ring.Lock()
+		defer s1Ring.Unlock()
+		return [1][3]int{s1Ring.display[0]}
+	default:
+		return s1RingLights()
+	}
 }
 
 func s1RingLightsByPosition(pwmFrame [s1RingLEDs][3]int) (frame [s1RingLEDs][3]int) {
@@ -212,7 +229,7 @@ func s1VolumeLights(count int) [s1RingLEDs][3]int {
 func writeS1Lights(lights [s1RingLEDs][3]int) error {
 	var err error
 	count := len(lights)
-	if model == "CMCC-SL1" {
+	if singleZoneSpeakerLights() {
 		count = 1
 	}
 	for light, colorValues := range lights[:count] {
@@ -305,7 +322,7 @@ func followSpeakerLights() {
 			phase = ""
 		}
 		var direction *float64
-		if phase == "listening" && model != "CMCC-SL1" {
+		if phase == "listening" && !singleZoneSpeakerLights() {
 			direction = s1RecentVoiceDirection(now)
 		}
 		var rgb [3]int
@@ -338,7 +355,7 @@ func followSpeakerLights() {
 		switch {
 		case !prefs.Enabled:
 		case !s1Ring.bootAt.IsZero() && (s1Ring.bootUntil.IsZero() || now.Before(s1Ring.bootUntil)):
-			if prefs.Boot && model == "CMCC-SL1" {
+			if prefs.Boot && singleZoneSpeakerLights() {
 				if now.Sub(s1Ring.bootAt)/(400*time.Millisecond)%2 == 0 {
 					lights[0] = [3]int{0, 0, 32}
 				}
@@ -354,7 +371,7 @@ func followSpeakerLights() {
 		case phase != "":
 			lights = s1RingLightsByPWM(s1VoiceLights(rgb, s1Ring.direction))
 		case now.Before(s1Ring.volumeUntil):
-			if model == "CMCC-SL1" {
+			if singleZoneSpeakerLights() {
 				lights[0] = [3]int{8 * s1Ring.volume, 3 * s1Ring.volume, 0}
 			} else {
 				lights = s1VolumeLights(s1Ring.volume)

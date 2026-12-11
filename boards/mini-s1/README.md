@@ -34,6 +34,12 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 
 完整 U-Boot 的命令表始于 `0x4a194`，包含 `bootm`、`sfcnand`、`reset`，未注册 `usb`、`fastboot` 或 `dfu`。它的 `Hit any key to stop autoboot` 提示使用 U-Boot 控制台，原厂配置为串口。正常上电存在 SPL 直接启动内核的路径。触摸板是否有独立线路连接到芯片的 `PC01 / BOOT_SEL1`，仍需板级确认。
 
+## 面板适配
+
+原厂面板通过 I²C 地址 `0x2c` 的 AW9163 读取五个电容触摸键。PC27 为 SDA，PC28 为 SCL，PC20 为低有效复位，PB13 为下降沿中断。实测五键均能上报按下和释放。原厂键码 `102` 和 `103` 分别对应麦克风静音和播放／暂停，驱动按通用输入接口上报 `KEY_MICMUTE` 和 `KEY_PLAYPAUSE`。音量减、音量加和电话键保留 `KEY_VOLUMEDOWN`、`KEY_VOLUMEUP` 和 `KEY_PHONE`。`/run/cmcc-web.log` 保留键码记录。按键动作依赖各自的音频和语音服务。
+
+原厂启动灯通过 `/dev/x01_led` 控制 TCU PWM 0、1、2，对应 PC11 红、PC12 绿和 PC13 蓝。三路均为高电平有效，周期为 30 µs。灯环在共用 Web 的 `/#ring` 中作为一个 RGB 区域，支持调色、亮度、待机灯和启动闪烁。板级驱动只初始化灯环用到的三个通道，系统时钟由独立的 OST 提供。
+
 ## Micro-USB 验证
 
 - 原厂 Linux 3.10.14 使用 ADB，Mac 识别为 `18d1:d002` 和 `Duros_dev`。

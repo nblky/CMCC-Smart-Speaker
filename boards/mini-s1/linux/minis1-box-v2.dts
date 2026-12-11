@@ -5,6 +5,7 @@
 #include <dt-bindings/clock/ingenic,x1830-cgu.h>
 #include <dt-bindings/clock/ingenic,sysost.h>
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
 
 / {
 	compatible = "ingenic,x1830";
@@ -37,6 +38,45 @@
 		compatible = "mmc-pwrseq-simple";
 		reset-gpios = <&gpb 30 GPIO_ACTIVE_LOW>;
 		post-power-on-delay-ms = <20>;
+	};
+
+	i2c-touch {
+		compatible = "i2c-gpio";
+		sda-gpios = <&gpc 27 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpc 28 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		touch@2c {
+			compatible = "baidu,minis1-aw9163";
+			reg = <0x2c>;
+			reset-gpios = <&gpc 20 GPIO_ACTIVE_LOW>;
+			interrupt-parent = <&gpb>;
+			interrupts = <13 IRQ_TYPE_EDGE_FALLING>;
+		};
+	};
+
+	leds {
+		compatible = "pwm-leds";
+
+		led-red {
+			label = "red";
+			pwms = <&ring_pwm 0 30000 0>;
+			max-brightness = <255>;
+		};
+
+		led-green {
+			label = "green";
+			pwms = <&ring_pwm 1 30000 0>;
+			max-brightness = <255>;
+		};
+
+		led-blue {
+			label = "blue";
+			pwms = <&ring_pwm 2 30000 0>;
+			max-brightness = <255>;
+		};
 	};
 
 	spi@13440000 {
@@ -103,6 +143,31 @@
 	assigned-clock-rates = <1500000>, <1500000>;
 };
 
+&pwm {
+	status = "disabled";
+};
+
+&tcu {
+	/* The separate OST handles system time. Only the ring needs this TCU. */
+	/delete-property/ compatible;
+	compatible = "simple-mfd";
+	/delete-property/ #clock-cells;
+
+	ring_pwm: pwm@10 {
+		compatible = "baidu,minis1-tcu-pwm";
+		reg = <0x10 0x60>;
+		#pwm-cells = <3>;
+		clocks = <&cgu X1830_CLK_TCU>, <&cgu X1830_CLK_EXCLK>;
+		clock-names = "tcu", "ext";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pins_ring>;
+	};
+};
+
+&wdt {
+	status = "disabled";
+};
+
 &uart1 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&pins_uart1>;
@@ -132,6 +197,21 @@
 };
 
 &pinctrl {
+	pins_ring: ring {
+		rgb0 {
+			function = "pwm0";
+			groups = "pwm0-c";
+		};
+		rgb1 {
+			function = "pwm1";
+			groups = "pwm1-c";
+		};
+		rgb2 {
+			function = "pwm2";
+			groups = "pwm2-c-13";
+		};
+	};
+
 	pins_mmc1: mmc1 {
 		function = "mmc1";
 		groups = "mmc1-1bit", "mmc1-4bit";

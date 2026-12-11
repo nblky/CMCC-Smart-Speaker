@@ -53,10 +53,22 @@ cd /work/kernel
 cp "$board/minis1-box-v2.dts" arch/mips/boot/dts/ingenic/
 cp "$board/spi-ingenic-sfc.c" drivers/spi/
 printf '\nobj-$(CONFIG_SPI_MEM) += spi-ingenic-sfc.o\n' >> drivers/spi/Makefile
+cp "$board/pwm-minis1.c" drivers/pwm/
+printf '\nobj-$(CONFIG_PWM) += pwm-minis1.o\n' >> drivers/pwm/Makefile
+cp "$board/minis1-touch.c" drivers/input/
+printf '\nobj-$(CONFIG_INPUT_MINIS1_TOUCH) += minis1-touch.o\n' >> drivers/input/Makefile
+cat >> drivers/input/Kconfig <<'KCONFIG'
+
+config INPUT_MINIS1_TOUCH
+	bool "DuerOS MINI-S1 touch keys"
+	depends on INPUT && I2C && GPIOLIB
+	select REGMAP_I2C
+KCONFIG
 KCONFIG_ALLCONFIG="$config" make allnoconfig
 for option in BLK_DEV_INITRD INGENIC_CGU_X1830 INGENIC_IRQ INGENIC_SYSOST PINCTRL_INGENIC \
 	MIPS_RAW_APPENDED_DTB PHY_INGENIC_USB USB_DWC2_PERIPHERAL \
-	SPI_MEM MTD_OF_PARTS MTD_SPI_NAND MTD_UBI UBIFS_FS UBIFS_FS_LZO UBIFS_FS_ZLIB $required; do
+	SPI_MEM MTD_OF_PARTS MTD_SPI_NAND MTD_UBI UBIFS_FS UBIFS_FS_LZO UBIFS_FS_ZLIB \
+	INPUT_EVDEV INPUT_MINIS1_TOUCH I2C_GPIO PWM LEDS_PWM $required; do
 	if ! grep -qx "CONFIG_${option}=y" .config; then
 		echo "Required kernel configuration CONFIG_${option}=y was not selected" >&2
 		exit 1

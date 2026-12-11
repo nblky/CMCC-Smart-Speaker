@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 )
 
@@ -18,7 +19,8 @@ func listenSpeakerKeys() {
 		name := read(filepath.Join(input, "device/name"))
 		adc := model == "CMCC-S1" && name == "keys"
 		sl1 := model == "CMCC-SL1" && (name == "matrix-keypad" || name == "gpio-keys")
-		if !adc && !sl1 {
+		mini := model == "MINI-S1" && name == "MINI-S1 touch keys"
+		if !adc && !sl1 && !mini {
 			continue
 		}
 		path := filepath.Join("/dev/input", filepath.Base(input))
@@ -105,20 +107,30 @@ func readSpeakerKeys(path string, adc bool) error {
 	done := make(chan error, 1)
 	go func() {
 		defer close(events)
-		var raw [24]byte // Linux ARM64 input_event with a 16-byte timestamp.
+		// Evdev uses two native-long timestamp fields, including on MIPS32
+		// where the kernel's evdev ABI still has an 8-byte timestamp.
+		const wordSize = strconv.IntSize / 8
+		var raw [2*wordSize + 8]byte
+		getTime := func(field []byte) time.Duration {
+			if wordSize == 4 {
+				return time.Duration(binary.LittleEndian.Uint32(field))
+			}
+			return time.Duration(binary.LittleEndian.Uint64(field))
+		}
 		dropping := false
 		for {
 			if _, err := io.ReadFull(input, raw[:]); err != nil {
 				done <- err
 				return
 			}
-			typ := binary.LittleEndian.Uint16(raw[16:18])
-			if typ == 0 && binary.LittleEndian.Uint16(raw[18:20]) == 3 { // SYN_DROPPED
+			typ := binary.LittleEndian.Uint16(raw[2*wordSize:])
+			code := binary.LittleEndian.Uint16(raw[2*wordSize+2:])
+			if typ == 0 && code == 3 { // SYN_DROPPED
 				events <- s1KeyEvent{}
 				dropping = true
 			}
 			if dropping {
-				if typ == 0 && binary.LittleEndian.Uint16(raw[18:20]) == 0 {
+				if typ == 0 && code == 0 {
 					dropping = false
 				}
 				continue
@@ -126,8 +138,10 @@ func readSpeakerKeys(path string, adc bool) error {
 			if typ != 1 { // EV_KEY
 				continue
 			}
-			code := binary.LittleEndian.Uint16(raw[18:20])
-			value := binary.LittleEndian.Uint32(raw[20:24])
+			value := binary.LittleEndian.Uint32(raw[2*wordSize+4:])
+			if model == "MINI-S1" && value <= 1 {
+				log.Printf("MINI-S1 touch key %d value %d", code, value)
+			}
 			if value == 0 || value == 1 {
 				switch code {
 				case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyPlayPause, s1KeyPhone, s1KeyMicMute:
@@ -136,8 +150,8 @@ func readSpeakerKeys(path string, adc bool) error {
 				}
 			}
 			events <- s1KeyEvent{
-				at: time.Duration(binary.LittleEndian.Uint64(raw[:8]))*time.Second +
-					time.Duration(binary.LittleEndian.Uint64(raw[8:16]))*time.Microsecond,
+				at: getTime(raw[:wordSize])*time.Second +
+					getTime(raw[wordSize:2*wordSize])*time.Microsecond,
 				code: code, value: value,
 			}
 		}
@@ -187,10 +201,10 @@ func readSpeakerKeys(path string, adc bool) error {
 	}
 }
 
-// GPIO and matrix keys are independent. Never infer a hold from a repeat or an orphan release.
+// GPIO, matrix and capacitive keys are independent.
 func discreteKey(pressed map[uint16]time.Duration, event s1KeyEvent) uint16 {
 	switch event.code {
-	case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause:
+	case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause, s1KeyPhone:
 	default:
 		return 0
 	}
@@ -209,6 +223,11 @@ func discreteKey(pressed map[uint16]time.Duration, event s1KeyEvent) uint16 {
 
 func handleSpeakerKey(code uint16) {
 	var err error
+	if model == "MINI-S1" {
+		// The RAM panel image provides evdev while the codec and receiver
+		// services are being brought up.
+		return
+	}
 	if model == "CMCC-SL1" {
 		switch code {
 		case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause:

@@ -45,7 +45,9 @@ function playerState(s) {
 }
 const s1Speaker = document.title === "CMCC-S1";
 const sl1Buildroot = document.title === "CMCC-SL1";
+const miniS1Speaker = document.title === "MINI-S1";
 const sharedVoice = s1Speaker || sl1Buildroot;
+const sharedRing = sharedVoice || miniS1Speaker;
 function cmccS1Top(parent, scale) {
   const id = "cmcc-s1-" + echoes++;
   const cover = parent.appendChild(svg("g", {
@@ -89,6 +91,10 @@ function cmccS1Top(parent, scale) {
     <g class="leds segs" fill="none" stroke-width="1.8"></g>
   `;
   const halos = cover.querySelector(".halos"), segs = cover.querySelector(".segs");
+  if (miniS1Speaker) {
+    const ring = {cx:50, cy:50, r:47, opacity:0};
+    return [[segs.appendChild(svg("circle", ring)), halos.appendChild(svg("circle", ring))]];
+  }
   return Array.from({length: 12}, (_, led) => {
     const attrs = {href: "#" + id + "-segment", transform: "rotate(" + (15 + led * 30) + " 50 50)", opacity: 0};
     return [segs.appendChild(svg("use", attrs)), halos.appendChild(svg("use", attrs))];
@@ -142,7 +148,7 @@ function cmccSL1Top(parent, scale) {
   return [[led, glow]];
 }
 if (sl1Buildroot) echoTop = cmccSL1Top;
-if (s1Speaker) echoTop = cmccS1Top;
+if (s1Speaker || miniS1Speaker) echoTop = cmccS1Top;
 
 let sl1FactoryIdle = true;
 function paintSL1Indicator(nodes, rgb) {
@@ -220,7 +226,7 @@ async function boardStats() {
   return {
     ...metrics,
     model: s.model,
-    release: s1Speaker ? "CMCC-S1 Linux" : "SL1 Linux",
+    release: (s1Speaker || miniS1Speaker ? s.model : "SL1") + " Linux",
     kernel: s.kernel,
     uptime: s.uptime,
     volume: s.audio ? { percent: s.audio.percent, muted: s.audio.mediaMuted }
@@ -372,7 +378,7 @@ api = async function (query, post) {
       return boardRequest("wifi-forget", { name: wifi?.configured });
     case "enable":
     case "disable":
-      if (sharedVoice && ["ring", "visualizer", "bootanim"].includes(value))
+      if (sharedRing && ["ring", "bootanim"].includes(value) || sharedVoice && value === "visualizer")
         return boardRequest("set-ring", {id:value, name:key === "enable" ? "on" : "off"});
       if (value === "wifi")
         return boardRequest("wifi-radio", { value: key === "enable" ? 1 : 0 });
@@ -387,9 +393,11 @@ api = async function (query, post) {
         if (key === "dlna" && !prefs.dlnaInstalled) continue;
         services.push({name:key, group:"media", description:key, enabled:prefs[key + ".enabled"] === "on"});
       }
-      if (sharedVoice) {
+      if (sharedRing) {
         const ring = await boardRequest("ring-settings");
-        for (const [name, enabled] of [["ring", ring.enabled], ["visualizer", ring.visualizer], ["bootanim", ring.boot]])
+        const features = [["ring", ring.enabled], ["bootanim", ring.boot]];
+        if (sharedVoice) features.push(["visualizer", ring.visualizer]);
+        for (const [name, enabled] of features)
           services.push({name, group:"speaker", enabled});
       }
       return {services};
@@ -403,14 +411,18 @@ api = async function (query, post) {
         settings.push({feature, key, value:prefs[name], default:feature === "ntp" ? fallback : prefs.defaultName || fallback,
           allowed:feature === "ntp" ? "hostname" : "label", description:""});
       }
-      if (sharedVoice) {
+      if (sharedRing) {
         const ring = await boardRequest("ring-settings");
-        for (const [feature, key, value, fallback, allowed] of [
-          ["visualizer", "style", ring.style, "level", "level|spectrum"],
+        const controls = [
           ["ring", "brightness", String(ring.brightness), "100", "0-100"],
           ["ring", "standby", ring.standby ? "on" : "off", "on", "on|off"],
+        ];
+        if (sharedVoice) controls.push(
+          ["visualizer", "style", ring.style, "level", "level|spectrum"],
           ["volume", "ring", ring.volume ? "on" : "off", "on", "on|off"],
-        ]) settings.push({feature, key, value, default:fallback, allowed});
+        );
+        for (const [feature, key, value, fallback, allowed] of controls)
+          settings.push({feature, key, value, default:fallback, allowed});
       }
       return {settings};
     }
@@ -421,7 +433,7 @@ api = async function (query, post) {
         return value === "bluetooth.name" ? boardRequest("bt-name", {name:prefs.defaultName})
           : boardRequest("set-receiver", {id:value, name:prefs.defaultName}, 18000);
       }
-      if (sharedVoice && Object.hasOwn(s1RingDefaults, value))
+      if (sharedRing && Object.hasOwn(s1RingDefaults, value))
         return boardRequest("set-ring", {id:value, name:key === "set" ? post.body : s1RingDefaults[value]});
       if (value === "bluetooth.name")
         return boardRequest("bt-name", {name:key === "set" ? post.body : "CMCC SL1"});
@@ -1540,9 +1552,10 @@ if (sharedVoice) {
   });
 
 }
-if (sharedVoice) {
+if (sharedRing) {
   const ringSettings = document.querySelector('#view-ring [data-switch="ring"]').closest(".card");
-  ringSettings.querySelector("[data-rows]").dataset.rows = "ring.brightness ring.standby volume.ring svc:bootanim";
+  ringSettings.querySelector("[data-rows]").dataset.rows =
+    miniS1Speaker ? "ring.brightness ring.standby svc:bootanim" : "ring.brightness ring.standby volume.ring svc:bootanim";
   SETTINGS["ring.brightness"] = {unit:"%"};
   Object.assign(STRINGS.zh, {
     "feature.ring": "灯环",
@@ -1572,6 +1585,22 @@ if (sharedVoice) {
   STRINGS.en["lr.red"] = "Orange segments show the volume step. Cyan segments point toward the voice during wake-up.";
   STRINGS.zh["lr.red"] = "橘色灯段显示音量档位。唤醒时，青色灯段指示识别到的方向。";
   STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
+}
+if (miniS1Speaker) {
+  $( "lr-mic").closest(".hero").querySelector(".hero-main").append(colours);
+  document.querySelector('#view-ring [data-switch="visualizer"]')?.closest(".card")?.remove();
+  Object.assign(STRINGS.zh, {
+    "lr.lead": "查看整圈颜色并设置待机灯色。",
+    "lr.red": "灯环的红、绿、蓝通道控制整圈。",
+    "feature.bootanim": "开机闪烁",
+    "feature.bootanim:help": "开机时灯环闪烁三次。",
+  });
+  Object.assign(STRINGS.en, {
+    "lr.lead": "View the ring and set its standby colour.",
+    "lr.red": "The red, green and blue channels set the colour of the whole ring.",
+    "feature.bootanim": "Startup blink",
+    "feature.bootanim:help": "The ring blinks three times at startup.",
+  });
 }
 if (sl1Buildroot) {
   const hero = $("lr-mic").closest(".hero");
@@ -1608,7 +1637,7 @@ if (sl1Buildroot) {
     "sl1.led":"Ruhefarbe (RGB-Steuerwerte)",
   });
 }
-if (sharedVoice) {
+if (sharedRing) {
   every(120, () => (view === "ring" || sl1Buildroot && view === "overview") && !document.hidden && isAdmin(), async () => {
     try {
       const frame = await boardRequest("ring-frame", undefined, 2000);
