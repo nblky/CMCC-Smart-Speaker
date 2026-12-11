@@ -4,6 +4,7 @@
 #include "x1830.dtsi"
 #include <dt-bindings/clock/ingenic,x1830-cgu.h>
 #include <dt-bindings/clock/ingenic,sysost.h>
+#include <dt-bindings/dma/x1830-dma.h>
 #include <dt-bindings/gpio/gpio.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 
@@ -24,6 +25,44 @@
 	memory@0 {
 		device_type = "memory";
 		reg = <0x0 0x08000000>;
+	};
+
+	i2s: i2s@10020000 {
+		compatible = "ingenic,x1830-i2s";
+		reg = <0x10020000 0x38>;
+		#sound-dai-cells = <0>;
+		clocks = <&cgu X1830_CLK_AIC>, <&cgu X1830_CLK_I2S>;
+		clock-names = "aic", "i2s";
+		assigned-clocks = <&cgu X1830_CLK_I2S>;
+		assigned-clock-rates = <12288000>;
+		dmas = <&pdma X1830_DMA_I2S0_TX 0xffffffff>,
+		       <&pdma X1830_DMA_I2S0_RX 0xffffffff>;
+		dma-names = "tx", "rx";
+	};
+
+	codec: audio-codec@10021000 {
+		compatible = "ingenic,x1830-codec";
+		reg = <0x10021000 0x134>;
+		#sound-dai-cells = <0>;
+		clocks = <&cgu X1830_CLK_AIC>;
+		clock-names = "aic";
+		speaker-enable-gpios = <&gpb 15 GPIO_ACTIVE_HIGH>;
+	};
+
+	sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "MINI-S1";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,bitclock-master = <&sound_codec>;
+		simple-audio-card,frame-master = <&sound_codec>;
+
+		simple-audio-card,cpu {
+			sound-dai = <&i2s>;
+		};
+
+		sound_codec: simple-audio-card,codec {
+			sound-dai = <&codec>;
+		};
 	};
 
 	wifi_supply: regulator-wifi {
@@ -149,10 +188,17 @@
 /delete-node/ &wdt;
 
 &tcu {
-	/* The separate OST handles system time. Only the ring needs this TCU. */
+	/* The separate OST handles system time. */
 	/delete-property/ compatible;
-	compatible = "simple-mfd";
+	compatible = "syscon", "simple-mfd";
 	/delete-property/ #clock-cells;
+
+	restart@0 {
+		compatible = "baidu,minis1-restart";
+		reg = <0x0 0x10>;
+		clocks = <&cgu X1830_CLK_TCU>;
+		ingenic,tcu = <&tcu>;
+	};
 
 	ring_pwm: pwm@10 {
 		compatible = "baidu,minis1-tcu-pwm";

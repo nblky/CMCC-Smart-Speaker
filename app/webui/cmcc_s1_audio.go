@@ -111,7 +111,11 @@ func s1KeyVolume(percent, direction int) int {
 }
 
 func s1ApplyVolume(s s1AudioState) error {
-	_, err := command(2, "amixer", "-q", "-D", "hw:CMCCS1", "cset",
+	device := "hw:CMCCS1"
+	if model == "MINI-S1" {
+		device = "hw:0"
+	}
+	_, err := command(2, "amixer", "-q", "-D", device, "cset",
 		"name=CMCC Media Playback Volume", strconv.Itoa(s1VolumeMixer(s.audiblePercent())))
 	return err
 }
@@ -269,7 +273,7 @@ func (q *s1PromptQueue) next() string {
 	return ""
 }
 
-func startS1Audio() {
+func loadSharedVolume() {
 	state := s1AudioState{Percent: s1StepPercent(4)}
 	if data, err := os.ReadFile(configDir + "/audio.json"); err == nil {
 		var saved s1AudioState
@@ -293,10 +297,15 @@ func startS1Audio() {
 	if err := s1ApplyVolume(state); err != nil {
 		log.Printf("S1 startup volume: %v", err)
 	}
+	s1Audio.s1AudioState = state
+}
+
+func startS1Audio() {
+	loadSharedVolume()
+	state := s1Audio.s1AudioState
 	if err := s1ApplyMic(state.MicMuted); err != nil {
 		log.Printf("S1 startup microphone: %v", err)
 	}
-	s1Audio.s1AudioState = state
 	loadS1Ring()
 	loadS1SoundSettings()
 	go func() {

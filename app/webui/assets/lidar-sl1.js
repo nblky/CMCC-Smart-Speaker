@@ -48,6 +48,7 @@ const sl1Buildroot = document.title === "CMCC-SL1";
 const miniS1Speaker = document.title === "MINI-S1";
 const sharedVoice = s1Speaker || sl1Buildroot;
 const sharedRing = sharedVoice || miniS1Speaker;
+const sharedFirmware = sharedVoice || miniS1Speaker;
 function cmccS1Top(parent, scale) {
   const id = "cmcc-s1-" + echoes++;
   const cover = parent.appendChild(svg("g", {
@@ -390,7 +391,7 @@ api = async function (query, post) {
       const services = [];
       if (station.controllable) services.push({name:"wifi", group:"core", description:"Wi-Fi radio", enabled:station.enabled});
       for (const key of ["airplay", "dlna"]) {
-        if (key === "dlna" && !prefs.dlnaInstalled) continue;
+        if (prefs[key + "Installed"] === false) continue;
         services.push({name:key, group:"media", description:key, enabled:prefs[key + ".enabled"] === "on"});
       }
       if (sharedRing) {
@@ -406,8 +407,8 @@ api = async function (query, post) {
       const [bt, prefs] = await Promise.all([boardRequest("bt-info", {}), boardRequest("receiver-settings", {})]);
       const settings = [{feature:"bluetooth",key:"name",value:bt.saved,default:prefs.defaultName || "CMCC SL1",allowed:"label",description:"Bluetooth name"}];
       for (const [name, fallback] of Object.entries(castDefaults)) {
-        if (name === "dlna.name" && !prefs.dlnaInstalled) continue;
         const [feature, key] = name.split(".");
+        if (prefs[feature + "Installed"] === false) continue;
         settings.push({feature, key, value:prefs[name], default:feature === "ntp" ? fallback : prefs.defaultName || fallback,
           allowed:feature === "ntp" ? "hostname" : "label", description:""});
       }
@@ -638,10 +639,10 @@ refreshFireos = async () => {
   unavailableCard($("fireos-card"));
 };
 refreshUpdate = async () => {
-  if (!sharedVoice) unavailableCard($("upd-card"));
+  if (!sharedFirmware) unavailableCard($("upd-card"));
   unavailableCard($("data-card"));
   $("upd-load").hidden = $("data-load").hidden = true;
-  if (sharedVoice && view === "system" && isAdmin()) await refreshS1Firmware();
+  if (sharedFirmware && view === "system" && isAdmin()) await refreshS1Firmware();
 };
 
 let firmwareUploadBusy = false;
@@ -658,13 +659,16 @@ async function refreshS1Firmware() {
     for (const name of ["boot", "system", "data"])
       setText("s1-firmware-" + name + "-size", fmtBytes(status.partitions[name]));
     setText("s1-firmware-settings", t(status.settingsPersistent ? "s1.firmware.data" : "s1.firmware.temporary"));
-    if (sl1Buildroot && !firmwareUploadBusy) {
-      $("s1-firmware-file").disabled = !status.upgrade?.installReady;
-      $("s1-firmware-check").disabled = !status.upgrade?.installReady || !$("s1-firmware-file").files.length;
+    if ((sl1Buildroot || miniS1Speaker) && !firmwareUploadBusy) {
+      const uploadReady = miniS1Speaker ? status.upgrade?.signedUpload : status.upgrade?.installReady;
+      $("s1-firmware-file").disabled = !uploadReady;
+      $("s1-firmware-check").disabled = !uploadReady || !$("s1-firmware-file").files.length;
     }
-    $("s1-firmware-file").accept = sl1Buildroot ? ".tar.gz,.tgz" : status.upgrade?.signedUpload ? ".tar,.tar.gz,.tgz" : ".tar";
+    $("s1-firmware-file").accept = (sl1Buildroot || miniS1Speaker) ? ".tar.gz,.tgz" : status.upgrade?.signedUpload ? ".tar,.tar.gz,.tgz" : ".tar";
     setText("s1-firmware-current", status.upgrade?.installedVersion || DASH);
-    setText("s1-firmware-install-note", [t(status.upgrade?.installReady ? "s1.firmware.canInstall" : "s1.firmware.install"), status.upgrade?.reason].filter(Boolean).join(" "));
+    const installNote = status.upgrade?.installReady ? (miniS1Speaker ? "miniCanInstall" : "canInstall") : miniS1Speaker ?
+      (status.upgrade?.signedUpload ? "miniVerifyOnly" : "miniMissingKey") : "install";
+    setText("s1-firmware-install-note", [t("s1.firmware." + installNote), status.upgrade?.reason].filter(Boolean).join(" "));
   } catch {
     setText("s1-firmware-error", t("s1.firmware.unavailable"));
   } finally {
@@ -1219,7 +1223,7 @@ if (sharedVoice) {
     await refreshS1Security();
   };
 }
-if (sharedVoice) {
+if (sharedFirmware) {
   const updateCard = $("upd-card");
   for (const content of updateCard.children) content.hidden = true;
   const firmware = el("div");
@@ -1233,9 +1237,9 @@ if (sharedVoice) {
       <dt data-i18n="s1.firmware.bootSource"></dt><dd id="s1-firmware-boot">–</dd>
       <dt data-i18n="s1.firmware.settings"></dt><dd id="s1-firmware-settings">–</dd>
       <dt data-i18n="s1.firmware.installed"></dt><dd id="s1-firmware-current">–</dd>
-      <dt><code>${sl1Buildroot ? "BOOTIMG1 / BOOTIMG2" : "boot"}</code></dt><dd id="s1-firmware-boot-size">–</dd>
+      <dt><code>${sl1Buildroot ? "BOOTIMG1 / BOOTIMG2" : miniS1Speaker ? "kernel" : "boot"}</code></dt><dd id="s1-firmware-boot-size">–</dd>
       <dt><code>${sl1Buildroot ? "ROOTFS1 / ROOTFS2" : "system"}</code></dt><dd id="s1-firmware-system-size">–</dd>
-      <dt><code>${sl1Buildroot ? "USRDATA" : "data"}</code></dt><dd id="s1-firmware-data-size">–</dd>
+      <dt><code>${sl1Buildroot ? "USRDATA" : miniS1Speaker ? "userdata" : "data"}</code></dt><dd id="s1-firmware-data-size">–</dd>
     </dl>
     <form id="s1-firmware-check-form" class="bar">
       <label for="s1-firmware-file" data-i18n="s1.firmware.file"></label>
@@ -1256,7 +1260,9 @@ if (sharedVoice) {
   const firmwareInstall = $("s1-firmware-install");
   let stagedFirmware;
   firmwareInstall.onclick = async () => {
-    if (!stagedFirmware || !window.confirm(t("s1.firmware.confirmText", [stagedFirmware.package.version]))) return;
+    if (!stagedFirmware) return;
+    const confirmKey = stagedFirmware.usbRecovery ? "miniUSBConfirm" : "confirmText";
+    if (!window.confirm(t("s1.firmware." + confirmKey, [stagedFirmware.package.version]))) return;
     firmwareUploadBusy = true;
     firmwareInstall.disabled = firmwareFile.disabled = firmwareCheck.disabled = true;
     try {
@@ -1269,7 +1275,7 @@ if (sharedVoice) {
       } else {
         await boardRequest("firmware-install", {id: stagedFirmware.id}, 150000);
       }
-      setText("s1-firmware-result", t("s1.firmware.rebooting"));
+      setText("s1-firmware-result", t(stagedFirmware.usbRecovery ? "s1.firmware.miniUSBRebooting" : "s1.firmware.rebooting"));
     } catch (err) {
       firmwareUploadBusy = false;
       firmwareInstall.disabled = firmwareFile.disabled = firmwareCheck.disabled = false;
@@ -1298,7 +1304,7 @@ if (sharedVoice) {
     firmwareProgress.value = 0;
     setText("s1-firmware-result", t("s1.firmware.uploading"));
     const xhr = new XMLHttpRequest();
-    const signed = /\.(tar\.gz|tgz)$/i.test(file.name);
+    const signed = miniS1Speaker || /\.(tar\.gz|tgz)$/i.test(file.name);
     xhr.open("POST", signed ? "/api/firmware-stage" : "/api/firmware-check");
     xhr.setRequestHeader("Content-Type", "application/octet-stream");
     xhr.setRequestHeader("X-SL1-Request", "1");
@@ -1314,7 +1320,10 @@ if (sharedVoice) {
         stagedFirmware = result;
         firmwareInstall.hidden = !result.installReady;
         const manifest = result.package;
-        setText("s1-firmware-result", t("s1.firmware.staged", [manifest.version, manifest.kernel]));
+        let message = "s1.firmware.staged";
+        if (result.usbRecovery) message = "s1.firmware.miniUSBVerified";
+        else if (miniS1Speaker && !result.installReady) message = "s1.firmware.miniVerified";
+        setText("s1-firmware-result", t(message, [manifest.version, manifest.kernel]));
       } else if (xhr.status === 200 && result?.model) {
         setText("s1-firmware-result", t("s1.firmware.checked", [result.model, result.version, fmtBytes(result.systemBytes)]));
       } else {
@@ -1343,6 +1352,13 @@ if (sharedVoice) {
     ["uploading", "Uploading…", "正在上传…"],
     ["checking", "Verifying package…", "正在校验升级包…"],
     ["checked", "{0} {1} · {2} · integrity check passed. Installation requires the recovery environment.", "{0} {1} · {2} · 完整性校验通过。安装需接入恢复环境。"],
+    ["miniVerified", "{0} · Linux {1} · signature and image checks passed.", "{0} · Linux {1} · 签名和镜像校验通过。"],
+    ["miniCanInstall", "Upload and verify the signed MINI-S1 package. Large packages use the Micro-USB recovery page.", "上传并校验 MINI-S1 签名包。大包通过 Micro‑USB 恢复页面安装。"],
+    ["miniUSBVerified", "{0} · Linux {1} · verified. Installation continues in the USB recovery page.", "{0} · Linux {1} · 校验通过。确认后到 USB 恢复页面安装。"],
+    ["miniUSBConfirm", "Restart to install {0}? Connect your computer with Micro-USB. After restart, open http://192.168.78.1/ and upload this same file.", "重启并安装 {0}？请用 Micro‑USB 连接电脑，重启后打开 http://192.168.78.1/ 并上传同一个固件文件。"],
+    ["miniUSBRebooting", "Restarting into USB recovery. Open http://192.168.78.1/ after the USB network reconnects.", "正在进入 USB 恢复环境。USB 网络接通后打开 http://192.168.78.1/。"],
+    ["miniVerifyOnly", "Package verification is available. Installation requires MINI-S1 recovery.", "可以校验升级包，安装需要 MINI-S1 恢复环境。"],
+    ["miniMissingKey", "Package verification requires the MINI-S1 upgrade public key.", "校验升级包需要 MINI-S1 升级公钥。"],
     ["install", "Install the CMCC-S1 update image over Micro-USB with Amlogic USB Burning Tool.", "目前通过 Micro‑USB 和 Amlogic USB Burning Tool 安装 CMCC-S1 升级镜像。"],
     ["canInstall", "Upload the signed CMCC-S1 archive and confirm to install in recovery.", "上传 CMCC-S1 签名包，确认后进入恢复环境安装。"],
     ["installed", "Last installed release", "最近安装版本"],

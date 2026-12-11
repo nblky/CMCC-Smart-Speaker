@@ -4,6 +4,7 @@ package main
 import (
 	"archive/tar"
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -11,15 +12,19 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+
+	"cmcc-sl1/webui/internal/s1upgrade"
 )
 
 const s1EraseBlockSize = 0x20000
 
 var s1FirmwareCheckMu sync.Mutex
+var miniS1RAMVerifiedID string // guarded by s1FirmwareCheckMu
 
 type s1UpgradeManifest struct {
 	Format       string `json:"format"`
@@ -53,6 +58,14 @@ func s1FirmwarePartitions() map[string]int64 {
 	devices, _ := filepath.Glob("/sys/class/mtd/mtd[0-9]*")
 	for _, device := range devices {
 		name := read(filepath.Join(device, "name"))
+		if model == s1upgrade.MiniS1Model {
+			switch name {
+			case "kernel":
+				name = "boot"
+			case "userdata":
+				name = "data"
+			}
+		}
 		switch name {
 		case "boot", "system", "data":
 			if size, ok := readNumber(filepath.Join(device, "size")).(int64); ok {
@@ -61,6 +74,83 @@ func s1FirmwarePartitions() map[string]int64 {
 		}
 	}
 	return partitions
+}
+
+func miniS1FirmwareStatus() map[string]any {
+	mode := "unknown"
+	if s1upgrade.KernelOption("root=ubi0:system") {
+		mode = "nand"
+	} else if s1upgrade.KernelOption("rdinit=/init") {
+		mode = "ram"
+	}
+	key, _ := os.ReadFile(s1upgrade.MiniS1PublicKey)
+	return map[string]any{
+		"kernel": read("/proc/sys/kernel/osrelease"), "bootMode": mode,
+		"partitions": s1FirmwarePartitions(), "settingsPersistent": configDir != runtimeDir,
+		"upgrade": map[string]any{
+			"signedUpload": len(key) == ed25519.PublicKeySize, "installReady": miniS1InstallReady(key),
+			"installedVersion": s1upgrade.Read(filepath.Join(s1upgrade.MiniS1StagedPath, "installed")),
+		},
+	}
+}
+
+func miniS1InstallReady(key []byte) bool {
+	return len(key) == ed25519.PublicKeySize && s1upgrade.KernelOption("root=ubi0:system") &&
+		upgradeDataAvailable(s1upgrade.MiniS1StagedPath) && s1upgrade.CheckMiniS1Recovery(key) == nil
+}
+
+func verifyMiniS1Firmware(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Content-Type") != "application/octet-stream" {
+		fail(w, 415, "binary firmware package required")
+		return
+	}
+	key, err := os.ReadFile(s1upgrade.MiniS1PublicKey)
+	if err != nil || len(key) != ed25519.PublicKeySize {
+		fail(w, 409, "MINI-S1 upgrade public key unavailable")
+		return
+	}
+	limit := int64(s1upgrade.MiniS1SystemLimit + s1upgrade.MiniS1BootLimit + (64 << 10))
+	if r.ContentLength > limit {
+		fail(w, 413, "firmware package is too large")
+		return
+	}
+	if !s1FirmwareCheckMu.TryLock() {
+		fail(w, 409, "a firmware operation is already running")
+		return
+	}
+	defer s1FirmwareCheckMu.Unlock()
+	miniS1RAMVerifiedID = ""
+	installReady := miniS1InstallReady(key)
+	if installReady {
+		if r.ContentLength <= 0 {
+			fail(w, 411, "firmware staging requires a known package size")
+			return
+		}
+		if upgradeSpaceAvailable(filepath.Dir(s1upgrade.MiniS1StagedPath), r.ContentLength) {
+			m, err := saveSignedUpgrade(w, r, key, s1upgrade.MiniS1StagedPath, limit, s1upgrade.OpenMiniS1)
+			if err != nil {
+				fail(w, 400, err.Error())
+				return
+			}
+			reply(w, 200, map[string]any{"package": m, "id": m.ID, "installReady": true})
+			return
+		}
+	}
+	body := http.MaxBytesReader(w, r.Body, limit)
+	defer body.Close()
+	p, err := s1upgrade.OpenMiniS1(body, key)
+	if err == nil {
+		err = p.Walk(nil, nil)
+	}
+	if err != nil {
+		fail(w, 400, err.Error())
+		return
+	}
+	usbRecovery := installReady && r.ContentLength <= s1upgrade.MiniS1RAMUploadLimit
+	if usbRecovery {
+		miniS1RAMVerifiedID = p.Manifest.ID
+	}
+	reply(w, 200, map[string]any{"package": p.Manifest, "id": p.Manifest.ID, "installReady": usbRecovery, "usbRecovery": usbRecovery})
 }
 
 func checkS1FirmwareUpload(w http.ResponseWriter, r *http.Request) {

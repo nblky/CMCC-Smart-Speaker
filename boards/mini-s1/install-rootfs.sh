@@ -15,3 +15,7 @@ mkdir -p "$radio"
 tar -xOzf "/project/.cache/sources/rtl8723ds-bt-$revision.tar.gz" \
 	"RTL8723DS_BT_Linux-$revision/8723D/rtl8723d_fw" > "$radio/rtl8723ds_fw.bin"
 install -m 0644 "$(dirname "$0")/rtl8723ds_config.bin" "$radio/rtl8723ds_config.bin"
+
+if [ -r /cmcc-mini-s1-upgrade.pub ]; then
+	install -D -m 0644 /cmcc-mini-s1-upgrade.pub "$1/etc/cmcc-mini-s1-upgrade.pub"
+fi

@@ -16,13 +16,36 @@ kernel_archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.loc
 
 mkdir -p /work/kernel
 tar -xf "$sources/$kernel_archive" --strip-components=1 -C /work/kernel
-if [ -n "$rootfs" ]; then
+if [ "$rootfs" = --recovery ]; then
+	dtb=minis1-recovery
+	image=minis1-recovery
+	description=Recovery
+	test -s "$2"
+	test -n "$3"
+	config=/work/recovery.config
+	sed '/^CONFIG_INITRAMFS_SOURCE=/d; /^CONFIG_USB_G_SERIAL=/d' "$board/ram.config" > "$config"
+	cat >> "$config" <<'KCONFIG'
+CONFIG_NET=y
+CONFIG_UNIX=y
+CONFIG_PACKET=y
+CONFIG_INET=y
+CONFIG_NETDEVICES=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_ACM=y
+CONFIG_USB_CONFIGFS_ECM=y
+CONFIG_RD_GZIP=y
+CONFIG_HIGH_RES_TIMERS=y
+KCONFIG
+	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$2" >> "$config"
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET PACKET HIGH_RES_TIMERS RD_GZIP"
+elif [ -n "$rootfs" ]; then
 	# Keep the diagnostics image as a separate target with the legacy serial gadget.
 	config=/work/buildroot-ram.config
 	sed '/^CONFIG_INITRAMFS_SOURCE=/d; /^CONFIG_USB_G_SERIAL=/d' "$board/ram.config" > "$config"
 	cat "$board/buildroot-ram.config" >> "$config"
-	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET SYSVIPC MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
 	required="$required RFKILL SERIAL_DEV_BUS SERIAL_DEV_CTRL_TTYPORT BT_BREDR BT_LE BT_HCIUART_RTL"
+	required="$required SND_SOC SND_SIMPLE_CARD SND_JZ4740_SOC_I2S"
 	if [ "$rootfs" = --nand-kernel ]; then
 		dtb=minis1-nand
 		image=minis1-nand
@@ -76,8 +99,14 @@ LIST
 fi
 
 cd /work/kernel
+patch -p1 < "$board/x1830-audio.patch"
+cp "$board/x1830-codec.c" sound/soc/codecs/
+printf '\nobj-$(CONFIG_SND_SOC) += x1830-codec.o\n' >> sound/soc/codecs/Makefile
+cp "$board/minis1-restart.c" drivers/power/reset/
+printf '\nobj-$(CONFIG_MFD_SYSCON) += minis1-restart.o\n' >> drivers/power/reset/Makefile
 cp "$board/minis1-box-v2.dts" arch/mips/boot/dts/ingenic/
 cp "$board/minis1-nand.dts" arch/mips/boot/dts/ingenic/
+cp "$board/minis1-recovery.dts" arch/mips/boot/dts/ingenic/
 cp "$board/spi-ingenic-sfc.c" drivers/spi/
 printf '\nobj-$(CONFIG_SPI_MEM) += spi-ingenic-sfc.o\n' >> drivers/spi/Makefile
 cp "$board/pwm-minis1.c" drivers/pwm/
@@ -95,7 +124,7 @@ KCONFIG_ALLCONFIG="$config" make allnoconfig
 for option in BLK_DEV_INITRD INGENIC_CGU_X1830 INGENIC_IRQ INGENIC_SYSOST PINCTRL_INGENIC \
 	MIPS_RAW_APPENDED_DTB PHY_INGENIC_USB USB_DWC2_PERIPHERAL \
 	SPI_MEM MTD_OF_PARTS MTD_SPI_NAND MTD_UBI UBIFS_FS UBIFS_FS_LZO UBIFS_FS_ZLIB \
-	INPUT_EVDEV INPUT_MINIS1_TOUCH I2C_GPIO PWM LEDS_PWM $required; do
+	INPUT_EVDEV INPUT_MINIS1_TOUCH I2C_GPIO PWM LEDS_PWM MFD_SYSCON POWER_RESET $required; do
 	if ! grep -qx "CONFIG_${option}=y" .config; then
 		echo "Required kernel configuration CONFIG_${option}=y was not selected" >&2
 		exit 1
@@ -105,10 +134,16 @@ make -j "$jobs" vmlinuz.bin "ingenic/$dtb.dtb"
 
 boot=arch/mips/boot
 cat "$boot/vmlinuz.bin" "$boot/dts/ingenic/$dtb.dtb" > "/work/$image.bin"
+name="MINI-S1 $(make -s kernelrelease) $description"
+if [ "$description" = Recovery ]; then name=$3; fi
 mkimage -A mips -O linux -T kernel -C none -a 0x81f00000 -e 0x81f00000 \
-	-n "MINI-S1 $(make -s kernelrelease) $description" -d "/work/$image.bin" "/work/$image.uImage"
+	-n "$name" -d "/work/$image.bin" "/work/$image.uImage"
 if [ "$description" = NAND ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((8 * 1024 * 1024)) ]; then
 	echo "MINI-S1 kernel exceeds its 8 MiB NAND partition" >&2
+	exit 1
+fi
+if [ "$description" = Recovery ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((16 * 1024 * 1024)) ]; then
+	echo "MINI-S1 recovery exceeds its 16 MiB NAND partition" >&2
 	exit 1
 fi
 install -m 644 "/work/$image.uImage" "/work/$image.bin" \

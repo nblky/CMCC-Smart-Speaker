@@ -183,9 +183,11 @@ func state() map[string]any {
 	var rgb []int
 	var audio *s1AudioState
 	var speakerEQ *s1SpeakerTuning
-	if model == "CMCC-S1" {
+	if usesSharedVolume() {
 		value, _ := s1Snapshot()
 		audio = &value
+	}
+	if model == "CMCC-S1" {
 		speakerEQ = currentS1EQ()
 	}
 	if sharedLightBoard() {
@@ -495,14 +497,17 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, s1SoundPreferences())
 		return
 	}
-	if action == "firmware-status" && r.Method == "GET" && sharedVoiceBoard() {
+	if action == "firmware-status" && r.Method == "GET" && sharedLightBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
 		}
-		if model == "CMCC-SL1" {
+		switch model {
+		case "CMCC-SL1":
 			reply(w, 200, sl1ABStatus())
-		} else {
+		case "MINI-S1":
+			reply(w, 200, miniS1FirmwareStatus())
+		default:
 			reply(w, 200, s1FirmwareStatus())
 		}
 		return
@@ -548,6 +553,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "firmware-stage" {
+		if model == "MINI-S1" {
+			verifyMiniS1Firmware(w, r)
+			return
+		}
 		s1StageSignedUpgrade(w, r)
 		return
 	}
@@ -666,7 +675,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "value required")
 			return
 		}
-		if model == "CMCC-S1" && (action == "volume" || action == "volume-percent" || action == "media-mute" || action == "mic") {
+		if (usesSharedVolume() && (action == "volume" || action == "volume-percent" || action == "media-mute")) ||
+			(model == "CMCC-S1" && action == "mic") {
 			if action == "mic" && *in.Value == 2 {
 				fail(w, 400, "expected 0 or 1")
 				return
@@ -926,6 +936,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 func sharedVoiceBoard() bool { return model == "CMCC-S1" || model == "CMCC-SL1" }
 func sharedLightBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
 
+func usesSharedVolume() bool {
+	return model == "CMCC-S1" || (model == "MINI-S1" && exists(boardValue("CMCC_PLAYBACK_NODE", "/dev/snd/pcmC0D0p")))
+}
+
 func main() {
 	if filepath.Base(os.Args[0]) == "tr-volume" {
 		if err := s1AudioClient(os.Args[1:]); err != nil {
@@ -976,7 +990,13 @@ func main() {
 		go provisionS1AtBoot()
 	} else if model == "MINI-S1" {
 		loadS1Ring()
+		if usesSharedVolume() {
+			loadSharedVolume()
+			go listenS1Volume()
+			go followS1AirPlayVolume()
+		}
 		go followSpeakerLights()
+		go followS1ReceiverPlayback()
 		go listenSpeakerKeys()
 	}
 

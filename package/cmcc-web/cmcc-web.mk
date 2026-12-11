@@ -38,12 +38,6 @@ define CMCC_WEB_BUILD_CMDS
 		-o bin/cmcc-web .
 endef
 
-define CMCC_WEB_INSTALL_MINIS1_SERVICE
-	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_CMCC_SPEAKER_PATH)/boards/common/rootfs-overlay/etc/init.d/S49cmcc-web $(TARGET_DIR)/etc/init.d/S49cmcc-web
-	$(INSTALL) -D -m 0755 $(BR2_EXTERNAL_CMCC_SPEAKER_PATH)/boards/common/rootfs-overlay/opt/sl1-web/default-receiver-name $(TARGET_DIR)/opt/sl1-web/default-receiver-name
-endef
-CMCC_WEB_POST_INSTALL_TARGET_HOOKS += CMCC_WEB_INSTALL_MINIS1_SERVICE
-
 $(eval $(generic-package))
 else
 $(eval $(golang-package))

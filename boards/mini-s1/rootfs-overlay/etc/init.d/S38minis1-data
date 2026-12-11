@@ -1,0 +1,62 @@
+#!/bin/sh
+set -eu
+umask 077
+
+data=/run/cmcc-mini-s1-data
+settings=/run/sl1-config
+ready=/run/sl1-settings-ready
+bluetooth=/var/lib/bluetooth
+
+attached_ubi() {
+    for attached in /sys/class/ubi/ubi*/mtd_num; do
+        [ -r "$attached" ] && [ "$(cat "$attached")" = "$1" ] || continue
+        ubi=${attached%/mtd_num}
+        printf '%s\n' "${ubi##*/}"
+        return 0
+    done
+    return 1
+}
+
+start() {
+    [ ! -e "$ready" ] || return 0
+    grep -qw 'root=ubi0:system' /proc/cmdline || return 0
+    for node in /sys/class/mtd/mtd[0-9]*; do
+        [ -r "$node/name" ] && [ "$(cat "$node/name")" = userdata ] || continue
+        mtd=${node##*/mtd}
+        [ "$(cat "$node/size")" = 25165824 ] || return 0
+        flags=$(cat "$node/flags")
+        [ "$((flags & 0x400))" -ne 0 ] || return 0
+        break
+    done
+    [ -n "${mtd:-}" ] || return 0
+    if ! ubi=$(attached_ubi "$mtd"); then
+        ubiattach -m "$mtd" -O 2048 /dev/ubi_ctrl || return 1
+        ubi=$(attached_ubi "$mtd") || return 1
+    fi
+    mkdir -p "$data" "$settings"
+    mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$ubi:user_data" "$data" || return 1
+    if [ -L "$data/cmcc-mini-s1" ] || [ -L "$data/cmcc-mini-s1/settings" ] ||
+        ! mkdir -p "$data/cmcc-mini-s1/settings" ||
+        ! mount --bind "$data/cmcc-mini-s1/settings" "$settings"; then
+        umount "$data"
+        return 1
+    fi
+    touch "$ready"
+    if [ -d "$bluetooth" ] && [ ! -L "$settings/bluetooth" ]; then
+        mkdir -p "$settings/bluetooth"
+        mount --bind "$settings/bluetooth" "$bluetooth"
+    fi
+}
+
+case "$1" in
+    start) start ;;
+    stop)
+        if [ -e "$ready" ]; then
+            if mountpoint -q "$bluetooth"; then umount "$bluetooth"; fi
+            umount "$settings"
+            umount "$data"
+            rm -f "$ready"
+        fi
+        ;;
+    *) exit 1 ;;
+esac

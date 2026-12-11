@@ -6,7 +6,7 @@ board=${1:-cmcc-s1}
 case "$board" in cmcc-s1|cmcc-sl1|mini-s1) ;; *) exit 2 ;; esac
 config=$(echo "$board" | tr - _)_defconfig
 out=/build/$board
-images=/project/out/$board/rootfs
+images=${CMCC_ROOTFS_IMAGES:-/project/out/$board/rootfs}
 mkdir -p /build "$images"
 if [ ! -d "$src" ]; then
     tar -xJf "/project/.cache/sources/$buildroot.tar.xz" -C /build

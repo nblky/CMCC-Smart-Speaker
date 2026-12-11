@@ -1,0 +1,14 @@
+#!/bin/sh
+
+. /etc/default/cmcc-web
+
+case "$1" in
+    start)
+        [ -c "${CMCC_PLAYBACK_NODE:-}" ] || exit 0
+        # Opening the PCM creates the softvol control before the Web service starts.
+        # No samples are sent to the codec.
+        aplay -q -D cmcc_speaker -t raw -r "$CMCC_PLAYBACK_RATE" -f S16_LE -c 2 /dev/null
+        ;;
+    stop) ;;
+    *) exit 1 ;;
+esac

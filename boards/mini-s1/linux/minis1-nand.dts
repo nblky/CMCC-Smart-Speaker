@@ -6,3 +6,11 @@
 		bootargs = "console=ttyS1,115200n8 console=ttyGS0,115200n8 earlycon clk_ignore_unused ubi.mtd=system,2048 root=ubi0:system rootfstype=ubifs ro";
 	};
 };
+
+&{/spi@13440000/flash@0/partitions/partition@100000} {
+	/delete-property/ read-only;
+};
+
+&{/spi@13440000/flash@0/partitions/partition@6400000} {
+	/delete-property/ read-only;
+};

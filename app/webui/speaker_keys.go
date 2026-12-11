@@ -224,9 +224,14 @@ func discreteKey(pressed map[uint16]time.Duration, event s1KeyEvent) uint16 {
 func handleSpeakerKey(code uint16) {
 	var err error
 	if model == "MINI-S1" {
-		// The RAM panel image provides evdev while the codec and receiver
-		// services are being brought up.
-		return
+		if !usesSharedVolume() {
+			return
+		}
+		switch code {
+		case s1KeyVolumeUp, s1KeyVolumeDown, s1KeyPlayPause:
+		default:
+			return // The voice and provisioning controls require separate board adapters.
+		}
 	}
 	if model == "CMCC-SL1" {
 		switch code {

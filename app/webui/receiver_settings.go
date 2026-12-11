@@ -32,14 +32,14 @@ func receiverOption(key string) string {
 	if v := read(filepath.Join(receiverDir, key)); v != "" {
 		return v
 	}
-	if sharedVoiceBoard() && (key == "airplay.name" || key == "dlna.name") {
+	if sharedLightBoard() && (key == "airplay.name" || key == "dlna.name") {
 		return s1DefaultReceiverName()
 	}
 	return receiverDefaults[key]
 }
 func receiverSettings() map[string]any {
-	prefs := map[string]any{"dlnaInstalled": exists("/opt/sl1-dlna/service")}
-	if sharedVoiceBoard() {
+	prefs := map[string]any{"dlnaInstalled": exists("/usr/bin/gmediarender"), "airplayInstalled": exists("/usr/bin/shairport-sync")}
+	if sharedLightBoard() {
 		prefs["defaultName"] = s1DefaultReceiverName()
 	}
 	for k := range receiverDefaults {

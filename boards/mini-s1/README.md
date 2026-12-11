@@ -111,7 +111,7 @@ mount -t ubifs -o ro ubi1:user_data /tmp/userdata
 make BOARD=mini-s1 nand-images
 ```
 
-`out/mini-s1/nand-candidate/` 包含 `minis1-nand.uImage`、`system.ubifs` 和 SHA-256 清单。内核以原厂 legacy uImage 格式封装，加载与入口地址均为 `0x81f00000`，附带 MINI-S1 设备树。Linux 从 `system` MTD 上的同名 UBI 卷挂载 UBIFS。根文件系统采用 2,048 字节最小 I/O 单元和 126,976 字节 LEB。候选内核的 MTD 分区保持只读，设置仍保存在 RAM。
+`out/mini-s1/nand-candidate/` 包含 `minis1-nand.uImage`、`system.ubifs` 和 SHA-256 清单。内核以原厂 legacy uImage 格式封装，加载与入口地址均为 `0x81f00000`，附带 MINI-S1 设备树。Linux 从 `system` MTD 上的同名 UBI 卷只读挂载 UBIFS。根文件系统采用 2,048 字节最小 I/O 单元和 126,976 字节 LEB。新版挂载 `userdata:user_data` 来保存本机设置，并使用 `nv` 的启动请求进入 Recovery。
 
 首次安装通过 Micro-USB BootROM 启动独立 RAM 维护环境，仅为 `kernel` 和 `system` 开启 MTD 写权限。核对分区几何、原厂引导和原厂内核后，在 `kernel` 末尾的空白擦除块完成单页写入、读回和恢复擦除测试。随后更新现有 `system` UBI 卷，再向 `kernel` 写入跳过坏块的 uImage。实机两份载荷读回均与构建产物一致。
 
@@ -127,7 +127,7 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 
 同日将 `23ddde8` 构建的新版 `minis1-nand.uImage` 写入测试机的 `kernel` 分区，读回 SHA-256 为 `7816881469275d94f6c2bbab0858dfb10ccf0f5366e5ad832763362ce0078d28`，与写入镜像一致。正常断电上电后，原厂 SPL 从 NAND 加载新版内核。UBI 在内核第 4.01 秒完成挂接，USB 在第 7.41 秒枚举，管理页返回 HTTP 200，`hci0` 为 `UP RUNNING`。烧录和冷启动日志位于 `out/mini-s1/boot-optimization/nand-install/`。
 
-网页升级沿用 CMCC-S1 的上传、Ed25519 验签、重启与恢复环境写入流程。MINI-S1 的包需要独立的机型标识、镜像大小和格式检查。先检查 `userdata` 的可用空间，再将完整包持久化到 UBI `user_data` 卷。独立 recovery 重新验签并流式更新 `system` 与 `kernel`，通过回读后清除升级请求。MINI-S1 的原厂 SPL 读取 `nv` 字段和 SoC 重启标记，需要验证热重启进入 recovery，以及写入中断后冷上电能否继续恢复。现有分区只提供一套正常系统。
+`make BOARD=mini-s1 web-upgrade` 额外生成 `recovery/minis1-recovery.uImage` 和 `nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz`。网页升级沿用 `#system` 的上传和 Ed25519 验签流程。空间足够时，签名包保存在 `userdata`。完整功能包约 35 MiB，测试机 `userdata` 实际剩余约 12.4 MiB。此时在网页确认后，通过 Micro‑USB 打开 `http://192.168.78.1/`，在 Recovery 重新上传同一个包。Recovery 会暂存在内存，复验后写入 `system` 和 `kernel`，两项回读通过后清除启动请求。实机已通过 RAM 启动 Recovery、只读挂载 `userdata`、USB 传输完整包和设备端验签。NAND 上的 Recovery 入口和完整写入仍需实机验证。现有分区只提供一套正常系统。
 
 ## 原厂系统上的用户态验证
 
@@ -135,4 +135,4 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 
 原厂 ALSA 已注册 `internalcodec` 的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。原厂播放链路使用 48 kHz 单声道，`pcm.aeq` 从 `/etc/aeq/config.ini` 读取十段频率、增益、Q 值及前级增益。原始配置的本地副本位于 `out/mini-s1/stock-probe/stock-aeq.ini`。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。
 
-原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。Linux 7.3.8 的 MINI-S1 Buildroot 镜像还没有注册声卡。
+原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。新版 Linux 7.3.8 由内置 codec 提供 I²S 时钟。实机 RAM 测试已确认扬声器出声，并从内置 ADC 左声道读到变化的音频采样。共用的 AirPlay 和 DLNA 服务从内存运行，Mac「音乐」报告 AirPlay 播放中，DLNA 的 WAV 投播和共用 Web 音量同步通过。原厂语音服务另有四麦前端和数字麦配置。「和苗和苗」使用的原厂唤醒引擎是 ARM32，MINI-S1 的四麦采集、MIPS32 本地唤醒和 HA 语音仍待适配。

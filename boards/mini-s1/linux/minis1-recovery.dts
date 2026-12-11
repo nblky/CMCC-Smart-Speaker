@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: GPL-2.0
+#include "minis1-box-v2.dts"
+
+/ {
+	chosen {
+		bootargs = "console=ttyS1,115200n8 console=ttyGS0,115200n8 earlycon clk_ignore_unused rdinit=/init cmcc_mini_s1_recovery=1";
+	};
+};
+
+&{/spi@13440000/flash@0/partitions/partition@100000} {
+	/delete-property/ read-only;
+};
+
+&{/spi@13440000/flash@0/partitions/partition@200000} {
+	/delete-property/ read-only;
+};
+
+&{/spi@13440000/flash@0/partitions/partition@1a00000} {
+	/delete-property/ read-only;
+};
+
+&{/spi@13440000/flash@0/partitions/partition@6400000} {
+	/delete-property/ read-only;
+};

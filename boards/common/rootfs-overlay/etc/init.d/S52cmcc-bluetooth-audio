@@ -4,6 +4,7 @@ set -eu
 run=/run/sl1-bt
 
 start() {
+    [ -x /usr/bin/bluealsa ] || return 0
     mkdir -p "$run"
     for attempt in $(seq 1 15); do
         if timeout 2 bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'; then

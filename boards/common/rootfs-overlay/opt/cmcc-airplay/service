@@ -38,6 +38,7 @@ ipv4() {
 case "$1" in
     stop) stop; exit ;;
     apply)
+        [ -x "$program" ] && [ -c "${CMCC_PLAYBACK_NODE:-}" ] || exit 0
         if [ "$(cat "$prefs/airplay.enabled" 2>/dev/null || echo on)" = off ]; then
             stop
             exit

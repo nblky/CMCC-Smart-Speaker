@@ -1,0 +1,57 @@
+#!/bin/sh
+set -eu
+umask 077
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+
+rescue_shell() {
+    echo "MINI-S1 recovery console"
+    exec /bin/sh
+}
+trap rescue_shell EXIT
+
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+exec </dev/console >/dev/console 2>&1
+mode=rw
+if grep -qw 'cmcc_mini_s1_recovery_test=1' /proc/cmdline; then
+    mode=ro
+    /sbin/minis1-usb start
+    if [ -c /dev/ttyGS0 ]; then exec </dev/ttyGS0 >/dev/ttyGS0 2>&1; fi
+fi
+mtd=
+for entry in /sys/class/mtd/mtd[0-9]*/name; do
+    [ "$(cat "$entry")" = userdata ] || continue
+    node=${entry%/name}
+    [ "$(cat "$node/size")" = 25165824 ] || exit 1
+    mtd=${node##*/mtd}
+    break
+done
+[ -n "$mtd" ]
+ubiattach -m "$mtd" -O 2048 /dev/ubi_ctrl
+data=/run/cmcc-mini-s1-data
+for attached in /sys/class/ubi/ubi*/mtd_num; do
+    [ -r "$attached" ] && [ "$(cat "$attached")" = "$mtd" ] || continue
+    ubi=${attached%/mtd_num}
+    mount -t ubifs -o "$mode",noatime,nodev,nosuid,noexec "${ubi##*/}:user_data" "$data"
+    break
+done
+mountpoint -q "$data"
+if [ "$mode" = ro ]; then
+    echo "MINI-S1 recovery RAM test with read-only userdata"
+    package=$data/cmcc-mini-s1/update/package.tar.gz
+    if [ -f "$package" ]; then
+        cmcc-s1-upgrade verify-mini-s1 /etc/cmcc-mini-s1-upgrade.pub "$package"
+    fi
+    rescue_shell
+fi
+if ! cmcc-s1-upgrade install-mini-s1; then
+    mount -t tmpfs -o size=52m,mode=0700 tmpfs /tmp
+    /sbin/minis1-usb start
+    echo "MINI-S1 recovery awaiting the confirmed firmware package at http://192.168.78.1/"
+    cmcc-s1-upgrade serve-mini-s1
+fi
+sync
+umount "$data"
+echo "MINI-S1 upgrade verified. Rebooting."
+reboot -f

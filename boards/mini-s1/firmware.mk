@@ -1,6 +1,10 @@
 MINIS1_BOARD := boards/mini-s1
 MINIS1_KBUILDER := cmcc-speaker-minis1-kernel:local
 MINIS1_BRBUILDER := cmcc-speaker-minis1-buildroot:local
+MINIS1_KEY_DIR ?= $(CURDIR)/.cache/cmcc-mini-s1-upgrade-key
+MINIS1_PUBLIC_KEY := $(abspath $(MINIS1_KEY_DIR))/public
+MINIS1_VERSION ?= $(shell git describe --always --dirty)
+MINIS1_RECOVERY := $(OUTPUT)/recovery
 
 .DEFAULT_GOAL := ram-image
 
@@ -18,11 +22,17 @@ kernel-builder:
 rootfs-builder:
 	docker build --platform linux/amd64 -t $(MINIS1_BRBUILDER) -f tools/docker/buildroot.Dockerfile tools/docker
 
-rootfs: rootfs-builder radio-sources
+$(MINIS1_PUBLIC_KEY):
+	mkdir -p "$(dir $(abspath $(MINIS1_KEY_DIR)))"
+	cd app/webui && go run ./cmd/cmcc-s1-upgrade keygen "$(abspath $(MINIS1_KEY_DIR))"
+
+rootfs: rootfs-builder radio-sources $(MINIS1_PUBLIC_KEY)
 	./tools/fetch-sources.sh buildroot
 	mkdir -p "$(OUTPUT)/rootfs" "$(DOWNLOADS)"
 	docker run --rm --platform linux/amd64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \
+		-e CMCC_ROOTFS_IMAGES="/project/$(OUTPUT)/rootfs" \
 		-v "$(CURDIR):/project" -v cmcc-speaker-minis1-buildroot:/build -v "$(DOWNLOADS):/downloads" \
+		-v "$(MINIS1_PUBLIC_KEY):/cmcc-mini-s1-upgrade.pub:ro" \
 		$(MINIS1_BRBUILDER) /project/tools/build-rootfs.sh mini-s1
 
 ram-image: sources kernel-builder
@@ -47,3 +57,23 @@ nand-kernel: sources radio-sources kernel-builder
 nand-images: rootfs nand-kernel
 	cp "$(OUTPUT)/rootfs/rootfs.ubifs" "$(OUTPUT)/nand-candidate/system.ubifs"
 	cd "$(OUTPUT)/nand-candidate" && shasum -a 256 minis1-nand.uImage system.ubifs > SHA256SUMS
+
+.PHONY: recovery-image web-upgrade
+recovery-image: rootfs sources kernel-builder
+	mkdir -p "$(MINIS1_RECOVERY)"
+	cd app/webui && GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+		-o "$(CURDIR)/$(MINIS1_RECOVERY)/cmcc-s1-upgrade" ./cmd/cmcc-s1-upgrade
+	docker run --rm --platform linux/amd64 --network none \
+		-v "$(CURDIR):/project:ro" -v cmcc-speaker-minis1-buildroot:/build:ro \
+		-v "$(CURDIR)/$(MINIS1_RECOVERY):/out" -v "$(MINIS1_PUBLIC_KEY):/cmcc-mini-s1-upgrade.pub:ro" \
+		$(MINIS1_BRBUILDER) /project/boards/cmcc-s1/recovery/make-initramfs.sh /out/recovery.cpio.gz mini-s1
+	label=$$(cd app/webui && go run ./cmd/cmcc-s1-upgrade label-mini-s1 "$(MINIS1_PUBLIC_KEY)") && \
+		docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(MINIS1_RECOVERY):/out" \
+		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh --recovery /out/recovery.cpio.gz "$$label"
+
+web-upgrade: nand-images recovery-image
+	cd app/webui && go run ./cmd/cmcc-s1-upgrade pack-mini-s1 "$(abspath $(MINIS1_KEY_DIR))" "$(MINIS1_VERSION)" \
+		"$$(cd "$(CURDIR)" && awk '$$2 ~ /^linux-[0-9]/ {sub(/^linux-/, "", $$2); sub(/\.tar\.xz$$/, "", $$2); print $$2}' tools/sources.lock)" \
+		"$(CURDIR)/$(OUTPUT)/nand-candidate/system.ubifs" "$(CURDIR)/$(OUTPUT)/nand-candidate/minis1-nand.uImage" \
+		"$(CURDIR)/$(OUTPUT)/nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz"
