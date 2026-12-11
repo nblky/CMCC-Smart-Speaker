@@ -69,7 +69,8 @@ func applyReceiverOption(key string) error {
 		_, err := command(8, "/opt/sl1-web/network-time")
 		return err
 	case "dlna.name", "dlna.enabled":
-		_, err := command(14, "/opt/sl1-dlna/service", "apply")
+		seconds, _ := strconv.Atoi(boardValue("CMCC_DLNA_START_TIMEOUT", "8"))
+		_, err := command(max(14, seconds+6), "/opt/sl1-dlna/service", "apply")
 		return err
 	default:
 		if service := "/opt/cmcc-airplay/service"; exists(service) {
