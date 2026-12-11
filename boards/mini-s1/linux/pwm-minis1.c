@@ -23,8 +23,9 @@ static int minis1_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	void __iomem *base = tcu->base;
 	unsigned int channel = pwm->hwpwm;
 	u32 mask = BIT(channel);
-	u16 control = MINIS1_TCU_EXT | TCU_TCSR_PWM_SD;
-	u64 period, duty;
+	void __iomem *tcsr = base + (TCU_REG_TCSRc(channel) - MINIS1_TCU_PWM_OFFSET);
+	u32 control = MINIS1_TCU_EXT | TCU_TCSR_PWM_SD;
+	u64 period, duty, compare;
 	bool running, initial_high;
 
 	if (state->period > div_u64((u64)U16_MAX * NSEC_PER_SEC, tcu->rate))
@@ -36,23 +37,27 @@ static int minis1_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 		return -EINVAL;
 
 	running = state->enabled && duty != 0;
-	initial_high = (state->polarity == PWM_POLARITY_NORMAL) == running;
+	initial_high = state->polarity == PWM_POLARITY_INVERSED;
 	if (initial_high)
 		control |= TCU_TCSR_PWM_INITL_HIGH;
+	compare = period - min(duty, period - 1);
 
-	/* Enable only this channel's register clock and stop its counter. */
+	/*
+	 * Match the factory TCU sequence. Drop PWM_EN before stopping the
+	 * counter, so an abrupt stop cannot retain the active output level.
+	 * The inactive level precedes the duty edge in each period.
+	 */
 	writel(mask, base + (TCU_REG_TSCR - MINIS1_TCU_PWM_OFFSET));
-	writew(mask, base + (TCU_REG_TECR - MINIS1_TCU_PWM_OFFSET));
-	writew(control, base + (TCU_REG_TCSRc(channel) - MINIS1_TCU_PWM_OFFSET));
-	writew(0, base + (TCU_REG_TCNTc(channel) - MINIS1_TCU_PWM_OFFSET));
-	writew(period, base + (TCU_REG_TDFRc(channel) - MINIS1_TCU_PWM_OFFSET));
-	writew(min(duty, period - 1),
-	       base + (TCU_REG_TDHRc(channel) - MINIS1_TCU_PWM_OFFSET));
+	writel(readl(tcsr) & ~TCU_TCSR_PWM_EN, tcsr);
+	writel(mask, base + (TCU_REG_TECR - MINIS1_TCU_PWM_OFFSET));
+	writel(control, tcsr);
+	writel(0, base + (TCU_REG_TCNTc(channel) - MINIS1_TCU_PWM_OFFSET));
+	writel(period, base + (TCU_REG_TDFRc(channel) - MINIS1_TCU_PWM_OFFSET));
+	writel(compare, base + (TCU_REG_TDHRc(channel) - MINIS1_TCU_PWM_OFFSET));
 
 	if (running) {
-		writew(control | TCU_TCSR_PWM_EN,
-		       base + (TCU_REG_TCSRc(channel) - MINIS1_TCU_PWM_OFFSET));
-		writew(mask, base + (TCU_REG_TESR - MINIS1_TCU_PWM_OFFSET));
+		writel(control | TCU_TCSR_PWM_EN, tcsr);
+		writel(mask, base + (TCU_REG_TESR - MINIS1_TCU_PWM_OFFSET));
 	}
 
 	return 0;

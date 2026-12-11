@@ -38,7 +38,21 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 
 原厂面板通过 I²C 地址 `0x2c` 的 AW9163 读取五个电容触摸键。PC27 为 SDA，PC28 为 SCL，PC20 为低有效复位，PB13 为下降沿中断。实测五键均能上报按下和释放。原厂键码 `102` 和 `103` 分别对应麦克风静音和播放／暂停，驱动按通用输入接口上报 `KEY_MICMUTE` 和 `KEY_PLAYPAUSE`。音量减、音量加和电话键保留 `KEY_VOLUMEDOWN`、`KEY_VOLUMEUP` 和 `KEY_PHONE`。`/run/cmcc-web.log` 保留键码记录。按键动作依赖各自的音频和语音服务。
 
-原厂启动灯通过 `/dev/x01_led` 控制 TCU PWM 0、1、2，对应 PC11 红、PC12 绿和 PC13 蓝。三路均为高电平有效，周期为 30 µs。灯环在共用 Web 的 `/#ring` 中作为一个 RGB 区域，支持调色、亮度、待机灯和启动闪烁。板级驱动只初始化灯环用到的三个通道，系统时钟由独立的 OST 提供。
+### 原厂灯环控制
+
+`/etc/init.d/S11start_led` 运行 `start_led_demo`。该程序通过 `libhardware.so` 调用 `set_rgb_led_range_bright()`，由库打开 `/dev/x01_led`。原厂的 `S40copy_led_effect` 将 `/data/led_effect` 的文件同步到 `/usr/data/led_effect`。AW9163 也有单独的 LED 寄存器，原厂开机灯走的是 `x01_led`。
+
+| 原厂内核通道标签 | X1830 输出 | GPIO |
+| --- | --- | --- |
+| red | TCU PWM 0 | PC11 |
+| green | TCU PWM 1 | PC12 |
+| blue | TCU PWM 2 | PC13 |
+
+原厂 `x01_led` 的板级数据报告类型 1 和三个 PWM 通道。其用户态库按每组三个通道计算范围，本机可控制一个 RGB 区域。类型 1 分支把颜色结构的第 2、1、0 字节依次装入驱动缓冲区，序号从 0 开始。这一层的字节顺序与表中的内核通道顺序是两处独立的信息。
+
+原厂周期为 30 µs，外部时钟为 24 MHz，完整周期为 720 个计数。驱动先用 `亮度 × 30000 / 255` 把输入换算为纳秒，再设置 `TDHR = TDFR − 有效计数`。板级配置使 `INITL` 为低，计数到半周期比较值后进入有效高电平。亮度为 0 时，原厂配置零占空比，清 `PWM_EN`，再写 `TECR` 停止计数。此关断次序及 32 位 MMIO 访问由 `tcu_disable()` 和 `tcu_as_timer_config()` 确认。
+
+共用 Web 的 `/#ring` 按一个 RGB 区域显示，提供调色、亮度、待机灯和启动闪烁。RAM 实测上一版在三路都写 0 后仍有残亮。新版 PWM 驱动采用原厂的寄存器访问宽度、比较值和关断顺序。
 
 ## Micro-USB 验证
 
