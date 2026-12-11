@@ -312,10 +312,15 @@ func remotePlayback(name, action string) error {
 
 func microphoneStatus() string {
 	capture := "/proc/asound/card0/pcm0c/sub0/status"
-	if model == "CMCC-S1" {
+	switch model {
+	case "CMCC-S1":
 		capture = "/proc/asound/CMCCS1/pcm1c/sub0/status"
-	} else if !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0040") || !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0043") {
-		return "absent"
+	case "MINI-S1":
+		capture = "/proc/asound/card0/pcm1c/sub0/status"
+	default:
+		if !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0040") || !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0043") {
+			return "absent"
+		}
 	}
 	pcm := read(capture)
 	if pcm == "" {
