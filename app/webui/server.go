@@ -405,10 +405,6 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		serveS1Provision(w, r)
 		return
 	}
-	if model == "MINI-S1" && !usbClient(r) {
-		fail(w, 403, "open the USB management address")
-		return
-	}
 	host := r.Host
 	if h, _, err := net.SplitHostPort(host); err == nil {
 		host = h
@@ -418,7 +414,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "use the device IP address")
 		return
 	}
-	if sharedVoiceBoard() && s1WebScope() == "usb" && !usbClient(r) {
+	if sharedSecurityBoard() && s1WebScope() == "usb" && !usbClient(r) {
 		fail(w, 403, "Web access is limited to USB")
 		return
 	}
@@ -462,14 +458,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		listen := "all"
 		manageLogin := session(r)
-		if sharedVoiceBoard() {
+		if sharedSecurityBoard() {
 			listen = s1WebScope()
 			manageLogin = manageLogin && usbClient(r)
 		}
 		reply(w, 200, map[string]any{"admin": session(r), "need_login": !bypass, "logged_in": session(r) && !bypass, "auth": scope, "auth_kind": kind, "done": true, "listen": listen, "manageLogin": manageLogin})
 		return
 	}
-	if action == "security" && r.Method == "GET" && sharedVoiceBoard() {
+	if action == "security" && r.Method == "GET" && sharedSecurityBoard() {
 		s1Security(w, r)
 		return
 	}
@@ -556,7 +552,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "login required")
 		return
 	}
-	if action == "security" && sharedVoiceBoard() {
+	if action == "security" && sharedSecurityBoard() {
 		s1Security(w, r)
 		return
 	}
@@ -615,7 +611,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		authMu.Unlock()
 	case "set-auth", "usb-auto", "password":
-		if sharedVoiceBoard() && !usbClient(r) {
+		if sharedSecurityBoard() && !usbClient(r) {
 			fail(w, 403, "open the USB management address to change Web login")
 			return
 		}

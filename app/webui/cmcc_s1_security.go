@@ -23,6 +23,8 @@ const s1DropbearInit = "/etc/init.d/S50dropbear"
 
 var s1SecurityMu sync.Mutex
 
+func sharedSecurityBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
+
 func s1WebScope() string {
 	if read(filepath.Join(configDir, "web-listen")) == "usb" {
 		return "usb"

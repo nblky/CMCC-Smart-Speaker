@@ -1049,7 +1049,7 @@ if (sharedVoice) {
   $("wz-name").placeholder = document.title.replace("CMCC-", "") + "-Souds-XXXX";
 
 }
-if (sharedVoice) {
+if (sharedVoice || miniS1Speaker) {
   const security = $("view-security");
   $("auth-box").hidden = true;
   const webCard = security.querySelector('[data-switch="webui"]').closest(".card");

@@ -76,3 +76,47 @@ func TestFactoryLoginLifecycle(t *testing.T) {
 		t.Fatal("corrupt login configuration accepted")
 	}
 }
+
+func TestMiniS1SecurityRequiresUSBForChanges(t *testing.T) {
+	oldModel, oldDir, oldAuth := model, configDir, webAuth
+	model, configDir, webAuth = "MINI-S1", t.TempDir(), loginConfig{Scope: "off"}
+	t.Cleanup(func() { model, configDir, webAuth = oldModel, oldDir, oldAuth })
+
+	request := func(viaUSB bool, action, body string, status int) string {
+		t.Helper()
+		method := http.MethodGet
+		if body != "" {
+			method = http.MethodPost
+		}
+		local, remote := "192.168.1.4", "192.168.1.10"
+		if viaUSB {
+			local, remote = usbAddress, usbPeer
+		}
+		r := httptest.NewRequest(method, "http://"+local+"/api/"+action, strings.NewReader(body))
+		r.RemoteAddr = net.JoinHostPort(remote, "32000")
+		r.Header.Set("X-SL1-Request", "1")
+		r.Header.Set("Content-Type", "application/json")
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(local), Port: 80}))
+		w := httptest.NewRecorder()
+		serve(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s via USB=%v got %d, want %d: %s", method, action, viaUSB, w.Code, status, w.Body.String())
+		}
+		return w.Body.String()
+	}
+
+	if got := request(false, "security", "", 200); !strings.Contains(got, `"web":"any"`) || !strings.Contains(got, `"editable":false`) {
+		t.Fatal(got)
+	}
+	request(false, "security", "{\"web\":\"usb\"}", 403)
+	request(false, "set-auth", "{\"Name\":\"wifi\",\"Password\":\"test-passphrase\"}", 403)
+	request(true, "set-auth", "{\"Name\":\"wifi\",\"Password\":\"test-passphrase\"}", 200)
+	request(false, "security", "", 401)
+	request(true, "security", "{\"web\":\"usb\"}", 200)
+	request(false, "session", "", 403)
+	request(true, "security", "", 200)
+	request(true, "security", `{"web":"any"}`, 200)
+	if got := request(false, "session", "", 200); !strings.Contains(got, `"listen":"any"`) || !strings.Contains(got, `"need_login":true`) {
+		t.Fatal(got)
+	}
+}
