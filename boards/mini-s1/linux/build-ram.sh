@@ -27,6 +27,7 @@ if [ "$rootfs" = --recovery ]; then
 	cat >> "$config" <<'KCONFIG'
 CONFIG_NET=y
 CONFIG_UNIX=y
+CONFIG_COMPAT_32BIT_TIME=y
 CONFIG_PACKET=y
 CONFIG_INET=y
 CONFIG_NETDEVICES=y
@@ -37,7 +38,7 @@ CONFIG_RD_GZIP=y
 CONFIG_HIGH_RES_TIMERS=y
 KCONFIG
 	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$2" >> "$config"
-	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET PACKET HIGH_RES_TIMERS RD_GZIP"
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET PACKET COMPAT_32BIT_TIME HIGH_RES_TIMERS RD_GZIP"
 elif [ -n "$rootfs" ]; then
 	# Keep the diagnostics image as a separate target with the legacy serial gadget.
 	config=/work/buildroot-ram.config
