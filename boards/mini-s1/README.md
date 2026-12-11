@@ -115,7 +115,9 @@ make BOARD=mini-s1 nand-images
 
 首次安装计划经 Micro-USB BootROM 启动独立维护环境，检查分区几何和坏块，备份原厂卷后更新现有 `system` UBI 卷，再向 `kernel` 写入跳过坏块的 uImage。两份载荷通过读回校验后，用原厂 SPL 做 NAND 冷启动测试。`uboot`、`nv`、原厂 `recovery` 和 `userdata` 留作首次安装时的恢复基础。维护镜像的 NAND 擦写、原厂 SPL 冷启动及还原路径仍待实机验证。
 
-原厂备份的 SHA-256 清单校验通过。离线读取旧 `system` 快照时，UBIFS 索引遍历在 LEB 431 报错。首次覆盖前需要在独立维护环境中重新读取原厂卷并验证可还原的备份。
+2026-12-11 从 BootROM 启动只读维护镜像，重新备份原厂 `system` 逻辑卷。完整备份为 73,773,056 字节，传输分段与设备端 SHA-256 一致，读取前后不可纠正 ECC 计数均为零。备份和校验清单位于本地 `out/mini-s1/stock-backups/bootrom.5TjMHdjf/`。
+
+离线解析原厂 UBIFS 在 LEB 431 报错。在 QEMU 的 74 MiB 模拟 NAND 分区中，把同一份备份写入 581 LEB 的 `system` 卷后，读回 SHA-256 一致。Linux 成功只读挂载并读完 1,888 个普通文件，随后以读写模式挂载并完成 UBIFS 日志恢复。自制 `system.ubifs` 也通过同样的虚拟写入、回读及挂载验证，共读取 251 个普通文件。真机 NAND 安装和冷启动仍待操作。
 
 网页升级沿用 CMCC-S1 的上传、Ed25519 验签、重启与恢复环境写入流程。MINI-S1 的包需要独立的机型标识、镜像大小和格式检查。先检查 `userdata` 的可用空间，再将完整包持久化到 UBI `user_data` 卷。独立 recovery 重新验签并流式更新 `system` 与 `kernel`，通过回读后清除升级请求。MINI-S1 的原厂 SPL 读取 `nv` 字段和 SoC 重启标记，需要验证热重启进入 recovery，以及写入中断后冷上电能否继续恢复。现有分区只提供一套正常系统。
 
