@@ -148,3 +148,9 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 实测使用与 SL1 清单逐项匹配的引擎及资源，在 MIPS32 上通过 QEMU 7.2 启动。空输入的初始化耗时 2.42 秒，处理 4.096 秒 PCM 的总耗时为 17.20 秒。当前固件未启用常驻唤醒。日志见 `out/mini-s1/voice-port/wake-runtime/sl1-exact-timing.log`。
 
 单独构建的 MIPS32 glibc 语音服务已在 MINI-S1 启动，读取四路 16 kHz PCM，完成 ESPHome Hello 应答和 Sendspin 握手。HA 对话和 Music Assistant 投播仍待实测。测试服务在内存中运行，正式固件仍使用 musl。日志位于 `out/mini-s1/voice-port/ha/`。
+
+## CPU 时钟与 MXU2
+
+原厂 SPL 将 APLL 设为 1.44 GHz，MPLL 设为 1.20 GHz。CPU 时钟选用 APLL，分频系数为 1。沿用原厂 SPL 初始化的 RAM 内核通过时钟框架读到 1,440,000,000 Hz。当前 NAND 固件沿用开机时钟，内核配置未启用 CPUFreq。
+
+使用相同测试向量验证 MXU2。当前 NAND 内核的用户态探针收到 `SIGILL`。RAM 诊断内核在启用 COP2 后执行四个 32 位元素的向量加法，结果为 `11 20 -30 40`，与标量计算一致。原厂内核注册了 COP2 异常处理并保存、恢复向量寄存器。RAM 测试只在内核中执行指令，用户态 MXU2 支持需移植这些处理。实机记录位于 `out/mini-s1/voice-port/xburst/`。 [MXU2 工具链及内核说明](https://github.com/gtxaspec/ingenic-mxu/tree/dcb176495d2858073f5d95c7848bc3b996b5e9c5#kernel-requirements)
