@@ -113,11 +113,13 @@ make BOARD=mini-s1 nand-images
 
 `out/mini-s1/nand-candidate/` 包含 `minis1-nand.uImage`、`system.ubifs` 和 SHA-256 清单。内核以原厂 legacy uImage 格式封装，加载与入口地址均为 `0x81f00000`，附带 MINI-S1 设备树。Linux 从 `system` MTD 上的同名 UBI 卷挂载 UBIFS。根文件系统采用 2,048 字节最小 I/O 单元和 126,976 字节 LEB。候选内核的 MTD 分区保持只读，设置仍保存在 RAM。
 
-首次安装计划经 Micro-USB BootROM 启动独立维护环境，检查分区几何和坏块，备份原厂卷后更新现有 `system` UBI 卷，再向 `kernel` 写入跳过坏块的 uImage。两份载荷通过读回校验后，用原厂 SPL 做 NAND 冷启动测试。`uboot`、`nv`、原厂 `recovery` 和 `userdata` 留作首次安装时的恢复基础。维护镜像的 NAND 擦写、原厂 SPL 冷启动及还原路径仍待实机验证。
+首次安装通过 Micro-USB BootROM 启动独立 RAM 维护环境，仅为 `kernel` 和 `system` 开启 MTD 写权限。核对分区几何、原厂引导和原厂内核后，在 `kernel` 末尾的空白擦除块完成单页写入、读回和恢复擦除测试。随后更新现有 `system` UBI 卷，再向 `kernel` 写入跳过坏块的 uImage。实机两份载荷读回均与构建产物一致。
 
 2026-12-11 从 BootROM 启动只读维护镜像，重新备份原厂 `system` 逻辑卷。完整备份为 73,773,056 字节，传输分段与设备端 SHA-256 一致，读取前后不可纠正 ECC 计数均为零。备份和校验清单位于本地 `out/mini-s1/stock-backups/bootrom.5TjMHdjf/`。
 
-离线解析原厂 UBIFS 在 LEB 431 报错。在 QEMU 的 74 MiB 模拟 NAND 分区中，把同一份备份写入 581 LEB 的 `system` 卷后，读回 SHA-256 一致。Linux 成功只读挂载并读完 1,888 个普通文件，随后以读写模式挂载并完成 UBIFS 日志恢复。自制 `system.ubifs` 也通过同样的虚拟写入、回读及挂载验证，共读取 251 个普通文件。真机 NAND 安装和冷启动仍待操作。
+离线解析原厂 UBIFS 在 LEB 431 报错。在 QEMU 的 74 MiB 模拟 NAND 分区中，把同一份备份写入 581 LEB 的 `system` 卷后，读回 SHA-256 一致。Linux 成功只读挂载并读完 1,888 个普通文件，随后以读写模式挂载并完成 UBIFS 日志恢复。自制 `system.ubifs` 也通过同样的虚拟写入、回读及挂载验证，共读取 251 个普通文件。
+
+2026-12-11 实机正常断电上电后，原厂 SPL 从 NAND 启动 Linux 7.3.8，并从 `ubi0:system` 挂载 UBIFS 根文件系统。内核约第 12 秒完成 MTD 分区探测，第 24 秒完成 UBI 扫描，第 27 秒启动 `/sbin/init`，第 38 秒建立 USB 管理接口。Mac 通过 DHCP 获得 `192.168.78.2`，管理页和 Wi-Fi 扫描通过检查。蓝牙控制器在根文件系统挂载前请求固件，冷启动日志报文件未找到。设置仍保存在 RAM。实机日志位于 `out/mini-s1/first-install/`。
 
 网页升级沿用 CMCC-S1 的上传、Ed25519 验签、重启与恢复环境写入流程。MINI-S1 的包需要独立的机型标识、镜像大小和格式检查。先检查 `userdata` 的可用空间，再将完整包持久化到 UBI `user_data` 卷。独立 recovery 重新验签并流式更新 `system` 与 `kernel`，通过回读后清除升级请求。MINI-S1 的原厂 SPL 读取 `nv` 字段和 SoC 重启标记，需要验证热重启进入 recovery，以及写入中断后冷上电能否继续恢复。现有分区只提供一套正常系统。
 
