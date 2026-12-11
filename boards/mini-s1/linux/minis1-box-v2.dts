@@ -34,8 +34,8 @@
 		clocks = <&cgu X1830_CLK_AIC>, <&cgu X1830_CLK_I2S>;
 		clock-names = "aic", "i2s";
 		assigned-clocks = <&cgu X1830_CLK_I2S>;
-		/* Audio codec supplies its own serial clocks. DMIC uses this divider. */
-		assigned-clock-rates = <12000000>;
+		/* The AIC and DMIC share the board's audio clock divider. */
+		assigned-clock-rates = <12288000>;
 		dmas = <&pdma X1830_DMA_I2S0_TX 0xffffffff>,
 		       <&pdma X1830_DMA_I2S0_RX 0xffffffff>;
 		dma-names = "tx", "rx";
