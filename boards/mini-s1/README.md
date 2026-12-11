@@ -127,7 +127,9 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 
 同日将 `23ddde8` 构建的新版 `minis1-nand.uImage` 写入测试机的 `kernel` 分区，读回 SHA-256 为 `7816881469275d94f6c2bbab0858dfb10ccf0f5366e5ad832763362ce0078d28`，与写入镜像一致。正常断电上电后，原厂 SPL 从 NAND 加载新版内核。UBI 在内核第 4.01 秒完成挂接，USB 在第 7.41 秒枚举，管理页返回 HTTP 200，`hci0` 为 `UP RUNNING`。烧录和冷启动日志位于 `out/mini-s1/boot-optimization/nand-install/`。
 
-`make BOARD=mini-s1 web-upgrade` 额外生成 `recovery/minis1-recovery.uImage` 和 `nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz`。网页升级沿用 `#system` 的上传和 Ed25519 验签流程。空间足够时，签名包保存在 `userdata`。完整功能包约 35 MiB，测试机 `userdata` 实际剩余约 12.4 MiB。此时在网页确认后，通过 Micro‑USB 打开 `http://192.168.78.1/`，在 Recovery 重新上传同一个包。Recovery 会暂存在内存，复验后写入 `system` 和 `kernel`，两项回读通过后清除启动请求。实机已通过 RAM 启动 Recovery、只读挂载 `userdata`、USB 传输完整包和设备端验签。NAND 上的 Recovery 入口和完整写入仍需实机验证。现有分区只提供一套正常系统。
+`make BOARD=mini-s1 web-upgrade` 额外生成 `recovery/minis1-recovery.uImage` 和 `nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz`。网页升级沿用 `#system` 的上传和 Ed25519 验签流程。空间足够时，签名包保存在 `userdata`。完整功能包约 35 MiB，测试机 `userdata` 实际剩余约 12.4 MiB。此时在网页确认后，通过 Micro‑USB 打开 `http://192.168.78.1/`，在 Recovery 重新上传同一个包。Recovery 会暂存在内存，复验后写入 `system` 和 `kernel`，两项回读通过后清除启动请求。现有分区只提供一套正常系统。
+
+2026-12-11 将启用 `CONFIG_COMPAT_32BIT_TIME` 的 `b2ea0bf` Recovery 写入并回读。实机分别用 `ae63701` 和 `a08fcf7` 验证了从 `#system` 进入 NAND Recovery、经 Micro‑USB 上传、两分区写入回读以及自动启动正常系统。`a08fcf7` 启动后，`/api/firmware-status` 报告 `bootMode=nand`、`settingsPersistent=true`，DLNA 无需手动启动。日志位于 `out/mini-s1/shared-services/a08fcf7/verification/`。
 
 ## 原厂系统上的用户态验证
 
