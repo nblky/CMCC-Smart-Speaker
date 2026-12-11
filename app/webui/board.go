@@ -290,9 +290,11 @@ func stationDetails() map[string]any {
 	link := radioState()
 	_, saved := stationProfile()
 	mac := ""
+	interfaceUp := false
 	ipv4, ipv6 := []string{}, []string{}
 	if iface, err := net.InterfaceByName("wlan0"); err == nil {
 		mac = strings.ToUpper(iface.HardwareAddr.String())
+		interfaceUp = iface.Flags&net.FlagUp != 0
 		addrs, _ := iface.Addrs()
 		for _, addr := range addrs {
 			ip, _, err := net.ParseCIDR(addr.String())
@@ -307,7 +309,9 @@ func stationDetails() map[string]any {
 		}
 	}
 	soft := read(wlanSwitchPath())
-	return map[string]any{"link": link, "saved": saved, "mac": mac, "ipv4": ipv4, "ipv6": ipv6, "controllable": soft == "0" || soft == "1", "enabled": soft == "0"}
+	controllable := soft == "0" || soft == "1"
+	enabled := soft == "0" || !controllable && interfaceUp
+	return map[string]any{"link": link, "saved": saved, "mac": mac, "ipv4": ipv4, "ipv6": ipv6, "controllable": controllable, "enabled": enabled}
 }
 
 func setStationRadio(on bool) error {
