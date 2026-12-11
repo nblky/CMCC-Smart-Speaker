@@ -223,15 +223,8 @@ func discreteKey(pressed map[uint16]time.Duration, event s1KeyEvent) uint16 {
 
 func handleSpeakerKey(code uint16) {
 	var err error
-	if model == "MINI-S1" {
-		if !usesSharedVolume() {
-			return
-		}
-		switch code {
-		case s1KeyVolumeUp, s1KeyVolumeDown, s1KeyPlayPause, s1KeyMicMute:
-		default:
-			return // The voice and provisioning controls require separate board adapters.
-		}
+	if model == "MINI-S1" && !usesSharedVolume() {
+		return
 	}
 	if model == "CMCC-SL1" {
 		switch code {
@@ -264,7 +257,11 @@ func handleSpeakerKey(code uint16) {
 	case s1KeyPlayPause:
 		toggleReceiverPlayback()
 	case s1KeyPhone:
-		err = sendS1VoiceControl("CMCC_WAKE")
+		if model == "MINI-S1" {
+			triggerMiniWake(true)
+		} else {
+			err = sendS1VoiceControl("CMCC_WAKE")
+		}
 	case s1KeyPlayPause | s1KeyHoldFlag:
 		err = toggleS1BluetoothPower()
 	case speakerKeyProvision:

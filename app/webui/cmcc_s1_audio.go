@@ -191,6 +191,9 @@ func changeS1Audio(action string, value int, expectedRevision *uint64) error {
 		}
 		if action == "volume-step" {
 			showS1VolumeRing(state.audibleStep())
+			if model == "MINI-S1" {
+				playS1Prompt(s1VolumePrompt)
+			}
 		}
 		return nil
 	}
@@ -355,7 +358,7 @@ func startS1Prompts(directory string) {
 
 func playS1PromptFile(directory, name string) {
 	pcm := "cmcc_prompt"
-	if name == s1VolumePrompt {
+	if name == s1VolumePrompt && model != "MINI-S1" {
 		pcm = "cmcc_speaker"
 	}
 	if model == "MINI-S1" {

@@ -1391,8 +1391,8 @@ if (sharedFirmware) {
     }
   }
 }
-if (sharedVoice) {
-  const usbAddress = s1Speaker ? "192.168.78.1" : "192.168.77.1";
+if (sharedVoice || miniS1Speaker) {
+  const usbAddress = s1Speaker || miniS1Speaker ? "192.168.78.1" : "192.168.77.1";
   if (location.hostname === usbAddress) {
     STRINGS.en["wf.provision"] = "Open Wi-Fi setup";
     STRINGS.zh["wf.provision"] = "开启配网模式";
@@ -1417,6 +1417,8 @@ if (sharedVoice) {
     };
     $("wifi-other").after(setup);
   }
+}
+if (sharedVoice) {
   const smartHome = $("view-home");
   const previousHomeCards = smartHome.querySelector(".cols");
   previousHomeCards.hidden = true;

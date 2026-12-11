@@ -38,7 +38,7 @@ esac
 [ -e /run/sl1-settings-ready ]
 [ ! -e "$state/ready" ] || exit 0
 ssid=$(/opt/sl1-web/default-receiver-name)
-case "$ssid" in S1-Souds-????) ;; *) exit 1 ;; esac
+case "$ssid" in S1-Souds-????|MINI-S1-Souds-????) ;; *) exit 1 ;; esac
 trap 'resume_station' EXIT
 /opt/sl1-web/dhcp-client stop
 if wpa_cli -i wlan0 ping 2>/dev/null | grep -qx PONG; then

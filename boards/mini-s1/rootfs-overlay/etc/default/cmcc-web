@@ -1,7 +1,7 @@
 export CMCC_MODEL=MINI-S1
 export CMCC_USB_IP=192.168.78.1
 export CMCC_USB_PEER=192.168.78.2
-export CMCC_WEB_ADDR="$CMCC_USB_IP:80"
+export CMCC_WEB_ADDR="0.0.0.0:80"
 export CMCC_DLNA_ADDR_FILE=/run/cmcc-dlna/address
 export CMCC_DLNA_DEFAULT=on
 export CMCC_DLNA_START_TIMEOUT=30

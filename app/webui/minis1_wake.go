@@ -66,6 +66,21 @@ func miniWakePhase() string {
 	return miniWakePhaseLocked()
 }
 
+func triggerMiniWake(manual bool) {
+	now := time.Now()
+	miniWake.Lock()
+	ready := !miniWake.muted && now.Sub(miniWake.lastFrame) <= 2*time.Second
+	accepted := ready && (manual || (!miniWake.promptPlaying && !now.Before(miniWake.promptTail) &&
+		now.Sub(miniWake.lastWake) >= 2*time.Second))
+	if accepted {
+		miniWake.lastWake = now
+	}
+	miniWake.Unlock()
+	if accepted {
+		playS1Prompt(s1WakePrompt)
+	}
+}
+
 func followMiniWake() {
 	if !exists(miniWakeRoot + "/listen") {
 		return
@@ -123,24 +138,15 @@ func runMiniWake(ctx context.Context) error {
 	}
 	scanner := bufio.NewScanner(events)
 	for scanner.Scan() {
-		event := scanner.Text()
-		now := time.Now()
-		miniWake.Lock()
-		accepted := false
-		if !miniWake.muted {
-			switch event {
-			case "frame":
-				miniWake.lastFrame = now
-			case "wake":
-				if !miniWake.promptPlaying && !now.Before(miniWake.promptTail) && now.Sub(miniWake.lastWake) >= 2*time.Second {
-					miniWake.lastWake = now
-					accepted = true
-				}
+		switch scanner.Text() {
+		case "frame":
+			miniWake.Lock()
+			if !miniWake.muted {
+				miniWake.lastFrame = time.Now()
 			}
-		}
-		miniWake.Unlock()
-		if accepted {
-			playS1Prompt(s1WakePrompt)
+			miniWake.Unlock()
+		case "wake":
+			triggerMiniWake(false)
 		}
 	}
 	cancel()

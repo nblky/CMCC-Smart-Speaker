@@ -29,7 +29,7 @@ var s1Provision struct {
 
 func provisionS1AtBoot() {
 	nand := s1upgrade.KernelOption("root=ubi0:rootfs") || (model == "CMCC-SL1" && s1upgrade.KernelOption("root=/dev/ubiblock0_0"))
-	if configDir != "/run/sl1-config" || !nand {
+	if configDir != "/run/sl1-config" || !(nand || (model == "MINI-S1" && s1upgrade.KernelOption("root=ubi0:system"))) {
 		return
 	}
 	profile := filepath.Join(configDir, "wpa.conf")
@@ -61,7 +61,7 @@ func setupClient(r *http.Request) bool {
 // The AP and station share one radio. Restore the AP if joining the new
 // network fails, including when submission came over the USB cable.
 func boardSetupProgram() string {
-	if model == "CMCC-S1" {
+	if model == "CMCC-S1" || model == "MINI-S1" {
 		return s1SetupProgram
 	}
 	return setupProgram

@@ -15,10 +15,10 @@
     "original_path": "/duer/appresources/volume.pcm",
     "original_sha256": "4dc4bd8af3e2592d27b4bd671d461002f1b6d9e8a5d43b7ac8ca2e9773a7704d",
     "gain_db": -15.83,
-    "sha256": "3799431f9e828fb556f57c1b0f1de35416328248de970da38d3aed87bd7ec7f4",
-    "pcm_format": "S16_LE mono interpreted at 16 kHz",
+    "sha256": "41e0f9850e2d1adb2c9c3a0afc302fba13a92ada056d1715d875dba99f49cc3b",
+    "pcm_format": "S16_LE mono, 16 kHz",
     "silence_padding_ms": {
-      "before": 100,
+      "before": 460,
       "after": 150
     }
   },
@@ -26,13 +26,19 @@
     "original_path": "/duer/appresources/mic_close.mp3",
     "original_sha256": "2f5788ccc16e47c11fab265e29df55e79224c490932588e0114b272e148cbdb6",
     "gain_db": -12.71,
-    "sha256": "9ddd6af87063d7df1d6efbe01e2874bc9a3bdde15b6550ae620b26fe4115f38e"
+    "sha256": "913cdc1e3dc84896c95edb9b85c9059bbc64dc4968d3d605a188d35421d1e170",
+    "silence_padding_ms": {
+      "before": 360
+    }
   },
   "cancel_sleep.wav": {
     "original_path": "/duer/appresources/mic_open.mp3",
     "original_sha256": "a261bb73b9c5e1591d148ce62ee93632cfeb3e82ffa76c86c083ce3867b13293",
     "gain_db": -12.71,
-    "sha256": "3ff80ed254e1fa383a477707a399dcdf421b2e4a2c332b047d87981b31897171"
+    "sha256": "175d62286692183a42542c0988ac700b5d598097f3d548b80f3fc63d6276a9d0",
+    "silence_padding_ms": {
+      "before": 360
+    }
   },
   "bluetooth_opened.wav": {
     "original_path": "/duer/appresources/open_bluetooth.mp3",

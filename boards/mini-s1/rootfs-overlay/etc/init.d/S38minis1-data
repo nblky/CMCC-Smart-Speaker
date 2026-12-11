@@ -35,9 +35,20 @@ start() {
     fi
     mkdir -p "$data" "$settings"
     mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$ubi:user_data" "$data" || return 1
-    if [ -L "$data/cmcc-mini-s1" ] || [ -L "$data/cmcc-mini-s1/settings" ] ||
-        ! mkdir -p "$data/cmcc-mini-s1/settings" ||
-        ! mount --bind "$data/cmcc-mini-s1/settings" "$settings"; then
+    board_data=$data/cmcc-mini-s1
+    config=$board_data/settings
+    if [ -L "$board_data" ] || [ -L "$config" ]; then
+        umount "$data"
+        return 1
+    fi
+    if [ -f "$board_data/factory-reset" ]; then
+        if ! rm -rf -- "$config" || ! mkdir -m 0700 "$config" ||
+            ! sync || ! unlink "$board_data/factory-reset" || ! sync; then
+            umount "$data"
+            return 1
+        fi
+    fi
+    if ! mkdir -p "$config" || ! mount --bind "$config" "$settings"; then
         umount "$data"
         return 1
     fi

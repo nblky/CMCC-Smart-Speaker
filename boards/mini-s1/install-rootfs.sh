@@ -2,6 +2,10 @@
 set -eu
 
 firmware_source="$(dirname "$0")/../cmcc-s1/rootfs-overlay"
+provision=opt/sl1-web/s1-provision-ap
+install -D -m 0755 "$firmware_source/$provision" "$1/$provision"
+# The provisioning script starts dnsmasq only on the setup AP.
+rm -f "$1/etc/init.d/S80dnsmasq"
 license=usr/share/licenses/rtw8723d/LICENCE.rtlwifi_firmware.txt
 install -D -m 0644 "$firmware_source/$license" "$1/$license"
 

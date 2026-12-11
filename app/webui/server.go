@@ -401,8 +401,12 @@ func scanWifi() ([]map[string]any, error) {
 	return rows, nil
 }
 func serve(w http.ResponseWriter, r *http.Request) {
-	if sharedVoiceBoard() && setupClient(r) {
+	if sharedLightBoard() && setupClient(r) {
 		serveS1Provision(w, r)
+		return
+	}
+	if model == "MINI-S1" && !usbClient(r) {
+		fail(w, 403, "open the USB management address")
 		return
 	}
 	host := r.Host
@@ -855,7 +859,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			err = os.WriteFile("/run/sl1-web/bt-name", []byte(in.Name), 0600)
 		}
 	case "wifi-provision":
-		if !sharedVoiceBoard() || !usbClient(r) {
+		if !sharedLightBoard() || !usbClient(r) {
 			fail(w, 403, "open the USB management address to start provisioning")
 			return
 		}
@@ -889,9 +893,6 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
-		if model == "MINI-S1" {
-			playS1Prompt("net_connecting")
-		}
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
 			if sharedVoiceBoard() {
@@ -1020,6 +1021,7 @@ func main() {
 			go followS1BluetoothConnections()
 			go followS1BluetoothVolume()
 		}
+		go provisionS1AtBoot()
 		go followSpeakerLights()
 		go followS1ReceiverPlayback()
 		go listenSpeakerKeys()

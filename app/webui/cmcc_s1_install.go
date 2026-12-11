@@ -196,8 +196,11 @@ func requestSpeakerFactoryReset() error {
 		return errors.New("persistent settings unavailable")
 	}
 	dir, marker := "/run/cmcc-s1-data", "factory-reset"
-	if model == "CMCC-SL1" {
+	switch model {
+	case "CMCC-SL1":
 		dir, marker = "/mnt/sl1-userdata", ".cmcc-sl1-factory-reset"
+	case "MINI-S1":
+		dir, marker = filepath.Join(s1upgrade.MiniS1Data, "cmcc-mini-s1"), "factory-reset"
 	}
 	if err := saveSettingAt(dir, marker, []byte("pending\n")); err != nil {
 		return err
