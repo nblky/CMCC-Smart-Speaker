@@ -14,7 +14,7 @@
 
 	chosen {
 		stdout-path = "serial1:115200n8";
-		bootargs = "console=ttyS1,115200n8 earlycon clk_ignore_unused rdinit=/init";
+		bootargs = "console=ttyS1,115200n8 console=ttyGS0,115200n8 earlycon clk_ignore_unused rdinit=/init";
 	};
 
 	memory@0 {
