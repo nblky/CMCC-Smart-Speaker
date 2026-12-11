@@ -30,7 +30,7 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 - 2026-12-11 的 Micro-USB ID 与 GND 测试中，MINI-S1 在 09:41:50 以 `a108:c309` 枚举。BootROM 的只读 `VR_GET_CPU_INFO` 请求返回八个字节 `54 20 33 20 30 20 56 20`。小板 ID 信号到主板启动选择信号的实际接法待测。
 - 原厂 SPL 在文件偏移 `0x0af0` 调用 DDR 初始化，随后在 `0x0ba4` 进入 NAND 启动路径。USB 下载的第一阶段可参考原厂板级参数，初始化 DDR 后将控制权交回 BootROM。先用 USB 检查 DDR 读回，再加载内核到 RAM。启动成功后，Mac 应出现 `/dev/cu.usbmodem*`，可通过 `uname -r` 和 `dmesg` 核对版本和启动日志。
 
-已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。真机已两次通过 BootROM 从 RAM 启动 7.3.8。Mac 识别出 Linux USB CDC ACM，第二轮收到诊断 init 的输出。诊断 shell 修正后的完整日志待再次冷启动确认。
+已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。2026-12-11 在真机上冷启动到 BootROM，经 DDR 和镜像读回校验后从 RAM 启动。Mac 通过 `/dev/cu.usbmodem21201` 的诊断 shell 确认 `uname -r` 为 `7.3.8`，读取了设备树型号和完整 `dmesg`。本地日志位于 `out/mini-s1/usb-boot/kernel-validation.log`。
 
 ## 从 Mac 启动 RAM 镜像
 
