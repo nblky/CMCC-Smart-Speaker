@@ -85,5 +85,14 @@
   "bluetooth_pairing.wav": {
     "source": "Shared synthesized Bluetooth pairing chime",
     "sha256": "fff6f36ecf27111d4a0abbf362e99d92bfa3c82330f0d27a80b9a35021570b2b"
+  },
+  "net_config_mode.wav": {
+    "original_path": "/duer/appresources/ble_network_config.mp3",
+    "original_sha256": "e5bb112ef6f6be139b2ac9cf5fbece53cace738680f208e66afdb74c0d784f2f",
+    "gain_db": -8.21,
+    "sha256": "e2ba400b6d09283828a63cdd5e329a46288f69bf741e3ee1a26bc4ba168e7067",
+    "silence_padding_ms": {
+      "before": 360
+    }
   }
 }
