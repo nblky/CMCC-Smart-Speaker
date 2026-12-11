@@ -141,6 +141,10 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 
 2026-12-11 四路数字麦通过 X1830 DMIC 和 PDMA 接入 ALSA `hw:0,1`，输出为 16 kHz 四声道 S16_LE。实机 RAM 启动后，保持 `cmcc_speaker` 的 48 kHz 播放 PCM 打开，四路均采满 16,000 个样本且持续变化。日志在 `out/mini-s1/voice-port/dmic/concurrent-audio.log`。拾音孔与通道的物理方位仍待标定。MINI-S1 已在 Buildroot 启用共用 BlueALSA A2DP 服务。
 
-`03af74a` 已通过网页升级写入 NAND。重启后 BlueZ 广播 Audio Sink，BlueALSA 4.3.1 在 `hci0` 注册 SBC 接收端，音量状态目录位于 `userdata`。手机投播和 AVRCP 双向音量仍待验证。升级和服务日志分别见 `out/mini-s1/voice-port/03af74a/ota.log` 和 `a2dp-service.log`。
+`3413143` 将 X1830 编解码器的模拟上电序列接为 ADC 和 DAC 的共享供电。本地播放和蓝牙播放此前只有底噪，开启模拟采集的供电后才有正常输出。修正后的 NAND 固件在模拟采集关闭时分别通过直连 PCM 和 `cmcc_speaker` 播放 997 Hz，四路数字麦均采到信号，手机也确认蓝牙音乐清晰。测试日志位于 `out/mini-s1/voice-port/codec-power/`。
 
-用 QEMU 7.2 在 MINI-S1 上运行 S1 的 ARM32 唤醒引擎，两份原厂模型均校验并加载成功。实机处理 10.24 秒 PCM 耗时 32.05 秒，包含模型初始化。该测试用于评估兼容性，未启用常驻唤醒。日志见 `out/mini-s1/voice-port/wake-runtime/device-benchmark.log`。
+`862f6d2` 接入共用 AVRCP 补丁和音量同步任务。签名升级通过 NAND 写入、回读及重启，实体音量键已能带动手机音量条。升级包和日志位于 `out/mini-s1/voice-port/avrcp/`。
+
+SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 实测使用与 SL1 清单逐项匹配的引擎及资源，在 MIPS32 上通过 QEMU 7.2 启动。空输入的初始化耗时 2.42 秒，处理 4.096 秒 PCM 的总耗时为 17.20 秒。当前固件未启用常驻唤醒。日志见 `out/mini-s1/voice-port/wake-runtime/sl1-exact-timing.log`。
+
+单独构建的 MIPS32 glibc 语音服务已在 MINI-S1 启动，读取四路 16 kHz PCM，完成 ESPHome Hello 应答和 Sendspin 握手。HA 对话和 Music Assistant 投播仍待实测。测试服务在内存中运行，正式固件仍使用 musl。日志位于 `out/mini-s1/voice-port/ha/`。
