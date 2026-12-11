@@ -87,6 +87,9 @@ func sendS1VoiceControl(message string) error {
 }
 
 func s1VoicePhase() string {
+	if model == "MINI-S1" {
+		return miniWakePhase()
+	}
 	phase := read("/run/cmcc-ha-data/voice-state")
 	switch phase {
 	case "idle", "listening", "thinking", "speaking", "error":
@@ -114,6 +117,9 @@ func s1RecentVoiceDirection(now time.Time) *float64 {
 }
 
 func s1VoiceStatus() map[string]any {
+	if model == "MINI-S1" {
+		return miniVoiceStatus()
+	}
 	phase := s1VoicePhase()
 	audio, _ := s1Snapshot()
 	if (audio.MicMuted || exists("/run/sl1-mic-muted")) && phase != "offline" {

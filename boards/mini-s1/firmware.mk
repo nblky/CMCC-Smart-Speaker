@@ -26,7 +26,13 @@ $(MINIS1_PUBLIC_KEY):
 	mkdir -p "$(dir $(abspath $(MINIS1_KEY_DIR)))"
 	cd app/webui && go run ./cmd/cmcc-s1-upgrade keygen "$(abspath $(MINIS1_KEY_DIR))"
 
-rootfs: rootfs-builder radio-sources $(MINIS1_PUBLIC_KEY)
+.PHONY: factory-wake
+factory-wake: kernel-builder
+	mkdir -p "$(OUTPUT)/rootfs"
+	docker run --rm --platform linux/arm64 --network none -v "$(CURDIR):/project:ro" \
+		-v "$(CURDIR)/$(OUTPUT)/rootfs:/out" $(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/wake/build.sh
+
+rootfs: rootfs-builder radio-sources factory-wake $(MINIS1_PUBLIC_KEY)
 	./tools/fetch-sources.sh buildroot
 	mkdir -p "$(OUTPUT)/rootfs" "$(DOWNLOADS)"
 	docker run --rm --platform linux/amd64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \

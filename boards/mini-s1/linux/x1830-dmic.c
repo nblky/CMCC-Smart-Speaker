@@ -10,10 +10,14 @@
 #include <sound/soc.h>
 
 #define DMIC_CR0		0x00
+#define DMIC_GCR		0x04
 #define DMIC_IMR		0x08
 #define DMIC_ICR		0x0c
 #define DMIC_DATA		0x30
 #define DMIC_FIFO_CONTROL	0x34
+
+/* Factory mic.ini specifies 27 dB. Each digital gain step is 3 dB. */
+#define MINIS1_DMIC_GAIN	(27 / 3)
 
 #define DMIC_RESET		BIT(31)
 #define DMIC_FOUR_CHANNELS	(3 << 16)
@@ -56,12 +60,17 @@ static int x1830_dmic_prepare(struct snd_pcm_substream *stream,
 {
 	struct x1830_dmic *dmic = snd_soc_dai_get_drvdata(dai);
 	u32 status;
+	int ret;
 
 	writel(DMIC_INTERRUPTS, dmic->base + DMIC_IMR);
 	writel(DMIC_INTERRUPTS, dmic->base + DMIC_ICR);
 	writel(DMIC_NORMAL_CAPTURE | DMIC_RESET, dmic->base + DMIC_CR0);
-	return readl_poll_timeout(dmic->base + DMIC_CR0, status,
-				  !(status & DMIC_RESET), 10, 20000);
+	ret = readl_poll_timeout(dmic->base + DMIC_CR0, status,
+				 !(status & DMIC_RESET), 10, 20000);
+	if (ret)
+		return ret;
+	writel(MINIS1_DMIC_GAIN, dmic->base + DMIC_GCR);
+	return 0;
 }
 
 static int x1830_dmic_trigger(struct snd_pcm_substream *stream, int cmd,

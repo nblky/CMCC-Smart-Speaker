@@ -228,7 +228,7 @@ func handleSpeakerKey(code uint16) {
 			return
 		}
 		switch code {
-		case s1KeyVolumeUp, s1KeyVolumeDown, s1KeyPlayPause:
+		case s1KeyVolumeUp, s1KeyVolumeDown, s1KeyPlayPause, s1KeyMicMute:
 		default:
 			return // The voice and provisioning controls require separate board adapters.
 		}

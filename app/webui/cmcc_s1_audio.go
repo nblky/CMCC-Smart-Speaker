@@ -121,6 +121,10 @@ func s1ApplyVolume(s s1AudioState) error {
 }
 
 func s1ApplyMic(muted bool) error {
+	if model == "MINI-S1" {
+		muteMiniWake(muted)
+		return nil
+	}
 	value := "1"
 	if muted {
 		value = "0"

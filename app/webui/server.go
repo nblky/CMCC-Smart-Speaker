@@ -473,7 +473,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if action == "voice" && r.Method == "GET" && sharedVoiceBoard() {
+	if action == "voice" && r.Method == "GET" && (sharedVoiceBoard() || model == "MINI-S1") {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -676,7 +676,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if (usesSharedVolume() && (action == "volume" || action == "volume-percent" || action == "media-mute")) ||
-			(model == "CMCC-S1" && action == "mic") {
+			((model == "CMCC-S1" || model == "MINI-S1") && action == "mic") {
 			if action == "mic" && *in.Value == 2 {
 				fail(w, 400, "expected 0 or 1")
 				return
@@ -992,6 +992,8 @@ func main() {
 		loadS1Ring()
 		if usesSharedVolume() {
 			loadSharedVolume()
+			muteMiniWake(s1Audio.MicMuted)
+			go followMiniWake()
 			go listenS1Volume()
 			go followS1AirPlayVolume()
 			go followS1BluetoothVolume()

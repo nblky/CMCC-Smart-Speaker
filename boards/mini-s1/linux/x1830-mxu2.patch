@@ -1,0 +1,251 @@
+--- a/arch/mips/ingenic/Kconfig
++++ b/arch/mips/ingenic/Kconfig
+@@ -71,6 +71,10 @@
+ 	select SYS_HAS_CPU_MIPS32_R2
+ 	select SYS_SUPPORTS_HIGHMEM
+ 
++config X1830_MXU2
++	bool "X1830 MXU2 userspace context"
++	depends on MACH_X1830
++
+ config MACH_X1830
+ 	bool
+ 	select MIPS_CPU_SCACHE
+--- a/arch/mips/include/asm/processor.h
++++ b/arch/mips/include/asm/processor.h
+@@ -226,6 +226,13 @@
+ /*
+  * If you change thread_struct remember to change the #defines below too!
+  */
++#ifdef CONFIG_X1830_MXU2
++struct x1830_mxu2_state {
++	u32 vectors[32][4] __aligned(16);
++	u32 control;
++};
++#endif
++
+ struct thread_struct {
+ 	/* Saved main processor registers. */
+ 	unsigned long reg16;
+@@ -269,6 +276,10 @@
+ 	CONFIG_CAVIUM_OCTEON_CVMSEG_SIZE > 0
+ 	struct octeon_cvmseg_state cvmseg __attribute__ ((__aligned__(128)));
+ #endif
++#endif
++#ifdef CONFIG_X1830_MXU2
++	struct x1830_mxu2_state mxu2;
++	bool mxu2_used;
+ #endif
+ 	struct mips_abi *abi;
+ };
+--- a/arch/mips/include/asm/cop2.h
++++ b/arch/mips/include/asm/cop2.h
+@@ -21,6 +21,22 @@
+ 
+ #define cop2_present		1
+ #define cop2_lazy_restore	1
++
++#elif defined(CONFIG_X1830_MXU2)
++
++#include <asm/mipsregs.h>
++
++struct task_struct;
++void x1830_mxu2_save(struct task_struct *task);
++void x1830_mxu2_restore(struct task_struct *task);
++static inline bool x1830_mxu2_present(void)
++{
++	return read_c0_prid() == 0x00d00100;
++}
++#define cop2_present		0
++#define cop2_lazy_restore	1
++#define cop2_save(r)		x1830_mxu2_save(r)
++#define cop2_restore(r)		x1830_mxu2_restore(r)
+ 
+ #elif defined(CONFIG_CPU_LOONGSON64)
+ 
+--- a/arch/mips/kernel/process.c
++++ b/arch/mips/kernel/process.c
+@@ -24,6 +24,7 @@
+ 
+ #include <asm/abi.h>
+ #include <asm/asm.h>
++#include <asm/cop2.h>
+ #include <asm/dsemul.h>
+ #include <asm/dsp.h>
+ #include <asm/exec.h>
+@@ -59,6 +60,10 @@
+ 	regs->cp0_status = status;
+ 	lose_fpu(0);
+ 	clear_thread_flag(TIF_MSA_CTX_LIVE);
++#ifdef CONFIG_X1830_MXU2
++	memset(&current->thread.mxu2, 0, sizeof(current->thread.mxu2));
++	current->thread.mxu2_used = false;
++#endif
+ 	clear_used_math();
+ #ifdef CONFIG_MIPS_FP_SUPPORT
+ 	atomic_set(&current->thread.bd_emu_frame, BD_EMUFRAME_NONE);
+@@ -94,6 +99,10 @@
+ 	else if (is_fpu_owner())
+ 		_save_fp(current);
+ 
++#ifdef CONFIG_X1830_MXU2
++	if (current->thread.mxu2_used && (KSTK_STATUS(current) & ST0_CU2))
++		x1830_mxu2_save(current);
++#endif
+ 	save_dsp(current);
+ 
+ 	preempt_enable();
+--- a/arch/mips/include/uapi/asm/ucontext.h
++++ b/arch/mips/include/uapi/asm/ucontext.h
+@@ -40,6 +40,15 @@
+ 	unsigned int		csr;
+ };
+ 
++/* XBurst MXU2 has a separate 512-byte vector register file. */
++#define MXU2_EXTCONTEXT_MAGIC	0x784d5832	/* xMX2 */
++struct mxu2_extcontext {
++	struct extcontext ext;
++	unsigned int vectors[32][4];
++	unsigned int control;
++	unsigned int reserved;
++};
++
+ #define END_EXTCONTEXT_MAGIC	0x78454e44	/* xEND */
+ 
+ /**
+--- a/arch/mips/kernel/signal.c
++++ b/arch/mips/kernel/signal.c
+@@ -35,6 +35,7 @@
+ #include <asm/sim.h>
+ #include <asm/ucontext.h>
+ #include <asm/cpu-features.h>
++#include <asm/cop2.h>
+ #include <asm/dsp.h>
+ #include <asm/inst.h>
+ #include <asm/msa.h>
+@@ -263,6 +264,41 @@
+ 
+ #endif /* !CONFIG_CPU_HAS_MSA */
+ 
++#ifdef CONFIG_X1830_MXU2
++static int save_mxu2_extcontext(struct mxu2_extcontext __user *ctx)
++{
++	struct x1830_mxu2_state *state = &current->thread.mxu2;
++
++	if (!current->thread.mxu2_used)
++		return 0;
++	preempt_disable();
++	if (current->thread.mxu2_used && (KSTK_STATUS(current) & ST0_CU2))
++		x1830_mxu2_save(current);
++	preempt_enable();
++	if (copy_to_user(ctx->vectors, state->vectors, sizeof(state->vectors)) ||
++	    put_user(state->control, &ctx->control) ||
++	    put_user(0, &ctx->reserved) ||
++	    put_user(MXU2_EXTCONTEXT_MAGIC, &ctx->ext.magic) ||
++	    put_user(sizeof(*ctx), &ctx->ext.size))
++		return -EFAULT;
++	return sizeof(*ctx);
++}
++
++static int restore_mxu2_extcontext(struct mxu2_extcontext __user *ctx,
++				   unsigned int size)
++{
++	struct x1830_mxu2_state *state = &current->thread.mxu2;
++
++	if (!x1830_mxu2_present() || size != sizeof(*ctx))
++		return -EINVAL;
++	if (copy_from_user(state->vectors, ctx->vectors, sizeof(state->vectors)) ||
++	    get_user(state->control, &ctx->control))
++		return -EFAULT;
++	current->thread.mxu2_used = true;
++	return 0;
++}
++#endif
++
+ static int save_extcontext(void __user *buf)
+ {
+ 	int sz;
+@@ -272,6 +308,16 @@
+ 		return sz;
+ 	buf += sz;
+ 
++#ifdef CONFIG_X1830_MXU2
++	{
++		int bytes = save_mxu2_extcontext(buf);
++
++		if (bytes < 0)
++			return bytes;
++		sz += bytes;
++		buf += bytes;
++	}
++#endif
+ 	/* If no context was saved then trivially return */
+ 	if (!sz)
+ 		return 0;
+@@ -303,6 +349,11 @@
+ 			return err;
+ 
+ 		switch (ext.magic) {
++#ifdef CONFIG_X1830_MXU2
++		case MXU2_EXTCONTEXT_MAGIC:
++			err = restore_mxu2_extcontext(buf, ext.size);
++			break;
++#endif
+ 		case MSA_EXTCONTEXT_MAGIC:
+ 			err = restore_msa_extcontext(buf, ext.size);
+ 			break;
+@@ -430,6 +481,14 @@
+ 	}
+ 
+ fp_done:
++#ifdef CONFIG_X1830_MXU2
++	/* Drop handler state, including first use inside a signal handler. */
++	preempt_disable();
++	KSTK_STATUS(current) &= ~ST0_CU2;
++	current->thread.mxu2_used = false;
++	memset(&current->thread.mxu2, 0, sizeof(current->thread.mxu2));
++	preempt_enable();
++#endif
+ 	if (!err && (used & USED_EXTCONTEXT))
+ 		err = restore_extcontext(sc_to_extcontext(sc));
+ 
+@@ -487,6 +546,10 @@
+ 	if (thread_msa_context_live())
+ 		sz += sizeof(struct msa_extcontext);
+ 
++#ifdef CONFIG_X1830_MXU2
++	if (current->thread.mxu2_used)
++		sz += sizeof(struct mxu2_extcontext);
++#endif
+ 	/* If any context is saved then we'll append the end marker */
+ 	if (sz)
+ 		sz += sizeof(((struct extcontext *)NULL)->magic);
+--- a/arch/mips/include/asm/switch_to.h
++++ b/arch/mips/include/asm/switch_to.h
+@@ -106,6 +106,18 @@
+  * That is, everything following resume() will be skipped for new threads.
+  * So everything that matters to new threads should be placed before resume().
+  */
++#ifdef CONFIG_X1830_MXU2
++static inline void x1830_switch_mxu2(struct task_struct *prev)
++{
++	if (prev->thread.mxu2_used && (KSTK_STATUS(prev) & ST0_CU2)) {
++		x1830_mxu2_save(prev);
++		KSTK_STATUS(prev) &= ~ST0_CU2;
++	}
++}
++#else
++#define x1830_switch_mxu2(prev) do { } while (0)
++#endif
++
+ #define switch_to(prev, next, last)					\
+ do {									\
+ 	__mips_mt_fpaff_switch_to(prev);				\
+@@ -116,6 +128,7 @@
+ 		__save_dsp(prev);					\
+ 		__restore_dsp(next);					\
+ 	}								\
++	x1830_switch_mxu2(prev);					\
+ 	if (cop2_present) {						\
+ 		u32 status = read_c0_status();				\
+ 									\

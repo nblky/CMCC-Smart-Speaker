@@ -153,11 +153,13 @@ SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 �
 
 原厂 SPL 将 APLL 设为 1.44 GHz，MPLL 设为 1.20 GHz。CPU 时钟选用 APLL，分频系数为 1。沿用原厂 SPL 初始化的 RAM 内核通过时钟框架读到 1,440,000,000 Hz。862f6d2 版 NAND 固件沿用开机时钟。新版从 SPL 实际的 CPU 和 L2 时钟生成 CPUFreq 档位，仅选择 CPU 时钟分频器能精确达到且符合手册第 12.4.2.1 节 CPU/L2 整数比的频率。测试机 L2 为 720 MHz。ondemand 实测空闲 720 MHz，单核负载 1440 MHz，负载结束后恢复 720 MHz。网页单独标注芯片规格 1500 MHz。
 
-使用相同测试向量验证 MXU2。当前 NAND 内核的用户态探针收到 `SIGILL`。RAM 诊断内核在启用 COP2 后执行四个 32 位元素的向量加法，结果为 `11 20 -30 40`，与标量计算一致。原厂内核注册了 COP2 异常处理并保存、恢复向量寄存器。RAM 测试只在内核中执行指令，用户态 MXU2 支持需移植这些处理。实机记录位于 `out/mini-s1/voice-port/xburst/`。 [MXU2 工具链及内核说明](https://github.com/gtxaspec/ingenic-mxu/tree/dcb176495d2858073f5d95c7848bc3b996b5e9c5#kernel-requirements)
+7.3.8 板级内核按任务保存和恢复 MXU2 的 32 个向量及控制寄存器。实机用户态向量加法得到 `11 20 -30 40`，信号返回、fork、exec 和两进程 256 次往返切换通过。 [MXU2 工具链及内核说明](https://github.com/gtxaspec/ingenic-mxu/tree/dcb176495d2858073f5d95c7848bc3b996b5e9c5#kernel-requirements)
 
 ## 本机原厂唤醒与四麦前端
 
-这台 MINI-S1 的原厂系统带有 MIPS32r2 硬浮点 Snowboy 引擎 `libvoice_trigger.so`，使用 `/usr/bin/common.res` 和 `/usr/bin/xiaoduxiaodu_0122.umdl`（小度小度）。从经过回读校验的原厂 system 卷提取引擎、模型及 glibc 依赖，在测试机临时目录独立运行。原厂初始化成功，给 `voice_trigger_feed` 输入 16 kHz 单声道 PCM 时触发 SIGILL。S1 与 SL1 的「和苗和苗」使用 SAI 模型格式。
+这台 MINI-S1 的原厂系统带有 MIPS32r2 硬浮点 Snowboy 引擎 `libvoice_trigger.so`，使用 `/usr/bin/common.res` 和 `/usr/bin/xiaoduxiaodu_0122.umdl`（小度小度）。构建前使用 `boards/mini-s1/wake/import.sh <解包后的原厂根目录>` 导入经过 SHA-256 校验的模型和私有运行库。构建脚本将其安装到独立的 `/opt/mini-s1-wake`，系统其余部分继续使用 musl。
+
+四麦通过 ALSA `hw:0,1` 采集 16 kHz、S16_LE，通道取平均后送入原厂识别引擎。原厂 `mic.ini` 的 DMIC 增益为 27 dB，复位后恢复寄存器第 9 档。RAM 实机处理 8 秒静音得到 0 次命中，合成普通话关键词命中 1 次。半米处三次真人唤醒均有灯光反馈，随后测试窗口另有一次来源未确认的命中。量产误唤醒率和远场表现仍需独立样本验证。
 
 `four_mic_front_end_alg_server` 加载 `libfour_mic_front_end_alg.so`、`libMNPCSQEDOA.so` 和 `libMNPCVAD.so`。库内有多通道 AEC、降噪和 DOA 入口，前端读取旧内核 `/dev/mic`，板级配置记录通道次序 `0321`。新内核提供 ALSA `hw:0,1`。接入前端还需对齐实际播放参考并标定通道方位。单区 RGB 灯环可显示整圈唤醒状态，方位可在网页呈现。
 

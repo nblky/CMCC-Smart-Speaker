@@ -20,6 +20,16 @@ if [ -r /cmcc-mini-s1-upgrade.pub ]; then
 	install -D -m 0644 /cmcc-mini-s1-upgrade.pub "$1/etc/cmcc-mini-s1-upgrade.pub"
 fi
 
+if [ -n "${CMCC_ROOTFS_IMAGES:-}" ]; then
+    source=/project/.cache/mini-s1-wake
+    runtime="$1/opt/mini-s1-wake"
+    while read -r checksum path; do
+        install -D -m 0644 "$source/$path" "$runtime/$path"
+    done < "$(dirname "$0")/wake/assets.sha256"
+    chmod 0755 "$runtime/lib/ld.so.1"
+    install -D -m 0755 "$CMCC_ROOTFS_IMAGES/mini-s1-wake-listen" "$runtime/listen"
+fi
+
 if [ -x "$1/usr/bin/bluealsa" ]; then
 	mkdir -p "$1/var/lib"
 	ln -sfn /run/sl1-config/bluealsa "$1/var/lib/bluealsa"

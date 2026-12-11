@@ -155,7 +155,7 @@ let sl1FactoryIdle = true;
 function paintSL1Indicator(nodes, rgb) {
   const peak = Math.max(...rgb);
   // The SL1 diffuser looks pale blue at its factory idle PWM (28 on each channel).
-  const factoryIdle = sl1FactoryIdle && peak > 0 && peak <= 28 && rgb.every(v => v === peak);
+  const factoryIdle = sl1Buildroot && sl1FactoryIdle && peak > 0 && peak <= 28 && rgb.every(v => v === peak);
   const hue = factoryIdle ? "#80caff" : peak ? "rgb(" + rgb.map(v => Math.round(v * 255 / peak)).join(",") + ")" : "transparent";
   const alpha = factoryIdle ? .85 * Math.pow(peak / 28, .45) : Math.pow(peak / 255, .45);
   for (const [led, glow] of nodes) {
@@ -449,7 +449,7 @@ api = async function (query, post) {
     case "pending":
       return { pending: [] };
     case "voice":
-      if (sharedVoice) {
+      if (sharedVoice || miniS1Speaker) {
         const board = await boardRequest("voice");
         const available = board.phase !== "offline" && board.phase !== "muted";
         return {
@@ -1701,8 +1701,9 @@ if (sharedRing) {
   ringLightSensor.hidden = ringLightSensor.previousElementSibling.hidden = true;
   STRINGS.zh["lr.now"] = "当前状态";
 }
-if (sharedVoice) {
+if (sharedVoice || miniS1Speaker) {
   for (const [key, en, zh] of [
+    ["mini.localWake", "Local wake word", "本地唤醒"],
     ["s1.echo", "Echo cancellation", "回声消除"],
     ["s1.calibration", "Acoustic calibration", "声学校准"],
     ["s1.waiting", "Waiting for wake word", "等待唤醒"],
@@ -1864,6 +1865,9 @@ if (sharedVoice) {
   const roomActions = el("div", "bar");
   roomActions.append(calibrate);
   controls.after(roomActions, orientation);
+  if (miniS1Speaker) {
+    controls.hidden = roomActions.hidden = orientation.hidden = true;
+  }
 
   for (const id of ["vc-key", "vc-key-test", "vc-key-save", "vc-place-q", "vc-place-search",
     "vc-place-remove", "vc-say-text"]) {
@@ -1874,6 +1878,10 @@ if (sharedVoice) {
   const upstreamWakeState = wakeState;
   wakeState = function(data) {
     if (!data.board) return upstreamWakeState(data);
+    if (miniS1Speaker) {
+      paintSL1Indicator(wakeLeds, data.board.ringLights?.[0] || [0, 0, 0]);
+      return;
+    }
     if (sl1Buildroot) {
       paintSL1Indicator(wakeLeds, data.board.indicatorRGB || [0, 0, 0]);
       return;
@@ -1946,6 +1954,7 @@ if (sharedVoice) {
   const upstreamAssistantState = assistantState;
   assistantState = function() {
     if (!voiceNow?.board) return upstreamAssistantState();
+    if (miniS1Speaker) return [t("mini.localWake"), voiceNow.board.phase === "offline" ? "warn" : "on"];
     return voiceNow.board.phase === "offline" ? [t("s1.offline"), "warn"] : ["Home Assistant", "on"];
   };
 } else {
@@ -2252,7 +2261,7 @@ const upstreamSensors = renderSensors;
 renderSensors = function(s) {
   upstreamSensors(s);
   const status = s.mic === "absent" ? "absent" : s.mic_muted ? "muted" : s.mic;
-  const s1 = s.model === "CMCC-S1";
+  const s1 = s.model === "CMCC-S1" || miniS1Speaker;
   const text = t("sl1.mic." + (s1 && status === "ready" ? "pdm" : status || "absent"));
   setTile("t-mic", text, status === "muted" ? "warn" : status === "absent" ? "" : "on");
   const enabled = !s.mic_muted;
