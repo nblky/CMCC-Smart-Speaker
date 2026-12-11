@@ -3,6 +3,28 @@
 . /etc/default/cmcc-web
 
 gadget=/sys/kernel/config/usb_gadget/mini-s1
+data=/run/cmcc-mini-s1-data
+
+usb_mac_suffix() (
+	directory=$data/cmcc-mini-s1
+	identity=$directory/usb-ecm-mac-suffix
+	mountpoint -q "$data" && [ -d "$directory" ] && [ ! -L "$directory" ] || exit 1
+	if [ -f "$identity" ] && [ ! -L "$identity" ]; then
+		suffix=$(cat "$identity")
+		if printf '%s\n' "$suffix" | grep -Eq '^[0-9a-f]{2}(:[0-9a-f]{2}){4}$'; then
+			printf '%s\n' "$suffix"
+			exit 0
+		fi
+	fi
+
+	# Keep the same adapter identity when Linux reboots into NAND Recovery.
+	suffix=$(sed -n 's/^\(..\)\(..\)\(..\)\(..\)-\(..\)..-.*/\1:\2:\3:\4:\5/p' /proc/sys/kernel/random/uuid)
+	[ -n "$suffix" ] || exit 1
+	temporary=$(mktemp "$directory/.usb-ecm-mac-suffix.XXXXXX") || exit 1
+	trap 'rm -f "$temporary"' EXIT
+	printf '%s\n' "$suffix" > "$temporary" && mv -fT "$temporary" "$identity" || exit 1
+	printf '%s\n' "$suffix"
+)
 
 start() (
 	set -e
@@ -24,6 +46,10 @@ start() (
 		echo "MINI-S1" > strings/0x409/product
 		echo "Smart Speaker Buildroot" > strings/0x409/manufacturer
 		echo "USB Ethernet and console" > configs/c.1/strings/0x409/configuration
+		if [ ! -L configs/c.1/ecm.usb0 ] && suffix=$(usb_mac_suffix); then
+			echo "02:$suffix" > functions/ecm.usb0/host_addr
+			echo "06:$suffix" > functions/ecm.usb0/dev_addr
+		fi
 		for function in ecm.usb0 acm.GS0; do
 			[ -L "configs/c.1/$function" ] || ln -s "functions/$function" configs/c.1/
 		done

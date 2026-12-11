@@ -49,7 +49,7 @@ else
     mkdir -p "$root/etc/default" "$root/tmp" "$root/usr/sbin"
     install -m 0644 "$target/etc/default/cmcc-web" "$root/etc/default/cmcc-web"
     install -m 0755 "$target/etc/init.d/S39minis1-usb" "$root/sbin/minis1-usb"
-    for name in df dmesg ip ln mkdir start-stop-daemon; do
+    for name in df dmesg ip ln mkdir mktemp mv rm sed start-stop-daemon; do
         ln -s busybox "$root/bin/$name"
     done
     ln -s ../../bin/busybox "$root/usr/sbin/udhcpd"
