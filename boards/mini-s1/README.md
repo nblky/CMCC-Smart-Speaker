@@ -30,3 +30,9 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 - 进入 BootROM 后，第一阶段加载器需要初始化这块板的 DDR，再加载内核到 RAM。启动成功后，Mac 应出现 `/dev/cu.usbmodem*`。通过该端口执行 `uname -r` 和 `dmesg` 即可验收版本和启动日志。
 
 已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。7.3.8 的真机启动仍待验证。
+
+## 原厂系统上的用户态验证
+
+在 Linux 3.10.14 上通过 Micro-USB ADB 连到 `Duros_dev`，用 `GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0` 构建共用的 `cmcc-web`。将程序放到设备 `/tmp` 的临时根目录，以 `MINI-S1` 运行并监听设备回环地址。Mac 通过 ADB 转发请求首页收到 HTTP 200。测试结束后清理了程序和转发。
+
+原厂 ALSA 已注册内置编解码器的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。用户态验证可继续用 Micro-USB 完成。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。7.3.8 的内存启动仍需确认 BootROM 下载入口。
