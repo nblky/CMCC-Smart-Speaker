@@ -198,8 +198,11 @@ async function boardStats() {
   ]);
   const speakerTuning = sharedVoice ? s.userEQ : s.panel;
   if (revision === tuningRevision && !tuningWrites) renderSpeakerTuning(speakerTuning);
-  if (sharedVoice) {
-    $("temps").closest(".card").hidden = !metrics.temps.length;
+  if (miniS1Speaker) {
+    $("mini-temp-unavailable").hidden = metrics.temps.length > 0;
+  }
+  if (sharedRing) {
+    $("temps").closest(".card").hidden = !miniS1Speaker && !metrics.temps.length;
     $("rails").closest(".card").hidden = !metrics.rails?.some(rail => rail.source !== "nominal");
     for (const [id, visible] of [
       ["cpu-freq", metrics.cpu.freq_khz.some(value => value != null)],
@@ -418,10 +421,12 @@ api = async function (query, post) {
           ["ring", "brightness", String(ring.brightness), "100", "0-100"],
           ["ring", "standby", ring.standby ? "on" : "off", "on", "on|off"],
         ];
-        if (sharedVoice) controls.push(
-          ["visualizer", "style", ring.style, "level", "level|spectrum"],
-          ["volume", "ring", ring.volume ? "on" : "off", "on", "on|off"],
-        );
+        controls.push(["volume", "ring", ring.volume ? "on" : "off", "on", "on|off"]);
+        if (miniS1Speaker && ring.balance) {
+          ["red", "green", "blue"].forEach((key, i) =>
+            controls.push(["ring", key, String(ring.balance[i]), "100", "0-100"]));
+        }
+        if (sharedVoice) controls.push(["visualizer", "style", ring.style, "level", "level|spectrum"]);
         for (const [feature, key, value, fallback, allowed] of controls)
           settings.push({feature, key, value, default:fallback, allowed});
       }
@@ -1571,7 +1576,7 @@ if (sharedVoice) {
 if (sharedRing) {
   const ringSettings = document.querySelector('#view-ring [data-switch="ring"]').closest(".card");
   ringSettings.querySelector("[data-rows]").dataset.rows =
-    miniS1Speaker ? "ring.brightness ring.standby svc:bootanim" : "ring.brightness ring.standby volume.ring svc:bootanim";
+    miniS1Speaker ? "ring.brightness ring.red ring.green ring.blue ring.standby volume.ring svc:bootanim" : "ring.brightness ring.standby volume.ring svc:bootanim";
   SETTINGS["ring.brightness"] = {unit:"%"};
   Object.assign(STRINGS.zh, {
     "feature.ring": "灯环",
@@ -1603,6 +1608,30 @@ if (sharedRing) {
   STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
 }
 if (miniS1Speaker) {
+  const ratedTitle = el("dt"), ratedValue = el("dd");
+  ratedTitle.dataset.i18n = "mini.ratedCpu";
+  ratedValue.textContent = "1500 MHz";
+  $("cpu-max").after(ratedTitle, ratedValue);
+  $("cpu-max").previousElementSibling.dataset.i18n = "mini.cpuLimit";
+  $("cpu-freq").previousElementSibling.dataset.i18n = "mini.currentFreq";
+  const tempNote = el("p", "muted");
+  tempNote.id = "mini-temp-unavailable";
+  tempNote.dataset.i18n = "mini.tempUnavailable";
+  $("temps").after(tempNote);
+  Object.assign(STRINGS.zh, {"mini.currentFreq":"当前频率（MHz）", "mini.ratedCpu":"芯片标称最高频率", "mini.cpuLimit":"内核调频上限", "mini.tempUnavailable":"当前没有板载温度读数"});
+  Object.assign(STRINGS.en, {"mini.currentFreq":"Current frequency (MHz)", "mini.ratedCpu":"Chip rated maximum", "mini.cpuLimit":"Kernel frequency limit", "mini.tempUnavailable":"No board temperature reading available"});
+  Object.assign(STRINGS.de, {"mini.currentFreq":"Aktueller Takt (MHz)", "mini.ratedCpu":"Nennfrequenz (max.)", "mini.cpuLimit":"Taktgrenze des Kernels", "mini.tempUnavailable":"Kein Temperaturmesswert verfügbar"});
+  for (const [key, en, zh, de] of [
+    ["ring.red", "Red balance", "红光校准", "Rotabgleich"],
+    ["ring.green", "Green balance", "绿光校准", "Grünabgleich"],
+    ["ring.blue", "Blue balance", "蓝光校准", "Blauabgleich"],
+  ]) {
+    s1RingDefaults[key] = "100";
+    SETTINGS[key] = {unit:"%"};
+    STRINGS.en[key] = en;
+    STRINGS.zh[key] = zh;
+    STRINGS.de[key] = de;
+  }
   $("lr-mic").closest(".hero").querySelector(".hero-main").append(colours);
   document.querySelector('#view-ring [data-switch="visualizer"]')?.closest(".card")?.remove();
   Object.assign(STRINGS.zh, {

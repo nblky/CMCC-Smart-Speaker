@@ -176,9 +176,17 @@ func telemetry() map[string]any {
 	freq := []any{}
 	cpus, _ := filepath.Glob("/sys/devices/system/cpu/cpu[0-9]*")
 	for _, dir := range cpus {
-		freq = append(freq, readNumber(dir+"/cpufreq/scaling_cur_freq"))
+		current := readNumber(dir + "/cpufreq/cpuinfo_cur_freq")
+		if current == nil {
+			current = readNumber(dir + "/cpufreq/scaling_cur_freq")
+		}
+		freq = append(freq, current)
 	}
 	policy := "/sys/devices/system/cpu/cpu0/cpufreq/"
+	maxFile := "cpuinfo_max_freq"
+	if model == "MINI-S1" {
+		maxFile = "scaling_max_freq"
+	}
 	load := []float64{}
 	for _, s := range strings.Fields(read("/proc/loadavg")) {
 		v, err := strconv.ParseFloat(s, 64)
@@ -203,7 +211,7 @@ func telemetry() map[string]any {
 		}
 	}
 	rails := []map[string]any{}
-	if sharedVoiceBoard() {
+	if sharedLightBoard() {
 		hwmons, _ := filepath.Glob("/sys/class/hwmon/hwmon*")
 		for _, hwmon := range hwmons {
 			for _, kind := range []string{"temp", "in"} {
@@ -248,7 +256,7 @@ func telemetry() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"time": time.Now().Unix(), "load": load, "cpu": map[string]any{"jiffies": ticks, "freq_khz": freq, "max_khz": readNumber(policy + "cpuinfo_max_freq"), "governor": read(policy + "scaling_governor")},
+	return map[string]any{"time": time.Now().Unix(), "load": load, "cpu": map[string]any{"jiffies": ticks, "freq_khz": freq, "max_khz": readNumber(policy + maxFile), "governor": read(policy + "scaling_governor")},
 		"mem": map[string]any{"total_kb": mem["MemTotal:"], "available_kb": mem["MemAvailable:"]}, "temps": temps, "rails": rails,
 		"net": map[string]any{"rx_bytes": readNumber("/sys/class/net/usb0/statistics/rx_bytes"), "tx_bytes": readNumber("/sys/class/net/usb0/statistics/tx_bytes")}}
 }

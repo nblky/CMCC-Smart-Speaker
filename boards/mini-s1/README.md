@@ -20,7 +20,7 @@ MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `
 
 蓝牙接在 UART0，使用 Realtek H5。原厂从 115200 波特启动，然后切换到 3 Mbps 并启用 RTS/CTS。主线 Ingenic 8250 驱动使用 24 MHz 时钟和 16 倍分频，UART0 的最高速率为 1.5 Mbps。板级 `rtl8723ds_config.bin` 从原厂 UART 配置中只修改偏移 `0x000c` 这一项的速率编码，从 `0x04928001` 改为 `0x04928002`。内核在下载蓝牙固件前同时切换两端速率。固件来自 `tools/sources.lock` 锁定的 RTL8723DS 软件包。
 
-蓝牙实机验证覆盖 H5 握手、固件下载、BlueZ 控制器开关和网页打开配对窗口。手机配对及 A2DP 播放待验证，当前镜像尚无音频输出驱动。
+蓝牙实机验证覆盖 H5 握手、固件下载、网页配对、手机 A2DP 播放和音箱按键到手机的音量同步。
 
 2026-12-11 实机冷启动后，Mac 通过 DHCP 从 `192.168.78.1` 获得 `192.168.78.2`。管理页已实测扫描和连接 2.4 GHz WPA2 网络，`wlan0` 取得 IPv4 DHCP 地址，并通过 SLAAC 获得 IPv6 ULA 地址。实机日志位于 `out/mini-s1/ram-buildroot/`。
 
@@ -151,6 +151,18 @@ SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 �
 
 ## CPU 时钟与 MXU2
 
-原厂 SPL 将 APLL 设为 1.44 GHz，MPLL 设为 1.20 GHz。CPU 时钟选用 APLL，分频系数为 1。沿用原厂 SPL 初始化的 RAM 内核通过时钟框架读到 1,440,000,000 Hz。当前 NAND 固件沿用开机时钟，内核配置未启用 CPUFreq。
+原厂 SPL 将 APLL 设为 1.44 GHz，MPLL 设为 1.20 GHz。CPU 时钟选用 APLL，分频系数为 1。沿用原厂 SPL 初始化的 RAM 内核通过时钟框架读到 1,440,000,000 Hz。862f6d2 版 NAND 固件沿用开机时钟。新版从 SPL 实际的 CPU 和 L2 时钟生成 CPUFreq 档位，仅选择 CPU 时钟分频器能精确达到且符合手册第 12.4.2.1 节 CPU/L2 整数比的频率。测试机 L2 为 720 MHz。ondemand 实测空闲 720 MHz，单核负载 1440 MHz，负载结束后恢复 720 MHz。网页单独标注芯片规格 1500 MHz。
 
 使用相同测试向量验证 MXU2。当前 NAND 内核的用户态探针收到 `SIGILL`。RAM 诊断内核在启用 COP2 后执行四个 32 位元素的向量加法，结果为 `11 20 -30 40`，与标量计算一致。原厂内核注册了 COP2 异常处理并保存、恢复向量寄存器。RAM 测试只在内核中执行指令，用户态 MXU2 支持需移植这些处理。实机记录位于 `out/mini-s1/voice-port/xburst/`。 [MXU2 工具链及内核说明](https://github.com/gtxaspec/ingenic-mxu/tree/dcb176495d2858073f5d95c7848bc3b996b5e9c5#kernel-requirements)
+
+## 本机原厂唤醒与四麦前端
+
+这台 MINI-S1 的原厂系统带有 MIPS32r2 硬浮点 Snowboy 引擎 `libvoice_trigger.so`，使用 `/usr/bin/common.res` 和 `/usr/bin/xiaoduxiaodu_0122.umdl`（小度小度）。从经过回读校验的原厂 system 卷提取引擎、模型及 glibc 依赖，在测试机临时目录独立运行。原厂初始化成功，给 `voice_trigger_feed` 输入 16 kHz 单声道 PCM 时触发 SIGILL。S1 与 SL1 的「和苗和苗」使用 SAI 模型格式。
+
+`four_mic_front_end_alg_server` 加载 `libfour_mic_front_end_alg.so`、`libMNPCSQEDOA.so` 和 `libMNPCVAD.so`。库内有多通道 AEC、降噪和 DOA 入口，前端读取旧内核 `/dev/mic`，板级配置记录通道次序 `0321`。新内核提供 ALSA `hw:0,1`。接入前端还需对齐实际播放参考并标定通道方位。单区 RGB 灯环可显示整圈唤醒状态，方位可在网页呈现。
+
+## 音量、灯色与校时
+
+板级 HPOUT 初始档位从 12（−21 dB）调到 16（−15 dB），媒体音量继续使用共用的 0–100 设置。在相同媒体音量下重复播放 997 Hz，四路数字麦均测到幅度上升。该结果测量相对增益。灯环的 RGB 输出可在 `#ring` 分别校准为 0–100%，各通道默认 100%，与总亮度相乘。实际色度需在灯罩上标定。
+
+无线 DHCP 的 bound/renew 事件调用共用的 `network-time`。MINI-S1 已启用 BusyBox ntpd，测试机通过 Wi-Fi 从 1970 年初始时间校正至当前日期。当前没有可验证的 SoC 结温读数，原厂 RTL8723D 的热计数用于无线射频补偿。详细测试记录位于本地 `out/mini-s1/voice-port/factory-audio/`。

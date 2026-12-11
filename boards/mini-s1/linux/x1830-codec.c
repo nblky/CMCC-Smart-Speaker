@@ -40,7 +40,7 @@ static const struct reg_sequence x1830_power_up[] = {
 	{ CODEC_DAC_FORMAT, 0x10 },
 	{ CODEC_DAC_SLOT, 0x0e },
 	{ CODEC_SAMPLE_RATE, 1 }, /* 48 kHz */
-	{ CODEC_HP_GAIN, 0x40 | 12, 10000 },
+	{ CODEC_HP_GAIN, 0x40 | 16, 10000 },
 	{ CODEC_CHARGE, 0x81, 10000 },
 	{ CODEC_CHARGE, 0x83, 30000 },
 	{ CODEC_CHARGE, 0x87, 30000 },
@@ -138,7 +138,7 @@ static int x1830_dac_event(struct snd_soc_dapm_widget *widget,
 	return regmap_update_bits(map, CODEC_HP_GAIN, GENMASK(7, 6), BIT(6));
 }
 
-static const DECLARE_TLV_DB_SCALE(x1830_hp_gain, -3900, 150, 1);
+static const DECLARE_TLV_DB_SCALE(x1830_hp_gain, -3900, 150, 0);
 
 static const struct snd_kcontrol_new x1830_controls[] = {
 	SOC_SINGLE_TLV("Master Playback Volume", CODEC_HP_GAIN, 0, 26, 0,

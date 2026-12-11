@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,10 +44,11 @@ type s1RingSettings struct {
 	Boot       bool   `json:"boot"`
 	Standby    bool   `json:"standby"`
 	Idle       [3]int `json:"idle"`
+	Balance    [3]int `json:"balance"`
 }
 
 var s1DefaultRing = s1RingSettings{
-	Enabled: true, Style: "level", Brightness: 100, Volume: true, Boot: true, Standby: true, Idle: [3]int{0, 0, 18},
+	Enabled: true, Style: "level", Brightness: 100, Volume: true, Boot: true, Standby: true, Balance: [3]int{100, 100, 100}, Idle: [3]int{0, 0, 18},
 }
 var s1AnalyzeMusic atomic.Bool
 
@@ -95,6 +97,11 @@ func finishS1StartupPrompt() {
 func (s s1RingSettings) valid() bool {
 	if s.Brightness < 0 || s.Brightness > 100 || (s.Style != "level" && s.Style != "spectrum") {
 		return false
+	}
+	for _, percent := range s.Balance {
+		if percent < 0 || percent > 100 {
+			return false
+		}
 	}
 	for _, value := range s.Idle {
 		if value < 0 || value > 255 {
@@ -149,6 +156,16 @@ func setS1RingSetting(name, value string) error {
 		case "ring.standby":
 			next.Standby = on
 		}
+	case "ring.red", "ring.green", "ring.blue":
+		if model != "MINI-S1" {
+			return errors.New("channel balance unavailable")
+		}
+		channel := slices.Index([]string{"ring.red", "ring.green", "ring.blue"}, name)
+		percent, err := strconv.Atoi(value)
+		if err != nil || percent < 0 || percent > 100 {
+			return errors.New("channel balance must be 0–100")
+		}
+		next.Balance[channel] = percent
 	case "ring.brightness":
 		brightness, err := strconv.Atoi(value)
 		if err != nil {
@@ -383,7 +400,11 @@ func followSpeakerLights() {
 		}
 		for i := range lights {
 			for channel, value := range lights[i] {
-				lights[i][channel] = (value*prefs.Brightness + 50) / 100
+				if model == "MINI-S1" {
+					lights[i][channel] = (value*prefs.Brightness*prefs.Balance[channel] + 5000) / 10000
+				} else {
+					lights[i][channel] = (value*prefs.Brightness + 50) / 100
+				}
 			}
 		}
 		if err := writeS1Lights(lights); err != nil && now.Sub(lastError) > 5*time.Second {

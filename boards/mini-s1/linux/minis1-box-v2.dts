@@ -9,7 +9,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 
 / {
-	compatible = "ingenic,x1830";
+	compatible = "baidu,minis1-box-v2", "ingenic,x1830";
 	model = "DuerOS MINI-S1 (miniS1-box-v2)";
 
 	aliases {
@@ -335,4 +335,9 @@
 		groups = "uart0-data", "uart0-hwflow";
 		bias-pull-up;
 	};
+};
+
+&cpu0 {
+	clocks = <&cgu X1830_CLK_CPU>, <&cgu X1830_CLK_L2CACHE>;
+	clock-names = "cpu", "l2";
 };
