@@ -77,7 +77,7 @@
  static const s8 pll_od_encoding[64] = {
  	0x0, 0x1,  -1, 0x2,  -1,  -1,  -1, 0x3,
  	 -1,  -1,  -1,  -1,  -1,  -1,  -1, 0x4,
-@@ -444,6 +503,17 @@
+@@ -444,6 +503,23 @@
  		.parents = { X1830_CLK_EXCLK, -1, -1, -1 },
  		.gate = { CGU_REG_CLKGR1, 11 },
  	},
@@ -92,17 +92,24 @@
 +		.parents = { X1830_CLK_MPLL, -1, -1, -1 },
 +		.custom = { &x1830_i2s_ops },
 +	},
++
++	[X1830_CLK_DMIC] = {
++		"dmic", CGU_CLK_GATE,
++		.parents = { X1830_CLK_PCLK, -1, -1, -1 },
++		.gate = { CGU_REG_CLKGR0, 12 },
++	},
  };
  
  static void __init x1830_cgu_init(struct device_node *np)
 --- a/include/dt-bindings/clock/ingenic,x1830-cgu.h
 +++ b/include/dt-bindings/clock/ingenic,x1830-cgu.h
-@@ -54,4 +54,7 @@
+@@ -54,4 +54,8 @@
  #define X1830_CLK_EXCLK_DIV512	39
  #define X1830_CLK_RTC			40
  
 +#define X1830_CLK_AIC			41
 +#define X1830_CLK_I2S			42
++#define X1830_CLK_DMIC			43
 +
  #endif /* __DT_BINDINGS_CLOCK_X1830_CGU_H__ */
 --- a/sound/soc/jz4740/jz4740-i2s.c

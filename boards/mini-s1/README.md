@@ -138,3 +138,5 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 原厂 ALSA 已注册 `internalcodec` 的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。原厂播放链路使用 48 kHz 单声道，`pcm.aeq` 从 `/etc/aeq/config.ini` 读取十段频率、增益、Q 值及前级增益。原始配置的本地副本位于 `out/mini-s1/stock-probe/stock-aeq.ini`。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。
 
 原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。新版 Linux 7.3.8 由内置 codec 提供 I²S 时钟。实机 RAM 测试已确认扬声器出声，并从内置 ADC 左声道读到变化的音频采样。共用的 AirPlay 和 DLNA 服务从内存运行，Mac「音乐」报告 AirPlay 播放中，DLNA 的 WAV 投播和共用 Web 音量同步通过。原厂语音服务另有四麦前端和数字麦配置。「和苗和苗」使用的原厂唤醒引擎是 ARM32，MINI-S1 的四麦采集、MIPS32 本地唤醒和 HA 语音仍待适配。
+
+2026-12-11 四路数字麦通过 X1830 DMIC 和 PDMA 接入 ALSA `hw:0,1`，输出为 16 kHz 四声道 S16_LE。实机 RAM 启动后，保持 `cmcc_speaker` 的 48 kHz 播放 PCM 打开，四路均采满 16,000 个样本且持续变化。日志在 `out/mini-s1/voice-port/dmic/concurrent-audio.log`。拾音孔与通道的物理方位仍待标定。MINI-S1 已在 Buildroot 启用共用 BlueALSA A2DP 服务。

@@ -46,7 +46,7 @@ elif [ -n "$rootfs" ]; then
 	cat "$board/buildroot-ram.config" >> "$config"
 	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET SYSVIPC MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
 	required="$required RFKILL SERIAL_DEV_BUS SERIAL_DEV_CTRL_TTYPORT BT_BREDR BT_LE BT_HCIUART_RTL"
-	required="$required SND_SOC SND_SIMPLE_CARD SND_JZ4740_SOC_I2S"
+	required="$required SND_SOC SND_SOC_DMIC SND_SIMPLE_CARD SND_JZ4740_SOC_I2S"
 	if [ "$rootfs" = --nand-kernel ]; then
 		dtb=minis1-nand
 		image=minis1-nand
@@ -103,6 +103,8 @@ cd /work/kernel
 patch -p1 < "$board/x1830-audio.patch"
 cp "$board/x1830-codec.c" sound/soc/codecs/
 printf '\nobj-$(CONFIG_SND_SOC) += x1830-codec.o\n' >> sound/soc/codecs/Makefile
+cp "$board/x1830-dmic.c" sound/soc/jz4740/
+printf '\nobj-$(CONFIG_SND_SOC_DMIC) += x1830-dmic.o\n' >> sound/soc/jz4740/Makefile
 cp "$board/minis1-restart.c" drivers/power/reset/
 printf '\nobj-$(CONFIG_MFD_SYSCON) += minis1-restart.o\n' >> drivers/power/reset/Makefile
 cp "$board/minis1-box-v2.dts" arch/mips/boot/dts/ingenic/
