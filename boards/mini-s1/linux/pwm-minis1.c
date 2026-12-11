@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <linux/clk.h>
+#include <linux/gpio/consumer.h>
 #include <linux/io.h>
 #include <linux/math64.h>
 #include <linux/mfd/ingenic-tcu.h>
 #include <linux/module.h>
+#include <linux/pinctrl/consumer.h>
 #include <linux/platform_device.h>
 #include <linux/pwm.h>
 
@@ -14,6 +16,10 @@
 struct minis1_pwm {
 	void __iomem *base;
 	unsigned long rate;
+	struct gpio_desc *gpio[MINIS1_PWM_CHANNELS];
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *idle;
+	struct pinctrl_state *output[MINIS1_PWM_CHANNELS];
 };
 
 static int minis1_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
@@ -27,6 +33,7 @@ static int minis1_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	u32 control = MINIS1_TCU_EXT | TCU_TCSR_PWM_SD;
 	u64 period, duty, compare;
 	bool running, initial_high;
+	int err;
 
 	if (state->period > div_u64((u64)U16_MAX * NSEC_PER_SEC, tcu->rate))
 		return -ERANGE;
@@ -36,11 +43,27 @@ static int minis1_pwm_apply(struct pwm_chip *chip, struct pwm_device *pwm,
 	if (period < 2)
 		return -EINVAL;
 
-	running = state->enabled && duty != 0;
+	running = state->enabled && duty > 0 && duty < period;
 	initial_high = state->polarity == PWM_POLARITY_INVERSED;
+	if (!running) {
+		bool fully_on = state->enabled && duty == period;
+
+		/* The factory switches the pin to GPIO at both duty endpoints. */
+		err = pinctrl_select_state(tcu->pinctrl, tcu->idle);
+		if (err)
+			return err;
+		err = gpiod_direction_output_raw(tcu->gpio[channel], initial_high ^ fully_on);
+		if (err)
+			return err;
+	} else {
+		err = pinctrl_select_state(tcu->pinctrl, tcu->output[channel]);
+		if (err)
+			return err;
+	}
+
 	if (initial_high)
 		control |= TCU_TCSR_PWM_INITL_HIGH;
-	compare = period - min(duty, period - 1);
+	compare = period - duty;
 
 	/*
 	 * Match the factory TCU sequence. Drop PWM_EN before stopping the
@@ -73,6 +96,8 @@ static int minis1_pwm_probe(struct platform_device *pdev)
 	struct pwm_chip *chip;
 	struct minis1_pwm *tcu;
 	struct clk *clk;
+	static const char * const outputs[] = { "pwm0", "pwm1", "pwm2" };
+	unsigned int channel;
 
 	chip = devm_pwmchip_alloc(dev, MINIS1_PWM_CHANNELS, sizeof(*tcu));
 	if (IS_ERR(chip))
@@ -82,6 +107,23 @@ static int minis1_pwm_probe(struct platform_device *pdev)
 	tcu->base = devm_platform_ioremap_resource(pdev, 0);
 	if (IS_ERR(tcu->base))
 		return PTR_ERR(tcu->base);
+
+	tcu->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(tcu->pinctrl))
+		return dev_err_probe(dev, PTR_ERR(tcu->pinctrl), "Could not get PWM pinctrl\n");
+
+	tcu->idle = pinctrl_lookup_state(tcu->pinctrl, PINCTRL_STATE_DEFAULT);
+	if (IS_ERR(tcu->idle))
+		return dev_err_probe(dev, PTR_ERR(tcu->idle), "Missing GPIO pinctrl state\n");
+
+	for (channel = 0; channel < MINIS1_PWM_CHANNELS; channel++) {
+		tcu->gpio[channel] = devm_gpiod_get_index(dev, "pwm", channel, GPIOD_OUT_LOW);
+		if (IS_ERR(tcu->gpio[channel]))
+			return dev_err_probe(dev, PTR_ERR(tcu->gpio[channel]), "Could not get PWM endpoint GPIO\n");
+		tcu->output[channel] = pinctrl_lookup_state(tcu->pinctrl, outputs[channel]);
+		if (IS_ERR(tcu->output[channel]))
+			return dev_err_probe(dev, PTR_ERR(tcu->output[channel]), "Missing PWM pinctrl state\n");
+	}
 
 	clk = devm_clk_get_enabled(dev, "tcu");
 	if (IS_ERR(clk))

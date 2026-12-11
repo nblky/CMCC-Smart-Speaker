@@ -17,6 +17,7 @@ rootfs-builder:
 
 rootfs: rootfs-builder
 	./tools/fetch-sources.sh buildroot
+	./tools/fetch-sources.sh rtl8723ds-bt
 	mkdir -p "$(OUTPUT)/rootfs" "$(DOWNLOADS)"
 	docker run --rm --platform linux/amd64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \
 		-v "$(CURDIR):/project" -v cmcc-speaker-minis1-buildroot:/build -v "$(DOWNLOADS):/downloads" \

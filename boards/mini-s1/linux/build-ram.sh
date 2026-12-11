@@ -20,7 +20,8 @@ if [ -n "$rootfs" ]; then
 	sed '/^CONFIG_INITRAMFS_SOURCE=/d; /^CONFIG_USB_G_SERIAL=/d' "$board/ram.config" > "$config"
 	cat "$board/buildroot-ram.config" >> "$config"
 	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$rootfs" >> "$config"
-	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET PACKET INITRAMFS_COMPRESSION_XZ MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET INITRAMFS_COMPRESSION_XZ MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
+	required="$required RFKILL SERIAL_DEV_BUS SERIAL_DEV_CTRL_TTYPORT BT_BREDR BT_LE BT_HCIUART_RTL"
 else
 	busybox_archive=$(awk '$2 ~ /^busybox-[0-9]/ {print $2}' "$board/../busybox.lock")
 	mkdir -p /work/busybox

@@ -164,7 +164,7 @@ function paintSL1Indicator(nodes, rgb) {
     if (led.firstElementChild) led.firstElementChild.textContent = "LED · RGB " + rgb.join(", ");
   }
 }
-let liveSL1Frame, liveSL1FrameAt = -Infinity;
+let liveRingFrame, liveRingFrameAt = -Infinity;
 if (sl1Buildroot) renderRing = frame => paintSL1Indicator(leds, frame[0] || [0, 0, 0]);
 const sl1FactoryBands = [
   {slot: 1, hz: 250, db: -5, q: 1.2},
@@ -236,8 +236,8 @@ async function boardStats() {
     mic_muted: micMuted,
     mic: s.mic,
     media: s.media,
-    ring: sl1Buildroot && performance.now() - liveSL1FrameAt < 2000
-      ? liveSL1Frame : s.ringLights || [s.led.map(Number)],
+    ring: (sl1Buildroot || miniS1Speaker) && performance.now() - liveRingFrameAt < 2000
+      ? liveRingFrame : s.ringLights || [s.led.map(Number)],
     rails: metrics.rails || [],
   };
 }
@@ -1587,19 +1587,21 @@ if (sharedRing) {
   STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
 }
 if (miniS1Speaker) {
-  $( "lr-mic").closest(".hero").querySelector(".hero-main").append(colours);
+  $("lr-mic").closest(".hero").querySelector(".hero-main").append(colours);
   document.querySelector('#view-ring [data-switch="visualizer"]')?.closest(".card")?.remove();
   Object.assign(STRINGS.zh, {
     "lr.lead": "查看整圈颜色并设置待机灯色。",
     "lr.red": "灯环的红、绿、蓝通道控制整圈。",
     "feature.bootanim": "开机闪烁",
     "feature.bootanim:help": "开机时灯环闪烁三次。",
+    "sl1.led": "待机灯色",
   });
   Object.assign(STRINGS.en, {
     "lr.lead": "View the ring and set its standby colour.",
     "lr.red": "The red, green and blue channels set the colour of the whole ring.",
     "feature.bootanim": "Startup blink",
     "feature.bootanim:help": "The ring blinks three times at startup.",
+    "sl1.led": "Standby colour",
   });
 }
 if (sl1Buildroot) {
@@ -1641,9 +1643,9 @@ if (sharedRing) {
   every(120, () => (view === "ring" || sl1Buildroot && view === "overview") && !document.hidden && isAdmin(), async () => {
     try {
       const frame = await boardRequest("ring-frame", undefined, 2000);
-      if (sl1Buildroot) {
-        liveSL1Frame = frame;
-        liveSL1FrameAt = performance.now();
+      if (sl1Buildroot || miniS1Speaker) {
+        liveRingFrame = frame;
+        liveRingFrameAt = performance.now();
       }
       renderRing(frame);
     } catch {

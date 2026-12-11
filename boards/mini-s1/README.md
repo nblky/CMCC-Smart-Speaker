@@ -16,9 +16,13 @@ make BOARD=mini-s1 buildroot-ram-image
 
 MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `cmcc-web`。根文件系统在 `out/mini-s1/rootfs/`，完整 RAM 镜像在 `out/mini-s1/ram-buildroot/`。用同一个 BootROM 加载器加载这里的 `minis1-ram.bin`。启动时建立 CDC ECM 网口与 CDC ACM 串口，USB DHCP 地址为 `192.168.78.2/30`，管理服务监听 `192.168.78.1:80`。
 
-原厂 RTL8723DS 初始化读取的控制器是 MSC1。`rtk_wlan_bt_power_ctrl` 将 PB18 拉低开启 Wi-Fi 与蓝牙的 3.3 V 电源，并在约 200 ms 后将 Wi-Fi 复位 PB30 拉高。Buildroot 镜像通过设备树和主线 `rtw88_8723ds` 接入 Wi-Fi。
+原厂 RTL8723DS 初始化读取的控制器是 MSC1。`rtk_wlan_bt_power_ctrl` 将 PB18 拉低开启 Wi-Fi 与蓝牙的 3.3 V 电源，并在约 200 ms 后拉高 PB29（`rtl_bt_en`）和 PB30（`wifi_reset-rtl`）。Buildroot 镜像通过设备树和主线 `rtw88_8723ds` 接入 Wi-Fi，蓝牙由 UART0 的 H5 驱动控制 PB29。
 
-2026-12-11 实机冷启动后，Mac 通过 DHCP 从 `192.168.78.1` 获得 `192.168.78.2`。管理页和 Wi-Fi 扫描接口均返回 HTTP 200，实机日志位于 `out/mini-s1/ram-buildroot/`。当前测试覆盖 Wi-Fi 扫描。关联、无线 DHCP 和音频驱动仍待验证。
+蓝牙接在 UART0，使用 Realtek H5。原厂从 115200 波特启动，然后切换到 3 Mbps 并启用 RTS/CTS。主线 Ingenic 8250 驱动使用 24 MHz 时钟和 16 倍分频，UART0 的最高速率为 1.5 Mbps。板级 `rtl8723ds_config.bin` 从原厂 UART 配置中只修改偏移 `0x000c` 这一项的速率编码，从 `0x04928001` 改为 `0x04928002`。内核在下载蓝牙固件前同时切换两端速率。固件来自 `tools/sources.lock` 锁定的 RTL8723DS 软件包。
+
+蓝牙实机验证覆盖 H5 握手、固件下载、BlueZ 控制器开关和网页打开配对窗口。手机配对及 A2DP 播放待验证，当前镜像尚无音频输出驱动。
+
+2026-12-11 实机冷启动后，Mac 通过 DHCP 从 `192.168.78.1` 获得 `192.168.78.2`。管理页已实测扫描和连接 2.4 GHz WPA2 网络，`wlan0` 取得 IPv4 DHCP 地址，并通过 SLAAC 获得 IPv6 ULA 地址。实机日志位于 `out/mini-s1/ram-buildroot/`。
 
 ## 主板识别
 
@@ -60,9 +64,9 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 
 上述色值来自该机只读挂载的原厂数据卷。开机阶段的 `start_led_demo` 自带的三个通道值均为 150，这与语音服务读取的灯效表分开。
 
-原厂周期为 30 µs，外部时钟为 24 MHz，完整周期为 720 个计数。驱动先用 `亮度 × 30000 / 255` 把输入换算为纳秒，再设置 `TDHR = TDFR − 有效计数`。板级配置使 `INITL` 为低，计数到比较值后进入有效高电平。亮度为 0 时，原厂配置零占空比，清 `PWM_EN`，再写 `TECR` 停止计数。此关断次序及 32 位 MMIO 访问由 `tcu_disable()` 和 `tcu_as_timer_config()` 确认。
+原厂周期为 30 µs，外部时钟为 24 MHz，完整周期为 720 个计数。驱动先用 `亮度 × 30000 / 255` 把输入换算为纳秒，再设置 `TDHR = TDFR − 有效计数`。板级配置使 `INITL` 为低，计数到比较值后进入有效高电平。`tcu_as_timer_config()` 根据比较值切换引脚复用。零占空比切成 GPIO 低电平，满占空比切成 GPIO 高电平，其余值使用 PWM。`x01_led_ioctl()` 在两个端点均调用 `pwm_disable()`。
 
-共用 Web 的 `/#ring` 按一个 RGB 区域显示，提供调色、亮度、待机灯和启动闪烁。采用原厂的寄存器访问宽度、比较值和关断顺序后，真机全零时完全熄灭，逐路点亮分别为红、绿、蓝。蓝路驱动值为 120 时，实物看起来偏天蓝。
+共用 Web 的 `/#ring` 按一个 RGB 区域显示，提供调色、亮度、待机灯和启动闪烁。预览读取设备当前的 RGB 帧，与调色器使用同一套通道顺序。实机已验证从纯蓝直接切换为纯绿时，网页和实体颜色一致。混色的实际色相受三路发光强度影响，RGB 驱动值相同的两路可能亮度不同。
 
 ## Micro-USB 验证
 
