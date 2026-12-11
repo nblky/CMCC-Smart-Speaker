@@ -40,12 +40,11 @@ if [ "$board" = cmcc-sl1 ]; then
     exit
 fi
 if [ "$board" = mini-s1 ]; then
-    # BlueALSA selects BlueZ's audio profile at Kconfig time. Reconfigure
-    # cached BlueZ builds made before that profile was enabled.
-    for log in "$out"/build/bluez5_utils-*/config.log; do
-        if [ -f "$log" ] && grep -qx 'BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y' "$out/.config" &&
-            grep -q -- '--disable-a2dp' "$log"; then
-            make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads bluez5_utils-reconfigure
+    # BlueZ's generated plugin table can survive a reconfigure.
+    for plugins in "$out"/build/bluez5_utils-*/src/builtin.h; do
+        if [ -f "$plugins" ] && grep -qx 'BR2_PACKAGE_BLUEZ5_UTILS_PLUGINS_AUDIO=y' "$out/.config" &&
+            ! grep -q '__bluetooth_builtin_a2dp' "$plugins"; then
+            make -C "$out" BR2_DL_DIR=/downloads bluez5_utils-dirclean
         fi
     done
     make -C "$out" -j "${JOBS:-8}" BR2_DL_DIR=/downloads
