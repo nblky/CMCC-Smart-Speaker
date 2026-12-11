@@ -28,7 +28,7 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 - 无按键冷上电及 `adb reboot bootloader` 均回到原厂 ADB。监听未捕获 X1830 BootROM 下载设备。
 - X1830 手册第 21.3.3、32.4 和 32.6.3 节说明，复位采样的 `BOOT_SEL[1:0]` 由 PC01、PC00 提供，采样值为 `11` 时进入 USB 下载模式。手册列出的 USB ID 是 `a108:4785`。 [X1830 编程手册](https://github.com/Ingenic-community/datasheets/blob/main/X/X1830_PM_20200316.pdf)
 - 2026-12-11 的 Micro-USB ID 与 GND 测试中，MINI-S1 在 09:41:50 以 `a108:c309` 枚举。BootROM 的只读 `VR_GET_CPU_INFO` 请求返回八个字节 `54 20 33 20 30 20 56 20`。小板 ID 信号到主板启动选择信号的实际接法待测。
-- 进入 BootROM 后，第一阶段加载器需要初始化这块板的 DDR，再加载内核到 RAM。启动成功后，Mac 应出现 `/dev/cu.usbmodem*`。通过该端口执行 `uname -r` 和 `dmesg` 即可验收版本和启动日志。
+- 原厂 SPL 在文件偏移 `0x0af0` 调用 DDR 初始化，随后在 `0x0ba4` 进入 NAND 启动路径。USB 下载的第一阶段可参考原厂板级参数，初始化 DDR 后将控制权交回 BootROM。先用 USB 检查 DDR 读回，再加载内核到 RAM。启动成功后，Mac 应出现 `/dev/cu.usbmodem*`，可通过 `uname -r` 和 `dmesg` 核对版本和启动日志。
 
 已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。7.3.8 的真机启动仍待验证。
 
@@ -36,4 +36,4 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 
 在 Linux 3.10.14 上通过 Micro-USB ADB 连到 `Duros_dev`，用 `GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0` 构建共用的 `cmcc-web`。将程序放到设备 `/tmp` 的临时根目录，以 `MINI-S1` 运行并监听设备回环地址。Mac 通过 ADB 转发请求首页收到 HTTP 200。测试结束后清理了程序和转发。
 
-原厂 ALSA 已注册内置编解码器的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。用户态验证可继续用 Micro-USB 完成。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。7.3.8 的内存启动仍需确认 BootROM 下载入口。
+原厂 ALSA 已注册内置编解码器的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。用户态验证可继续用 Micro-USB 完成。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。BootROM 下载入口已实机确认，7.3.8 的内存启动仍需验证 USB 加载器和 DDR 初始化。
