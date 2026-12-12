@@ -16,10 +16,15 @@ kernel_archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.loc
 
 mkdir -p /work/kernel
 tar -xf "$sources/$kernel_archive" --strip-components=1 -C /work/kernel
-if [ "$rootfs" = --recovery ]; then
+if [ "$rootfs" = --recovery ] || [ "$rootfs" = --installer ]; then
 	dtb=minis1-recovery
 	image=minis1-recovery
 	description=Recovery
+	if [ "$rootfs" = --installer ]; then
+		dtb=minis1-installer
+		image=minis1-installer
+		description=Installer
+	fi
 	test -s "$2"
 	test -n "$3"
 	config=/work/recovery.config
@@ -114,7 +119,7 @@ cp "$board/minis1-restart.c" drivers/power/reset/
 printf '\nobj-$(CONFIG_MFD_SYSCON) += minis1-restart.o\n' >> drivers/power/reset/Makefile
 cp "$board/minis1-box-v2.dts" arch/mips/boot/dts/ingenic/
 cp "$board/minis1-nand.dts" arch/mips/boot/dts/ingenic/
-cp "$board/minis1-recovery.dts" arch/mips/boot/dts/ingenic/
+cp "$board/minis1-recovery.dts" "$board/minis1-installer.dts" arch/mips/boot/dts/ingenic/
 cp "$board/spi-ingenic-sfc.c" drivers/spi/
 printf '\nobj-$(CONFIG_SPI_MEM) += spi-ingenic-sfc.o\n' >> drivers/spi/Makefile
 cp "$board/pwm-minis1.c" drivers/pwm/
@@ -152,6 +157,10 @@ if [ "$description" = NAND ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((8 * 
 fi
 if [ "$description" = Recovery ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((16 * 1024 * 1024)) ]; then
 	echo "MINI-S1 recovery exceeds its 16 MiB NAND partition" >&2
+	exit 1
+fi
+if [ "$description" = Installer ] && [ "$(wc -c < "/work/$image.bin")" -gt $((16 * 1024 * 1024)) ]; then
+	echo "MINI-S1 installer exceeds the BootROM RAM image limit" >&2
 	exit 1
 fi
 install -m 644 "/work/$image.uImage" "/work/$image.bin" \

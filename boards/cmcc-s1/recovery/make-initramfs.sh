@@ -1,6 +1,7 @@
 #!/bin/sh
 set -eu
 board=${2:-cmcc-s1}
+installer=${3:-}
 target=/build/$board/target
 case "$board" in
     cmcc-s1) key=cmcc-s1-upgrade.pub; loader=ld-linux-aarch64.so.1; upgrade=/build/cmcc-s1-upgrade ;;
@@ -14,7 +15,13 @@ mkdir -p "$root/bin" "$root/sbin" "$root/lib" "$root/proc" "$root/sys" "$root/de
     "$root/etc" "$root/run/cmcc-s1-data" "$root/run/cmcc-mini-s1-data"
 ln -s lib "$root/lib64"
 install -m 0755 "$target/bin/busybox" "$root/bin/busybox"
-install -m 0755 "/project/boards/$board/recovery/init" "$root/init"
+init="/project/boards/$board/recovery/init"
+if [ -n "$installer" ]; then
+    [ "$board" = mini-s1 ]
+    init=/project/boards/mini-s1/installer/init
+    install -m 0644 "$installer" "$root/etc/minis1-recovery.uImage"
+fi
+install -m 0755 "$init" "$root/init"
 install -m 0755 "$upgrade" "$root/sbin/cmcc-s1-upgrade"
 install -m 0644 "/$key" "$root/etc/$key"
 for name in sh mount mountpoint cat grep sync umount reboot; do

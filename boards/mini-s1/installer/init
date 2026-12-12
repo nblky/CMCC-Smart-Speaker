@@ -1,0 +1,14 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+umask 077
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mount -t tmpfs -o size=50m,mode=0700 tmpfs /tmp
+/sbin/minis1-usb start
+if [ -c /dev/ttyGS0 ]; then exec >/dev/ttyGS0 2>&1; fi
+cmcc-s1-upgrade serve-mini-s1-installer || :
+echo "MINI-S1 installer stopped. Return to BootROM to retry."
+while :; do /bin/busybox sleep 60; done

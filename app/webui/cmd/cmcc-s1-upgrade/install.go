@@ -107,7 +107,32 @@ func installPackage(mini bool, packagePath string) error {
 			return err
 		}
 	}
-	if err := p.Walk(
+	if err := writeFirmware(p, volume, boot, mini); err != nil {
+		return err
+	}
+	if err := s1upgrade.WriteState(filepath.Join(staged, "installed"), m.Version+"\n"); err != nil {
+		return err
+	}
+	if err := setRequest(false); err != nil {
+		return err
+	}
+	// Once the boot request is clear, the installed system is authoritative.
+	if err := os.Remove(pending); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	if err := os.Remove(stagedPackage); err != nil && !errors.Is(err, os.ErrNotExist) {
+		fmt.Fprintln(os.Stderr, err)
+	}
+	if mini {
+		if err := os.Remove(filepath.Join(staged, "writing")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			fmt.Fprintln(os.Stderr, err)
+		}
+	}
+	return nil
+}
+
+func writeFirmware(p *s1upgrade.Package, volume, boot string, mini bool) error {
+	return p.Walk(
 		func(image s1upgrade.Image, r io.Reader) error {
 			fmt.Println("Updating system rootfs")
 			if err := s1upgrade.Run(r, "ubiupdatevol", "-s", strconv.FormatInt(image.Bytes, 10), volume, "-"); err != nil {
@@ -134,28 +159,7 @@ func installPackage(mini bool, packagePath string) error {
 				return err
 			}
 			return verifyBoot(boot, image)
-		}); err != nil {
-		return err
-	}
-	if err := s1upgrade.WriteState(filepath.Join(staged, "installed"), m.Version+"\n"); err != nil {
-		return err
-	}
-	if err := setRequest(false); err != nil {
-		return err
-	}
-	// Once the boot request is clear, the installed system is authoritative.
-	if err := os.Remove(pending); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
-	if err := os.Remove(stagedPackage); err != nil && !errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintln(os.Stderr, err)
-	}
-	if mini {
-		if err := os.Remove(filepath.Join(staged, "writing")); err != nil && !errors.Is(err, os.ErrNotExist) {
-			fmt.Fprintln(os.Stderr, err)
-		}
-	}
-	return nil
+		})
 }
 
 func systemVolume(mtd, name string, size int64) (string, error) {

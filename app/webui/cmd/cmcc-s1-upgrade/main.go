@@ -78,6 +78,8 @@ func command(args []string) error {
 		return install(false)
 	case len(args) == 1 && args[0] == "install-mini-s1":
 		return install(true)
+	case len(args) == 1 && args[0] == "serve-mini-s1-installer":
+		return serveMiniS1Installer()
 	case len(args) == 1 && args[0] == "serve-mini-s1":
 		return serveMiniS1Recovery()
 	default:

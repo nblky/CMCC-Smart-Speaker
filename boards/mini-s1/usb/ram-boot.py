@@ -64,7 +64,15 @@ def build_stage1(stock, wrapper):
 
 
 def open_libusb():
-    lib = c.CDLL(ctypes.util.find_library('usb-1.0') or '/opt/homebrew/lib/libusb-1.0.dylib')
+    library = ctypes.util.find_library('usb-1.0')
+    if not library:
+        library = next((str(path) for path in (
+            Path('/opt/homebrew/lib/libusb-1.0.dylib'),
+            Path('/usr/local/lib/libusb-1.0.dylib'),
+        ) if path.is_file()), None)
+    if not library:
+        raise RuntimeError('Install libusb with: brew install libusb')
+    lib = c.CDLL(library)
     lib.libusb_init.argtypes = [c.POINTER(c.c_void_p)]
     lib.libusb_open_device_with_vid_pid.argtypes = [c.c_void_p, c.c_uint16, c.c_uint16]
     lib.libusb_open_device_with_vid_pid.restype = c.c_void_p
@@ -185,6 +193,17 @@ def load_image(rom, cached_address, data):
     print(f'Image readback matched at {address:#010x} ({len(data)} bytes)', flush=True)
 
 
+def boot_image(stage, shim, kernel):
+    if not 0 < len(kernel) <= MAX_RAM_IMAGE or kernel.startswith(bytes.fromhex('27051956')):
+        raise ValueError('Use a raw kernel RAM payload of at most 16 MiB')
+    with connect() as rom:
+        initialize_ddr(rom, stage)
+        load_image(rom, KERNEL_ADDRESS, kernel)
+        load_image(rom, SHIM_ADDRESS, shim)
+        rom.request(FLUSH_CACHES)
+        rom.request(START2, SHIM_ADDRESS)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stock_backup', type=Path)
@@ -200,12 +219,7 @@ def main():
         shim = assemble(source / 'enter-kernel.S', args.llvm_bin, Path(build))
 
     old_ports = set(glob.glob('/dev/cu.usbmodem*'))
-    with connect() as rom:
-        initialize_ddr(rom, stage)
-        load_image(rom, KERNEL_ADDRESS, kernel)
-        load_image(rom, SHIM_ADDRESS, shim)
-        rom.request(FLUSH_CACHES)
-        rom.request(START2, SHIM_ADDRESS)
+    boot_image(stage, shim, kernel)
 
     deadline = time.monotonic() + 30
     while time.monotonic() < deadline:

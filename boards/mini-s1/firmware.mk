@@ -83,3 +83,30 @@ web-upgrade: nand-images recovery-image
 		"$$(cd "$(CURDIR)" && awk '$$2 ~ /^linux-[0-9]/ {sub(/^linux-/, "", $$2); sub(/\.tar\.xz$$/, "", $$2); print $$2}' tools/sources.lock)" \
 		"$(CURDIR)/$(OUTPUT)/nand-candidate/system.ubifs" "$(CURDIR)/$(OUTPUT)/nand-candidate/minis1-nand.uImage" \
 		"$(CURDIR)/$(OUTPUT)/nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz"
+
+MINIS1_INSTALLER := $(OUTPUT)/installer
+MINIS1_INSTALL_RECOVERY ?= $(MINIS1_RECOVERY)/minis1-recovery.uImage
+MINIS1_INSTALL_PACKAGE ?= $(OUTPUT)/nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz
+MINIS1_STOCK_UBOOT ?=
+MINIS1_LLVM_BIN ?= /opt/homebrew/opt/llvm/bin
+
+.PHONY: installer-image first-install-tool
+installer-image: sources kernel-builder rootfs-builder
+	test -s "$(MINIS1_INSTALL_RECOVERY)" && test -s "$(MINIS1_PUBLIC_KEY)"
+	mkdir -p "$(MINIS1_INSTALLER)"
+	cd app/webui && GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+		-o "$(CURDIR)/$(MINIS1_INSTALLER)/cmcc-s1-upgrade" ./cmd/cmcc-s1-upgrade
+	docker run --rm --platform linux/amd64 --network none \
+		-v "$(CURDIR):/project:ro" -v cmcc-speaker-minis1-buildroot:/build:ro \
+		-v "$(CURDIR)/$(MINIS1_INSTALLER):/out" -v "$(MINIS1_PUBLIC_KEY):/cmcc-mini-s1-upgrade.pub:ro" \
+		-v "$(abspath $(MINIS1_INSTALL_RECOVERY)):/recovery.uImage:ro" \
+		$(MINIS1_BRBUILDER) /project/boards/cmcc-s1/recovery/make-initramfs.sh /out/installer.cpio.gz mini-s1 /recovery.uImage
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(MINIS1_INSTALLER):/out" \
+		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh --installer /out/installer.cpio.gz first-install
+
+first-install-tool: installer-image
+	test -s "$(MINIS1_STOCK_UBOOT)"
+	cd app/webui && go run ./cmd/cmcc-s1-upgrade verify-mini-s1 "$(MINIS1_PUBLIC_KEY)" "$(abspath $(MINIS1_INSTALL_PACKAGE))"
+	python3 $(MINIS1_BOARD)/installer/bundle.py "$(MINIS1_INSTALLER)" "$(MINIS1_STOCK_UBOOT)" \
+		"$(MINIS1_LLVM_BIN)" "$(MINIS1_INSTALL_PACKAGE)" "$(MINIS1_INSTALL_RECOVERY)" "$(MINIS1_PUBLIC_KEY)"

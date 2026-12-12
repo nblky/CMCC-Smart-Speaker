@@ -88,6 +88,10 @@ python3 boards/mini-s1/usb/ram-boot.py /path/to/mtdblock0_uboot.img out/mini-s1/
 
 加载器从原厂备份提取 SPL 的板级 DDR 初始化代码，运行到 NAND 启动前即返回 BootROM。完成两个 DDR 区域及内核载荷的读回后，再启动内核。芯片每次冷启动只执行一次第一阶段程序。
 
+## 原厂机首次安装
+
+Mac 端首刷包从 Micro‑USB BootROM 加载独立 RAM 安装环境，备份原机分区并回读校验签名固件和配套 Recovery。安装和打包步骤见 [MINI-S1 首刷工具](installer/README.md)。
+
 ## 检查原厂 NAND
 
 在 USB 诊断终端运行 `cat /proc/mtd`。原厂布局依次为 `uboot`、`nv`、`kernel`、`recovery`、`system` 和 `userdata`。从 `/sys/class/mtd/mtdN` 读取 `flags`、`bad_blocks` 和 `ecc_failures`。六个分区的 `flags` 应清除 `MTD_WRITEABLE`（`0x400`），此时可以用 `sha256sum /dev/mtd0ro` 与原厂的 U-Boot 备份比对。
