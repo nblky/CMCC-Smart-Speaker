@@ -10,6 +10,7 @@ import hashlib
 from pathlib import Path
 import struct
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 import time
 
@@ -64,14 +65,17 @@ def build_stage1(stock, wrapper):
 
 
 def open_libusb():
-    library = ctypes.util.find_library('usb-1.0')
-    if not library:
-        library = next((str(path) for path in (
-            Path('/opt/homebrew/lib/libusb-1.0.dylib'),
-            Path('/usr/local/lib/libusb-1.0.dylib'),
-        ) if path.is_file()), None)
-    if not library:
-        raise RuntimeError('Install libusb with: brew install libusb')
+    if sys.platform == 'win32':
+        library = str(Path(sys.executable).with_name('libusb-1.0.dll'))
+    else:
+        library = ctypes.util.find_library('usb-1.0')
+        if not library:
+            library = next((str(path) for path in (
+                Path('/opt/homebrew/lib/libusb-1.0.dylib'),
+                Path('/usr/local/lib/libusb-1.0.dylib'),
+            ) if path.is_file()), None)
+        if not library:
+            raise RuntimeError('Install libusb with: brew install libusb')
     lib = c.CDLL(library)
     lib.libusb_init.argtypes = [c.POINTER(c.c_void_p)]
     lib.libusb_open_device_with_vid_pid.argtypes = [c.c_void_p, c.c_uint16, c.c_uint16]
@@ -142,6 +146,8 @@ def connect():
     try:
         rom.device = lib.libusb_open_device_with_vid_pid(ctx, VID, PID)
         if not rom.device:
+            if sys.platform == 'win32':
+                raise RuntimeError('请检查设备管理器中的 BootROM A108:C309，并用 Zadig 为它安装 WinUSB。')
             raise RuntimeError('Attach the MINI-S1 in USB download mode (a108:c309)')
         try:
             rom.check(lib.libusb_claim_interface(rom.device, 0), 'Claim BootROM USB interface')

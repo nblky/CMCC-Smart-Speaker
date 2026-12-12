@@ -16,6 +16,10 @@ kernel_archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.loc
 
 mkdir -p /work/kernel
 tar -xf "$sources/$kernel_archive" --strip-components=1 -C /work/kernel
+case "$rootfs" in
+	--windows-recovery) rootfs=--recovery; usb_ncm=y ;;
+	--windows-installer) rootfs=--installer; usb_ncm=y ;;
+esac
 if [ "$rootfs" = --recovery ] || [ "$rootfs" = --installer ]; then
 	dtb=minis1-recovery
 	image=minis1-recovery
@@ -44,6 +48,10 @@ CONFIG_HIGH_RES_TIMERS=y
 KCONFIG
 	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$2" >> "$config"
 	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET PACKET COMPAT_32BIT_TIME HIGH_RES_TIMERS RD_GZIP"
+	if [ "${usb_ncm:-}" = y ]; then
+		printf '%s\n' CONFIG_USB_CONFIGFS_NCM=y >> "$config"
+		required="$required USB_CONFIGFS_NCM"
+	fi
 elif [ -n "$rootfs" ]; then
 	# Keep the diagnostics image as a separate target with the legacy serial gadget.
 	config=/work/buildroot-ram.config

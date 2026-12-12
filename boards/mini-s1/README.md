@@ -90,7 +90,7 @@ python3 boards/mini-s1/usb/ram-boot.py /path/to/mtdblock0_uboot.img out/mini-s1/
 
 ## 原厂机首次安装
 
-Mac 端首刷包从 Micro‑USB BootROM 加载独立 RAM 安装环境，备份原机分区并回读校验签名固件和配套 Recovery。安装和打包步骤见 [MINI-S1 首刷工具](installer/README.md)。
+首刷包从 Micro‑USB BootROM 加载独立 RAM 安装环境，备份原机分区并回读校验签名固件和配套 Recovery。安装和打包步骤见 [macOS 首刷](installer/README.md)和 [Windows 11 首刷](installer/Windows.md)。
 
 ## 检查原厂 NAND
 

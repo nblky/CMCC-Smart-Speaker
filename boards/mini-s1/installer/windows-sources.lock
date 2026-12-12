@@ -1,0 +1,4 @@
+1ec066fb61ba5e8c73e29e048cd07c26850f74585e3a116005135b31b8004890  python-3.13.11-embed-amd64.zip  https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-amd64.zip
+82e03e56e45fa76d1a6c4700434adb46a041f8291e1dfa23fdd9e9a43655c7bf  python-3.13.11-embed-arm64.zip  https://www.python.org/ftp/python/3.13.11/python-3.13.11-embed-arm64.zip
+7fb1dfec805b97983763d7d0ae244320da12add1003d4249c96cc4d586398c79  libusb-1.0.30.7z  https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.7z
+fea36f34f9156400209595e300840767ab1a385ede1dc7ee893015aea9c6dbaf  libusb-1.0.30.tar.bz2  https://github.com/libusb/libusb/releases/download/v1.0.30/libusb-1.0.30.tar.bz2

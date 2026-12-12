@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import shutil
 import struct
+import subprocess
 import tarfile
 import tempfile
 import zipfile
@@ -44,10 +45,30 @@ def verify_recovery(image, key):
         raise ValueError("Recovery image and release signing key do not match")
 
 
+def install_windows_runtime(root, sources):
+    for line in (HERE / "windows-sources.lock").read_text().splitlines():
+        sha, name, _ = line.split()
+        if hashlib.sha256((sources / name).read_bytes()).hexdigest() != sha:
+            raise ValueError(f"{name} failed SHA-256 validation")
+    libusb = sources / "libusb-1.0.30.7z"
+    with tarfile.open(sources / "libusb-1.0.30.tar.bz2") as archive:
+        with archive.extractfile("libusb-1.0.30/COPYING") as license_file:
+            (root / "libusb-COPYING.txt").write_bytes(license_file.read())
+    shutil.copy2(HERE / "windows-sources.lock", root / "runtime-sources.txt")
+    for architecture, library in (("amd64", "MS64"), ("arm64", "ARM64")):
+        runtime = root / "runtime" / architecture.upper()
+        with zipfile.ZipFile(sources / f"python-3.13.11-embed-{architecture}.zip") as archive:
+            archive.extractall(runtime)
+        dll = f"VS2025/{library}/dll/libusb-1.0.dll"
+        with (runtime / "libusb-1.0.dll").open("wb") as out:
+            subprocess.run(["bsdtar", "-xOf", libusb, dll], stdout=out, check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("output", "stock_uboot", "llvm_bin", "package", "recovery", "public"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--windows-deps", type=Path)
     args = parser.parse_args()
     ram_boot = runpy.run_path(str(USB / "ram-boot.py"))
     key = args.public.read_bytes()
@@ -62,12 +83,21 @@ def main():
         with package.extractfile("manifest.json") as manifest:
             version = json.load(manifest)["version"]
     folder = "CMCC-MINI-S1-First-Install"
+    if args.windows_deps:
+        if b"export CMCC_USB_ETHERNET=ncm" not in files.get("etc/default/cmcc-web", b""):
+            raise ValueError("Windows requires the NCM RAM installer")
+        folder += "-Windows"
     with tempfile.TemporaryDirectory(dir=args.output) as temp:
         base = Path(temp)
         root = base / folder
         root.mkdir()
-        for name in ("flash.py", "刷机.command", "README.md"):
+        launchers = ("Windows.md",) if args.windows_deps else ("刷机.command", "README.md")
+        for name in ("flash.py", *launchers):
             shutil.copy2(HERE / name, root / name)
+        if args.windows_deps:
+            launcher = (HERE / "Flash.cmd").read_text().replace("\n", "\r\n")
+            (root / "Flash.cmd").write_bytes(launcher.encode("ascii"))
+            install_windows_runtime(root, args.windows_deps)
         shutil.copy2(USB / "ram-boot.py", root / "ram-boot.py")
         shutil.copy2(args.output / "minis1-installer.bin", root / "minis1-installer.bin")
         shutil.copy2(args.package, root / "firmware.tar.gz")
@@ -80,7 +110,9 @@ def main():
         (root / "VERSION").write_text(version + "\n")
         archive = args.output / (folder + ".zip")
         with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zip_file:
-            for path in sorted(root.iterdir()):
+            for path in sorted(root.rglob("*")):
+                if not path.is_file():
+                    continue
                 zip_file.write(path, path.relative_to(base))
         print(archive)
 

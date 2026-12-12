@@ -4,6 +4,13 @@
 
 gadget=/sys/kernel/config/usb_gadget/mini-s1
 data=/run/cmcc-mini-s1-data
+function_type=${CMCC_USB_ETHERNET:-ecm}
+case "$function_type" in
+	ecm) product_id=0x0104 ;;
+	ncm) product_id=0x0105 ;;
+	*) exit 2 ;;
+esac
+network=$function_type.usb0
 
 usb_mac_suffix() (
 	directory=$data/cmcc-mini-s1
@@ -38,25 +45,25 @@ start() (
 	cd "$gadget"
 	if [ -z "$(cat UDC)" ]; then
 		echo 0x1d6b > idVendor
-		echo 0x0104 > idProduct
+		echo "$product_id" > idProduct
 		echo 0xef > bDeviceClass
 		echo 0x02 > bDeviceSubClass
 		echo 0x01 > bDeviceProtocol
-		mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ecm.usb0 functions/acm.GS0
+		mkdir -p strings/0x409 configs/c.1/strings/0x409 "functions/$network" functions/acm.GS0
 		echo "MINI-S1" > strings/0x409/product
 		echo "Smart Speaker Buildroot" > strings/0x409/manufacturer
 		echo "USB Ethernet and console" > configs/c.1/strings/0x409/configuration
-		if [ ! -L configs/c.1/ecm.usb0 ] && suffix=$(usb_mac_suffix); then
-			echo "02:$suffix" > functions/ecm.usb0/host_addr
-			echo "06:$suffix" > functions/ecm.usb0/dev_addr
+		if [ ! -L "configs/c.1/$network" ] && suffix=$(usb_mac_suffix); then
+			echo "02:$suffix" > "functions/$network/host_addr"
+			echo "06:$suffix" > "functions/$network/dev_addr"
 		fi
-		for function in ecm.usb0 acm.GS0; do
+		for function in "$network" acm.GS0; do
 			[ -L "configs/c.1/$function" ] || ln -s "functions/$function" configs/c.1/
 		done
 		echo 13500000.usb > UDC
 	fi
 
-	ifname=$(cat functions/ecm.usb0/ifname)
+	ifname=$(cat "functions/$network/ifname")
 	ip addr replace "$CMCC_USB_IP/30" dev "$ifname"
 	ip link set "$ifname" up
 	cat > /run/cmcc-usb-dhcp.conf <<CFG

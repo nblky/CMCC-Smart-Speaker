@@ -110,3 +110,37 @@ first-install-tool: installer-image
 	cd app/webui && go run ./cmd/cmcc-s1-upgrade verify-mini-s1 "$(MINIS1_PUBLIC_KEY)" "$(abspath $(MINIS1_INSTALL_PACKAGE))"
 	python3 $(MINIS1_BOARD)/installer/bundle.py "$(MINIS1_INSTALLER)" "$(MINIS1_STOCK_UBOOT)" \
 		"$(MINIS1_LLVM_BIN)" "$(MINIS1_INSTALL_PACKAGE)" "$(MINIS1_INSTALL_RECOVERY)" "$(MINIS1_PUBLIC_KEY)"
+
+MINIS1_WINDOWS := $(OUTPUT)/installer-windows
+MINIS1_WINDOWS_RECOVERY := $(MINIS1_WINDOWS)/recovery
+MINIS1_WINDOWS_DEPS ?= $(CURDIR)/.cache/mini-s1-windows
+
+.PHONY: windows-installer-image first-install-tool-windows
+windows-installer-image: sources kernel-builder rootfs-builder
+	test -s "$(MINIS1_PUBLIC_KEY)"
+	mkdir -p "$(MINIS1_WINDOWS_RECOVERY)"
+	cd app/webui && GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
+		-o "$(CURDIR)/$(MINIS1_WINDOWS)/cmcc-s1-upgrade" ./cmd/cmcc-s1-upgrade
+	docker run --rm --platform linux/amd64 --network none \
+		-v "$(CURDIR):/project:ro" -v cmcc-speaker-minis1-buildroot:/build:ro \
+		-v "$(CURDIR)/$(MINIS1_WINDOWS):/out" -v "$(MINIS1_PUBLIC_KEY):/cmcc-mini-s1-upgrade.pub:ro" \
+		$(MINIS1_BRBUILDER) /project/boards/cmcc-s1/recovery/make-initramfs.sh /out/recovery/recovery.cpio.gz mini-s1 "" ncm
+	label=$$(cd app/webui && go run ./cmd/cmcc-s1-upgrade label-mini-s1 "$(MINIS1_PUBLIC_KEY)") && \
+		docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(MINIS1_WINDOWS_RECOVERY):/out" \
+		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh --windows-recovery /out/recovery.cpio.gz "$$label"
+	docker run --rm --platform linux/amd64 --network none \
+		-v "$(CURDIR):/project:ro" -v cmcc-speaker-minis1-buildroot:/build:ro \
+		-v "$(CURDIR)/$(MINIS1_WINDOWS):/out" -v "$(MINIS1_PUBLIC_KEY):/cmcc-mini-s1-upgrade.pub:ro" \
+		$(MINIS1_BRBUILDER) /project/boards/cmcc-s1/recovery/make-initramfs.sh /out/installer.cpio.gz mini-s1 /out/recovery/minis1-recovery.uImage ncm
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(MINIS1_WINDOWS):/out" \
+		$(MINIS1_KBUILDER) /project/$(MINIS1_BOARD)/linux/build-ram.sh --windows-installer /out/installer.cpio.gz first-install
+
+first-install-tool-windows: windows-installer-image
+	test -s "$(MINIS1_STOCK_UBOOT)"
+	sh $(MINIS1_BOARD)/installer/fetch-windows-deps.sh "$(MINIS1_WINDOWS_DEPS)"
+	cd app/webui && go run ./cmd/cmcc-s1-upgrade verify-mini-s1 "$(MINIS1_PUBLIC_KEY)" "$(abspath $(MINIS1_INSTALL_PACKAGE))"
+	python3 $(MINIS1_BOARD)/installer/bundle.py "$(MINIS1_WINDOWS)" "$(MINIS1_STOCK_UBOOT)" \
+		"$(MINIS1_LLVM_BIN)" "$(MINIS1_INSTALL_PACKAGE)" "$(MINIS1_WINDOWS_RECOVERY)/minis1-recovery.uImage" \
+		"$(MINIS1_PUBLIC_KEY)" --windows-deps "$(MINIS1_WINDOWS_DEPS)"

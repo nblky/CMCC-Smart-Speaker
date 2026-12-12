@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""在 macOS 上通过 Micro-USB 首次安装 CMCC MINI-S1 固件。"""
+"""在 macOS 或 Windows 上通过 Micro-USB 首次安装 CMCC MINI-S1 固件。"""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
 import hashlib
 import http.client
+import ipaddress
 import json
 import os
 from pathlib import Path
 import runpy
-import sys
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -26,8 +26,9 @@ PARTS = {
 
 
 @contextmanager
-def request(path, *, body=None, headers=None, timeout=8):
-    conn = http.client.HTTPConnection(DEVICE, timeout=timeout, source_address=(HOST, 0))
+def request(path, *, body=None, headers=None, timeout=8, address=DEVICE):
+    source = (HOST, 0) if address == DEVICE else None
+    conn = http.client.HTTPConnection(address, timeout=timeout, source_address=source)
     try:
         conn.request("GET" if body is None else "POST", path, body, headers or {})
         response = conn.getresponse()
@@ -95,7 +96,7 @@ def backup(destination):
                 os.fsync(data.fileno())
         checksums[part] = digest.hexdigest()
         if wait_for(installer_status, 8)["backups"].get(part) != checksums[part]:
-            raise RuntimeError(f"{part} 的 Mac 与音箱 SHA-256 校验不同")
+            raise RuntimeError(f"{part} 在电脑和音箱上的 SHA-256 校验不同")
     with (destination / "SHA256SUMS").open("x") as manifest:
         for part, checksum in checksums.items():
             manifest.write(f"{checksum}  {PARTS[part][0]}\n")
@@ -104,8 +105,8 @@ def backup(destination):
     return checksums
 
 
-def firmware_status():
-    with request("/api/firmware-status") as response:
+def firmware_status(address):
+    with request("/api/firmware-status", address=address) as response:
         return json.load(response)
 
 
@@ -115,10 +116,13 @@ def main():
     modes.add_argument("--check", action="store_true", help="启动 RAM 环境并核对设备")
     modes.add_argument("--verify-boot", action="store_true", help="在正常接法上电后验证 NAND 固件版本")
     parser.add_argument("--backup-dir", type=Path, help="将原机数据备份到指定的新目录")
+    parser.add_argument("--address", type=ipaddress.IPv4Address, help="用音箱的 Wi-Fi IPv4 地址检查 NAND 启动")
     args = parser.parse_args()
+    if args.address and not args.verify_boot:
+        parser.error("--address 需要与 --verify-boot 一起使用")
     version = (HERE / "VERSION").read_text().strip()
     if args.verify_boot:
-        status = wait_for(firmware_status, 90)
+        status = wait_for(lambda: firmware_status(str(args.address or DEVICE)), 90)
         upgrade = status["upgrade"]
         if status["bootMode"] != "nand" or not status["settingsPersistent"] or not upgrade["installReady"]:
             raise RuntimeError("正常系统或配套 Recovery 尚未就绪")
@@ -163,7 +167,10 @@ def main():
     if installed != version:
         raise RuntimeError(f"设备返回的安装版本不匹配 {installed}")
     print(f"{installed} 已写入并通过回读。请断电，解除 ID 与 GND 的短接，再正常接回上电。")
-    print("正常上电后运行 python3 flash.py --verify-boot 检查启动。")
+    if os.name == "nt":
+        print("正常上电并配网后，运行 Flash.cmd --verify-boot --address 音箱Wi-Fi地址 检查启动。")
+    else:
+        print("正常上电后运行 python3 flash.py --verify-boot 检查启动。")
 
 
 if __name__ == "__main__":
