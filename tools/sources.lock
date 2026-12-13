@@ -2,4 +2,5 @@
 92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec linux-7.3.8.tar.xz https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.3.8.tar.xz
 8a27bfc081bafed8c24dd70fab0d96f098e5a0bfcd08d3da672595f225ab8993 wireless-regdb-2026.05.30.tar.xz https://cdn.kernel.org/pub/software/network/wireless-regdb/wireless-regdb-2026.05.30.tar.xz
 9e70a981946abeeb6437d9a27d8437cea15aa4df72f8d56ded0ae28af484d2f4 rtl8723ds-bt-14cedf3a9fec1aa8c500fa52f3e3acc433cbcf08.tar.gz https://codeload.github.com/wsyco/RTL8723DS_BT_Linux/tar.gz/14cedf3a9fec1aa8c500fa52f3e3acc433cbcf08
+9b1bdd6ea4b1f366201e7b832f4547b26f8f83e05249c5ef7d6fa9a679aa3779 rtl8723ds-fw-aa9937de.bin https://raw.githubusercontent.com/radxa/rkwifibt/bf5f91cb0e641962630979a8b73f668ae8bd8ed9/realtek/RTL8723DS/rtl8723d_fw
 7f4ca1d3b773c41b031019d1249b2c58e6beb470eeabacfa0a0813c5e8bb7e5b arm-gnu-toolchain-14.3.rel1-aarch64-aarch64-none-linux-gnu.tar.xz https://armkeil.blob.core.windows.net/developer/Files/downloads/gnu/14.3.rel1/binrel/arm-gnu-toolchain-14.3.rel1-aarch64-aarch64-none-linux-gnu.tar.xz
