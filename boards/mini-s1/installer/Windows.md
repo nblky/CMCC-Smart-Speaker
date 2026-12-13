@@ -12,6 +12,8 @@
 
 原厂备份遇到短暂连接中断时会自动重试。使用本版 RAM 安装环境时，工具会从当前分区已接收的位置继续，分区完整传输并通过 SHA‑256 校验后才保存为正式备份文件。若之前加载了旧版 RAM 环境，先断电重进 BootROM，再运行本版 `Flash.cmd`。
 
+固件上传后若 Windows 等待结果超时，请保持供电与 USB 连接。在同一个 Windows 刷机目录运行 `Flash.cmd --install-status` 可查询当前阶段。返回 `complete` 和已安装版本后，可以解除 ID 与 GND 短接并正常上电。返回 `failed` 会附带错误信息。
+
 RAM 安装环境与配套 Recovery 通过 USB DHCP 分配 `192.168.78.2`。若 Windows 已显示 USB NCM 网卡但一直未获取地址，可将这块网卡的 IPv4 地址手动设为 `192.168.78.2`，子网掩码为 `255.255.255.252`。NCM 阶段的 USB ID 是 `1D6B:0105`，使用 Windows 自带的 NCM 驱动。常规固件的 USB 网卡延用 ECM，Windows 下常规管理请走 Wi‑Fi。
 
 备份也可用 `Flash.cmd --backup-dir "D:\MINI-S1-Backup"` 保存到指定的新目录。首次安装保留 U‑Boot、NV 和 userdata。请保存好首次备份及其校验清单。

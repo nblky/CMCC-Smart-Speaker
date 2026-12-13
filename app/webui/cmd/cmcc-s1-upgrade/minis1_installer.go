@@ -39,6 +39,12 @@ type installerPartition struct {
 	usable int64
 }
 
+type miniInstallerProgress struct {
+	Stage     string `json:"stage"`
+	Installed string `json:"installed,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
 func miniInstallerPartitions() (map[string]installerPartition, error) {
 	partitions := make(map[string]installerPartition)
 	for _, spec := range []struct {
@@ -126,8 +132,8 @@ func serveMiniS1Installer() error {
 func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte, preflight error, bootloader []byte) http.Handler {
 	var work sync.Mutex
 	var stage atomic.Value
-	stage.Store("idle")
-	report := func(next string) { stage.Store(next) }
+	stage.Store(miniInstallerProgress{Stage: "idle"})
+	report := func(next string) { stage.Store(miniInstallerProgress{Stage: next}) }
 	backups := make(map[string]string)
 	backupErrors := make(map[string]string)
 	version := ""
@@ -206,13 +212,13 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 		}
 		installed, err := installMiniS1FromRAM(http.MaxBytesReader(w, r.Body, s1upgrade.MiniS1RAMUploadLimit), partitions, key, report)
 		if err != nil {
-			report("idle")
+			stage.Store(miniInstallerProgress{Stage: "failed", Error: err.Error()})
 			fmt.Fprintln(os.Stderr, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		version = installed
-		report("complete")
+		stage.Store(miniInstallerProgress{Stage: "complete", Installed: version})
 		fmt.Fprintln(w, version)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -225,7 +231,24 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodGet && r.URL.Path == "/progress" {
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"stage": stage.Load()})
+			_ = json.NewEncoder(w).Encode(stage.Load())
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/diagnostic/install-log" {
+			file, err := os.Open("/run/minis1-installer.log")
+			if err != nil {
+				http.Error(w, "Installer log unavailable", http.StatusNotFound)
+				return
+			}
+			defer file.Close()
+			info, err := file.Stat()
+			if err != nil {
+				http.Error(w, "Installer log unavailable", http.StatusInternalServerError)
+				return
+			}
+			const tail = 16 << 10
+			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+			_, _ = io.Copy(w, io.NewSectionReader(file, max(info.Size()-tail, 0), tail))
 			return
 		}
 		if r.Method == http.MethodGet && r.URL.Path == "/diagnostic/uboot" && bootloaderHash != "" {
@@ -387,7 +410,7 @@ func writeMiniInstallerRecovery(device string, data []byte, report func(string))
 	digest := sha256.Sum256(data)
 	// Permit another attempt after a completed Recovery write.
 	image := s1upgrade.Image{Bytes: size, SHA256: hex.EncodeToString(digest[:])}
-	report("verify_recovery")
+	report("check_recovery")
 	if verifyBoot(device, image) == nil {
 		return nil
 	}

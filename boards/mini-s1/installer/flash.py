@@ -30,6 +30,7 @@ PARTS = {
 }
 INSTALL_STAGES = {
     "verify_package": "音箱正在验签并检查可写容量",
+    "check_recovery": "正在读取现有 Recovery",
     "write_recovery": "正在写入 Recovery",
     "verify_recovery": "正在校验 Recovery",
     "write_system": "正在写入 system",
@@ -279,6 +280,11 @@ def upload_chunks(data, length, progress):
         progress.update(label, sent, length)
 
 
+def install_status():
+    with request("/progress", headers=USB_HEADER, timeout=5) as response:
+        return json.load(response)
+
+
 def show_install_stages(sent, stop):
     while not sent.wait(0.2):
         if stop.is_set():
@@ -287,10 +293,10 @@ def show_install_stages(sent, stop):
     previous = None
     while not stop.is_set():
         try:
-            with request("/progress", headers=USB_HEADER, timeout=2) as response:
-                stage = json.load(response).get("stage")
+            stage = install_status().get("stage")
         except (OSError, http.client.HTTPException, ValueError, RuntimeError):
-            return
+            stop.wait(1)
+            continue
         if stage != previous and stage in INSTALL_STAGES:
             print(f"{INSTALL_STAGES[stage]}…", flush=True)
         previous = stage
@@ -316,6 +322,22 @@ def install(package, checksums, progress):
         monitor.join()
 
 
+def check_interrupted_install(version, error):
+    try:
+        status = wait_for(install_status, 12)
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+        status = {}
+    if status.get("stage") == "complete" and status.get("installed") == version:
+        return version
+    if status.get("stage") == "failed":
+        raise RuntimeError(f"音箱报告安装失败。{status.get('error', '')}") from error
+    stage = INSTALL_STAGES.get(status.get("stage"), "暂时无法读取")
+    raise RuntimeError(
+        f"安装连接中断。{error}\n最后查询到的状态为「{stage}」。"
+        "\n请保持供电和 USB 连接，可运行 Flash.cmd --install-status 查询刷写结果。"
+    ) from error
+
+
 def firmware_status(address):
     with request("/api/firmware-status", address=address) as response:
         return json.load(response)
@@ -327,11 +349,16 @@ def main():
     modes.add_argument("--check", action="store_true", help="启动 RAM 环境并核对设备")
     modes.add_argument("--verify-boot", action="store_true", help="在正常接法上电后验证 NAND 固件版本")
     modes.add_argument("--dump-uboot", type=Path, metavar="FILE", help="只读导出 U-Boot 到指定的新文件")
+    modes.add_argument("--install-status", action="store_true", help="只读查询当前 RAM 刷机结果")
     parser.add_argument("--backup-dir", type=Path, help="将原机数据备份到指定的新目录")
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="用音箱的 Wi-Fi IPv4 地址检查 NAND 启动")
     args = parser.parse_args()
     if args.address and not args.verify_boot:
         parser.error("--address 需要与 --verify-boot 一起使用")
+    if args.install_status:
+        status = install_status()
+        print(json.dumps(status, ensure_ascii=False))
+        return
     version = (HERE / "VERSION").read_text().strip()
     if args.verify_boot:
         status = wait_for(lambda: firmware_status(str(args.address or DEVICE)), 90)
@@ -383,7 +410,7 @@ def main():
         installed = install(HERE / "firmware.tar.gz", checksums, progress)
     except (OSError, http.client.HTTPException) as error:
         progress.finish_line()
-        raise RuntimeError(f"安装连接中断。请保持供电，等待音箱完成正在进行的操作后再检查。{error}") from error
+        installed = check_interrupted_install(version, error)
     finally:
         progress.finish_line()
     if installed != version:
