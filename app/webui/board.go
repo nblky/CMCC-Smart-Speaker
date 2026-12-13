@@ -5,7 +5,6 @@ import (
 	"crypto/sha1"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"golang.org/x/crypto/pbkdf2"
 	"net"
 	"os"
@@ -177,10 +176,21 @@ func joinWifi(ssid, pass string) error {
 			}
 		}
 	}()
-	for _, cmd := range []string{fmt.Sprintf("SET_NETWORK %s ssid %x", newID, ssid), "SET_NETWORK " + newID + " key_mgmt WPA-PSK", "SET_NETWORK " + newID + " psk " + psk, "SELECT_NETWORK " + newID} {
-		if _, e = wpa(cmd); e != nil {
+	// Use the same network fields for the first association and every boot.
+	// A hidden AP only responds to a probe directed at its SSID.
+	network := []string{
+		"ssid=" + hex.EncodeToString([]byte(ssid)),
+		"scan_ssid=1",
+		"key_mgmt=WPA-PSK",
+		"psk=" + psk,
+	}
+	for _, field := range network {
+		if _, e = wpa("SET_NETWORK " + newID + " " + strings.Replace(field, "=", " ", 1)); e != nil {
 			return e
 		}
+	}
+	if _, e = wpa("SELECT_NETWORK " + newID); e != nil {
+		return e
 	}
 	for i := 0; i < 18; i++ {
 		time.Sleep(time.Second)
@@ -193,7 +203,7 @@ func joinWifi(ssid, pass string) error {
 		if _, e = command(12, "/opt/sl1-web/dhcp-client", "renew"); e != nil {
 			return errors.New("no Wi-Fi DHCP lease")
 		}
-		profile := fmt.Sprintf("ctrl_interface=/run/wpa_supplicant\nnetwork={\n ssid=%x\n key_mgmt=WPA-PSK\n psk=%s\n}\n", ssid, psk)
+		profile := "ctrl_interface=/run/wpa_supplicant\nnetwork={\n " + strings.Join(network, "\n ") + "\n}\n"
 		if e = saveSetting("wpa.conf", []byte(profile)); e != nil {
 			return e
 		}

@@ -15,6 +15,12 @@ start_wifi() {
     fi
     ip link set wlan0 up || return
     if ! wpa_cli -i wlan0 ping 2>/dev/null | grep -q PONG; then
+        # Older firmware saved exactly one station without scan_ssid. Migrate
+        # once before the first scan, respecting an explicit setting.
+        if grep -q '^network={' "$profile" && ! grep -q '^[[:space:]]*scan_ssid=' "$profile"; then
+            (umask 077; sed -i '/^network={$/a\
+ scan_ssid=1' "$profile") || logger -t cmcc-web 'Wi-Fi profile migration failed'
+        fi
         wpa_supplicant -B -P /run/cmcc-wpa.pid -D nl80211 -i wlan0 -c "$profile" || return
     fi
     if grep -q '^network=' "$profile"; then
