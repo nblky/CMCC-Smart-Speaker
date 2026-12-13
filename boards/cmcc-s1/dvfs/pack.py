@@ -1,0 +1,53 @@
+"""Pack a self-contained S1 Linux RAM diagnostic. The kernel cannot mount NAND."""
+import argparse
+import gzip
+import hashlib
+import runpy
+import shutil
+import subprocess
+from pathlib import Path
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('output', type=Path)
+here = parser.parse_args().output
+config = set((here / 'kernel/.config').read_text().splitlines())
+required = {
+    '# CONFIG_MTD_NAND_MESON is not set', 'CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE=y',
+    'CONFIG_CPU_FREQ_GOV_PERFORMANCE=y', 'CONFIG_ARM_SCPI_CPUFREQ=y',
+    'CONFIG_SENSORS_ARM_SCPI=y', 'CONFIG_ARM_PMU=y', 'CONFIG_ARM_PMUV3=y',
+    'CONFIG_PERF_EVENTS=y', 'CONFIG_RD_GZIP=y',
+}
+if required - config:
+    parser.error(f'Missing RAM diagnostic kernel settings: {sorted(required - config)}')
+board = Path(__file__).resolve().parents[1]
+pack = runpy.run_path(str(board / 'post-image.py'))['android_boot_image']
+dtb = here / 'diag.dtb'
+shutil.copyfile(here / 'kernel/meson-axg-cmcc-s1.dtb', dtb)
+# Reserve the shared ADC for SCP temperature sampling during the stress test.
+for node in ('/keys', '/soc/bus@ff800000/adc@9000'):
+    subprocess.run(['fdtput', '-t', 's', dtb, node, 'status', 'disabled'], check=True)
+archive = bytearray()
+
+
+def entry(name, mode, data=b'', major=0, minor=0):
+    name = name.encode() + b'\0'
+    fields = (len(archive) + 1, mode, 0, 0, 1, 0, len(data), 0, 0, major, minor, len(name), 0)
+    archive.extend(b'070701' + ''.join(f'{value:08x}' for value in fields).encode() + name)
+    archive.extend(bytes(-len(archive) % 4))
+    archive.extend(data)
+    archive.extend(bytes(-len(archive) % 4))
+
+
+entry('dev', 0o040755)
+entry('dev/console', 0o020600, major=5, minor=1)
+entry('init', 0o100755, (here / 'init').read_bytes())
+entry('TRAILER!!!', 0)
+archive.extend(bytes(-len(archive) % 512))
+ramdisk = gzip.compress(archive, mtime=0)
+(here / 'diag.cpio.gz').write_bytes(ramdisk)
+pack(here / 'diag-ram.img', (here / 'kernel/Image.gz').read_bytes(), ramdisk,
+     dtb.read_bytes(),
+     'console=ttyAML0,115200 earlycon panic=5 rdinit=/init cpufreq.default_governor=powersave',
+     kernel_address=0x02000000, name=b'S1-DVFS-RAM')
+digest = hashlib.sha256((here / 'diag-ram.img').read_bytes()).hexdigest()
+(here / 'diag-ram.sha256').write_text(digest + '\n')

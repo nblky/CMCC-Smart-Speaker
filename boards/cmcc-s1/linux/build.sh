@@ -24,6 +24,15 @@ done
 tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision/8723D/rtl8723d_fw" > cmcc-s1-firmware/rtl_bt/rtl8723ds_fw.bin
 tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision/8723D/rtl8723d_config_1000000_noflow" > cmcc-s1-firmware/rtl_bt/rtl8723ds_config.bin
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
+if [ "${1:-}" = dvfs-ram ]; then
+    release=/diag/kernel
+    scripts/config --enable CPU_FREQ_GOV_POWERSAVE --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
+        --enable CPU_FREQ_DEFAULT_GOV_POWERSAVE --enable CPU_FREQ_GOV_SCHEDUTIL \
+        --enable CPU_FREQ_GOV_PERFORMANCE --enable RD_GZIP --disable MTD_NAND_MESON \
+        --enable PERF_EVENTS --enable HW_PERF_EVENTS --enable ARM_PMU --enable ARM_PMUV3
+    make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
+    aarch64-linux-gnu-gcc -Wall -Wextra -Werror -O2 -static "$board/dvfs/diag.c" -o /diag/init
+fi
 make -j "${JOBS:-8}" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image.gz amlogic/meson-axg-cmcc-s1.dtb
 mkdir -p "$release"
 install -m 644 arch/arm64/boot/Image.gz arch/arm64/boot/dts/amlogic/meson-axg-cmcc-s1.dtb .config "$release/"
