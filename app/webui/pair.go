@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strconv"
 	"strings"
@@ -213,6 +214,17 @@ func applyBluetoothPower(enabled, wasEnabled bool) error {
 	return nil
 }
 
+// On S1, use interlaced page scans while the phone can discover the speaker.
+// Older BlueZ builds can still pair with their default scan parameters.
+func setPairingScan(mode string) {
+	if model != "CMCC-S1" {
+		return
+	}
+	if _, err := command(2, "bluetoothctl", "mgmt.fast-conn", mode); err != nil {
+		log.Printf("S1 Bluetooth fast-connectable %s: %v", mode, err)
+	}
+}
+
 func openPairWindow() error {
 	pairing.Lock()
 	defer pairing.Unlock()
@@ -248,7 +260,11 @@ func openPairWindow() error {
 		e = adapter.SetProperty("org.bluez.Adapter1.Pairable", dbus.MakeVariant(true))
 	}
 	if e == nil {
+		setPairingScan("on")
 		e = adapter.SetProperty("org.bluez.Adapter1.Discoverable", dbus.MakeVariant(true))
+		if e != nil {
+			setPairingScan("off")
+		}
 	}
 	if e != nil {
 		adapter.SetProperty("org.bluez.Adapter1.Pairable", dbus.MakeVariant(false))
@@ -286,6 +302,7 @@ loop:
 	adapter := a.object(adapterPath)
 	adapter.SetProperty("org.bluez.Adapter1.Discoverable", dbus.MakeVariant(false))
 	adapter.SetProperty("org.bluez.Adapter1.Pairable", dbus.MakeVariant(false))
+	setPairingScan("off")
 	a.conn.Close()
 	pairing.current = nil
 }
