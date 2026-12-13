@@ -35,6 +35,10 @@ board = Path(__file__).resolve().parents[1]
 pack = runpy.run_path(str(board / 'post-image.py'))['android_boot_image']
 dtb = here / 'diag.dtb'
 shutil.copyfile(here / 'kernel/meson-axg-cmcc-s1.dtb', dtb)
+# AXG shares the PMU overflow line across the cluster. The upstream per-core
+# IRQ map storms CPU0 when another core overflows. Use counting-only perf.
+for prop in ('interrupts', 'interrupt-affinity'):
+    subprocess.run(['fdtput', '-d', dtb, '/arm-pmu', prop], check=True)
 # Reserve the shared ADC for SCP temperature sampling during the stress test.
 if not args.audio_rootfs:
     for node in ('/keys', '/soc/bus@ff800000/adc@9000'):

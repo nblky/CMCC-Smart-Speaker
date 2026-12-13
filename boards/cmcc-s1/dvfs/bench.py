@@ -28,7 +28,7 @@ def wait_uart(s, marker, seconds, evidence=None):
             if re.search(rb'DVFS|S1-SCPI|thermal|watchdog|BL2 USB|CPU clk|BL3x from|domain-0|Kernel panic|U-Boot 2015|'
                          rb'Starting kernel|Buildroot|failed|error|Restarting|InUsbBurn|usb flag|'
                          rb'Booting Android|Oops:|rsvmem|Ramdisk|Device Tree|ALSA|aplay|arecord|'
-                         rb'amixer|audio.sh|S40cmcc|underrun|overrun', line, re.I):
+                         rb'amixer|audio.sh|S40cmcc|underrun|overrun|arm-pmu|nobody cared|Disabling IRQ', line, re.I):
                 print(line.strip().decode(errors='replace'))
             if marker in line or (marker == b'watchdog armed 4s' and b'DVFS END' in line):
                 return line.strip()

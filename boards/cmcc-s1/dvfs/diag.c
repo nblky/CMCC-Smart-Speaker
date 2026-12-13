@@ -172,6 +172,10 @@ static void mailbox_irqs(const char *cpu) {
     int found = 0;
     while (fgets(line, sizeof(line), file)) {
         int irq;
+        if (strstr(line, "arm-pmu")) {
+            printf("DVFS PMU unexpected %s", line);
+            finish("expected counting-only PMU");
+        }
         if (!strstr(line, "platform_mhu_link") || sscanf(line, "%d:", &irq) != 1) continue;
         char path[96];
         snprintf(path, sizeof(path), "/proc/irq/%d/smp_affinity_list", irq);
@@ -337,6 +341,8 @@ int main(void) {
         cycles[i] = syscall(SYS_perf_event_open, &attr, -1, i, -1, 0);
         if (cycles[i] < 0) finish("PMU unavailable");
     }
+    mailbox_irqs(NULL);
+    puts("DVFS PMU counting only, no overflow IRQs");
     if (set(POLICY "scaling_max_freq", "1200000") ||
         set(POLICY "scaling_governor", "performance")) finish("cannot enable performance");
     progress->deadline = nanoseconds() + 3000000000ULL;
