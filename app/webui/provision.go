@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -19,15 +20,27 @@ const setupAddr = "192.168.76.1"
 const setupProgram = "/opt/sl1-web/provision-ap"
 const s1SetupProgram = "/opt/sl1-web/s1-provision-ap"
 const setupReady = "/run/sl1-setup-ap/ready"
+const setupWindow = 10 * time.Minute
 
 var s1Provision struct {
 	sync.Mutex
 	networks []map[string]any
 	result   string
 	deadline *time.Timer
+	manual   bool // guarded by radioMu, like the AP deadline
 }
 
 func provisionS1AtBoot() {
+	// hostapd survives a Web service restart. Keep its original deadline.
+	radioMu.Lock()
+	if info, err := os.Stat(setupReady); err == nil {
+		if s1Provision.deadline == nil {
+			armProvisionTimeout(min(setupWindow, time.Until(info.ModTime().Add(setupWindow))))
+		}
+		radioMu.Unlock()
+		return
+	}
+	radioMu.Unlock()
 	nand := s1upgrade.KernelOption("root=ubi0:rootfs") || (model == "CMCC-SL1" && s1upgrade.KernelOption("root=/dev/ubiblock0_0"))
 	if configDir != "/run/sl1-config" || !(nand || (model == "MINI-S1" && s1upgrade.KernelOption("root=ubi0:system"))) {
 		return
@@ -42,10 +55,12 @@ func provisionS1AtBoot() {
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
-	if strings.Contains(read(profile), "network={") {
+	radioMu.Lock()
+	defer radioMu.Unlock()
+	if s1Provision.manual || strings.Contains(read(profile), "network={") {
 		return
 	}
-	if err := startS1Provisioning(); err != nil {
+	if err := openProvisioning(); err != nil {
 		log.Printf("S1 initial provisioning: %v", err)
 	}
 }
@@ -83,14 +98,47 @@ func switchWifi(ssid, pass string) error {
 		}
 		return err
 	}
+	cancelProvisionTimeout()
 	return nil
 }
 
 func startS1Provisioning() error {
+	return setProvisioning(true)
+}
+
+func setProvisioning(enable bool) error {
 	if !radioMu.TryLock() {
 		return errors.New("radio busy")
 	}
 	defer radioMu.Unlock()
+	s1Provision.manual = true
+	if !enable {
+		return stopProvisioning()
+	}
+	return openProvisioning()
+}
+
+// Serialize AP transitions, scans and joins with radioMu. A timer that has
+// already fired can still be waiting for the lock when another session opens.
+func cancelProvisionTimeout() {
+	if s1Provision.deadline != nil {
+		s1Provision.deadline.Stop()
+		s1Provision.deadline = nil
+	}
+}
+
+func stopProvisioning() error {
+	stopS1Improv()
+	if exists(setupReady) {
+		if _, err := command(18, boardSetupProgram(), "stop"); err != nil {
+			return errors.New("could not restore Wi-Fi station")
+		}
+	}
+	cancelProvisionTimeout()
+	return nil
+}
+
+func openProvisioning() error {
 	if exists(setupReady) {
 		return startS1Improv()
 	}
@@ -116,21 +164,25 @@ func startS1Provisioning() error {
 	s1Provision.Lock()
 	s1Provision.networks = networks
 	s1Provision.result = ""
-	if s1Provision.deadline != nil {
-		s1Provision.deadline.Stop()
-	}
-	s1Provision.deadline = time.AfterFunc(10*time.Minute, func() {
+	s1Provision.Unlock()
+	armProvisionTimeout(setupWindow)
+	playS1Prompt("net_config_mode")
+	return nil
+}
+
+func armProvisionTimeout(delay time.Duration) {
+	cancelProvisionTimeout()
+	var timer *time.Timer
+	timer = time.AfterFunc(delay, func() {
 		radioMu.Lock()
 		defer radioMu.Unlock()
-		if exists(setupReady) {
-			if _, err := command(15, boardSetupProgram(), "stop"); err != nil {
-				log.Printf("S1 setup AP timeout: %v", err)
+		if s1Provision.deadline == timer {
+			if err := stopProvisioning(); err != nil {
+				log.Printf("setup AP timeout: %v", err)
 			}
 		}
 	})
-	s1Provision.Unlock()
-	playS1Prompt("net_config_mode")
-	return nil
+	s1Provision.deadline = timer
 }
 
 func serveS1Provision(w http.ResponseWriter, r *http.Request) {

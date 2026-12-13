@@ -229,6 +229,8 @@ async function boardStats() {
   const p = s.panel;
   return {
     ...metrics,
+    setupAP: s.setupAP,
+    setupBLE: s.setupBLE,
     model: s.model,
     release: (s1Speaker || miniS1Speaker ? s.model : "SL1") + " Linux",
     kernel: s.kernel,
@@ -373,7 +375,8 @@ api = async function (query, post) {
       };
     }
     case "wifi_scan":
-      return { networks: await boardRequest("wifi-networks", {}, 18000) };
+      expires = 0;
+      return { networks: await boardRequest("wifi-networks", {}, 40000) };
     case "wifi_connect": {
       const [name, password] = post.body.split("\n");
       return boardRequest("wifi-join", { name, password }, 35000);
@@ -1391,32 +1394,56 @@ if (sharedFirmware) {
     }
   }
 }
-if (sharedVoice || miniS1Speaker) {
-  const usbAddress = s1Speaker || miniS1Speaker ? "192.168.78.1" : "192.168.77.1";
-  if (location.hostname === usbAddress) {
-    STRINGS.en["wf.provision"] = "Open Wi-Fi setup";
-    STRINGS.zh["wf.provision"] = "开启配网模式";
-    STRINGS.de["wf.provision"] = "WLAN-Einrichtung öffnen";
-    STRINGS.en["wf.provisioned"] = "Wi-Fi setup is open";
-    STRINGS.zh["wf.provisioned"] = "配网模式已开启";
-    STRINGS.de["wf.provisioned"] = "WLAN-Einrichtung ist geöffnet";
-    const setup = el("button", "ghost");
-    setup.type = "button";
-    setup.dataset.admin = "";
-    setup.dataset.i18n = "wf.provision";
-    setup.onclick = async () => {
-      setup.disabled = true;
-      try {
-        await boardRequest("wifi-provision", {}, 30000);
-        toast(t("wf.provisioned"), true);
-      } catch (error) {
-        toast(describe(error));
-      } finally {
-        setup.disabled = !isAdmin();
-      }
-    };
-    $("wifi-other").after(setup);
+if (sharedRing) {
+  const usb = location.hostname === (sl1Buildroot ? "192.168.77.1" : "192.168.78.1");
+  for (const [key, en, zh, de] of [
+    ["title", "Wi-Fi setup mode", "配网模式", "WLAN-Einrichtung"],
+    ["off", "Off", "已关闭", "Aus"],
+    ["usb", "USB control only", "仅可通过 USB 管理", "Steuerung nur per USB"],
+    ["opening", "Starting…", "正在开启…", "Wird gestartet…"],
+    ["closing", "Stopping…", "正在关闭…", "Wird beendet…"],
+  ]) {
+    STRINGS.en["setup." + key] = en;
+    STRINGS.zh["setup." + key] = zh;
+    STRINGS.de["setup." + key] = de;
   }
+  const card = el("div", "card");
+  card.innerHTML = `<div class="ch flat">
+    <svg class="i ico" aria-hidden="true"><use href="#i-wifi"/></svg>
+    <div class="stack"><h3 id="setup-mode-title" data-i18n="setup.title"></h3>
+      <span class="meta" id="setup-mode-state" role="status"></span></div>
+    <button class="sw" id="setup-mode" type="button" role="switch" aria-labelledby="setup-mode-title" aria-describedby="setup-mode-state" aria-checked="false" disabled></button>
+  </div>`;
+  $("setup-again").closest(".card").after(card);
+  const toggle = $("setup-mode");
+  let busy = false;
+  function showSetup(s) {
+    if (busy) return;
+    const modes = [s.setupAP, s.setupBLE && "Improv BLE"].filter(Boolean);
+    toggle.setAttribute("aria-checked", String(modes.length > 0));
+    toggle.disabled = !usb || !isAdmin() || s.setupBLE === undefined;
+    const status = modes.join(" · ") || t("setup.off");
+    setText("setup-mode-state", usb ? status : status + " · " + t("setup.usb"));
+  }
+  const renderWithSetup = renderSystem;
+  renderSystem = function(s) {
+    renderWithSetup(s);
+    showSetup(s);
+  };
+  toggle.onclick = async () => {
+    const enable = toggle.getAttribute("aria-checked") !== "true";
+    busy = toggle.disabled = true;
+    setText("setup-mode-state", t(enable ? "setup.opening" : "setup.closing"));
+    try {
+      await boardRequest("wifi-provision", { value: Number(enable) }, 55000);
+    } catch (error) {
+      toast(describe(error));
+    } finally {
+      expires = 0;
+      busy = false;
+      await snapshot().then(showSetup).catch(error => toast(describe(error)));
+    }
+  };
 }
 if (sharedVoice) {
   const smartHome = $("view-home");

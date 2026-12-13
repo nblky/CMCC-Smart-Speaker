@@ -214,6 +214,7 @@ func state() map[string]any {
 		s1Array.Unlock()
 	}
 	return map[string]any{"model": model, "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
+		"setupAP": read(setupReady), "setupBLE": s1Improv.advertising.Load(),
 		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/sl1-bt/ready"),
 		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": aec, "calibrated": calibrated,
 		"ringLights": ringLights, "songs": tracks, "used": used, "quota": quota, "settingsPersistent": configDir != runtimeDir, "ringRGB": rgb, "audio": audio, "speakerEQ": speakerEQ, "userEQ": currentUserEQ()}
@@ -856,10 +857,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 	case "wifi-provision":
 		if !sharedLightBoard() || !usbClient(r) {
-			fail(w, 403, "open the USB management address to start provisioning")
+			fail(w, 403, "open the USB management address to change provisioning")
 			return
 		}
-		err = startS1Provisioning()
+		if in.Value != nil && *in.Value != 0 && *in.Value != 1 {
+			fail(w, 400, "expected 0 or 1")
+			return
+		}
+		// Older clients post an empty object to open setup.
+		err = setProvisioning(in.Value == nil || *in.Value == 1)
 	case "wifi-join":
 		viaAP := setupClient(r)
 		if !usbClient(r) && !viaAP {
@@ -889,11 +895,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
+		s1Provision.manual = true
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
-			if sharedVoiceBoard() {
-				stopS1Improv()
-			}
+			stopS1Improv()
 			playS1Prompt("net_connected")
 		} else {
 			playS1Prompt("net_failed")
@@ -904,6 +909,16 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
+		if usbClient(r) && sharedLightBoard() {
+			s1Provision.manual = true
+			// S1 and MINI-S1 share wlan0 with hostapd. SL1 has a separate ap0.
+			if model != "CMCC-SL1" && exists(setupReady) {
+				if err = stopProvisioning(); err != nil {
+					fail(w, 409, err.Error())
+					return
+				}
+			}
+		}
 		var networks []map[string]any
 		networks, err = scanWifi()
 		result = networks

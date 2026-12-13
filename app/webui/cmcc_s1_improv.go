@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -34,7 +35,8 @@ const (
 
 var s1Improv struct {
 	sync.Mutex
-	active *improvSession
+	active      *improvSession
+	advertising atomic.Bool
 }
 
 type improvProperties map[string]dbus.Variant
@@ -214,6 +216,7 @@ func startS1Improv() error {
 		return err
 	}
 	s1Improv.active = s
+	s1Improv.advertising.Store(true)
 	s.Lock()
 	s.armTimeout()
 	s.Unlock()
@@ -325,6 +328,7 @@ func (s *improvSession) close() {
 	s.Unlock()
 	s.unregister()
 	s1Improv.active = nil
+	s1Improv.advertising.Store(false)
 }
 
 func stopS1Improv() {
