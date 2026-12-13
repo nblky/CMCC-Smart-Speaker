@@ -6,7 +6,7 @@ import re
 import sys
 import time
 
-from analyze import make_trial, PROFILES
+from analyze import make_trial, trial_name, POWER_CODES, PROFILES
 
 
 def checked(path, digest):
@@ -23,7 +23,7 @@ def wait_uart(s, marker, seconds, evidence=None):
         pending += s.read(1)
         while b'\n' in pending:
             line, pending = pending.split(b'\n', 1)
-            if evidence is not None and line.startswith(b'DVFS PASS'):
+            if evidence is not None and line.startswith((b'DVFS PASS', b'DVFS PWM')):
                 evidence.append(line.strip())
             if re.search(rb'DVFS|BL2 USB|CPU clk|BL3x from|domain-0|Kernel panic|U-Boot 2015|'
                          rb'Starting kernel|Buildroot|failed|error|Restarting|InUsbBurn|usb flag|'
@@ -175,15 +175,22 @@ def upload(s, image, dtb, early):
     if b'DVFS END OK final_khz=100000 errors=0' not in result:
         raise RuntimeError(f'Diagnostic halted: {result!r}')
     stages = [1200] if expected == 1200 else [1200, expected, 1200]
-    passed = [int(line.split()[2]) for line in evidence]
+    passed = [int(line.split()[2]) for line in evidence if line.startswith(b'DVFS PASS')]
     if passed != [mhz * 1000 for mhz in stages]:
         raise RuntimeError('Incomplete diagnostic log')
+    expected_pwm = []
+    for mhz in [100, *stages]:
+        code = {100: 0x0e000e, 1200: POWER_CODES[1050]}.get(mhz, POWER_CODES[args.mv])
+        expected_pwm.append(f'DVFS PWM khz={mhz}000 B={code:08x} D={code:08x}'.encode())
+    if [line for line in evidence if line.startswith(b'DVFS PWM')] != expected_pwm:
+        raise RuntimeError('Measured PWM codes differ from the selected profile')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['baseline', 'trial', 'check'])
     parser.add_argument('--mhz', type=int, default=1296, choices=PROFILES)
+    parser.add_argument('--mv', type=int, default=1050, choices=POWER_CODES)
     parser.add_argument('--stock-dir', type=Path, required=True)
     parser.add_argument('--hostlib', type=Path, required=True, help='AXG BL2 parameters and Python USB modules')
     parser.add_argument('--output', type=Path, default=Path('out/cmcc-s1/dvfs-ram'))
@@ -195,8 +202,8 @@ if __name__ == '__main__':
     bl2 = checked(args.stock_dir / 'u-boot.bin.usb.bl2', '251c0f9b0212c5acc07b7d2700dc14ed0e6a6a3e910cce491cb065f96dfc0bf1')
     ddr_init = checked(args.hostlib / 'usbbl2runpara_ddrinit.bin', '683421dc5900f8b6b10105f2a6d541fa35eab1d58555b7478ebadbec0948e850')
     run_fip = checked(args.hostlib / 'usbbl2runpara_runfipimg.bin', '39996bded3c2977384ae21cba323b4849d4b223f5ae0b2b3176d8e0c71198da1')
-    tpl = make_trial((args.stock_dir / 'u-boot.bin.usb.tpl').read_bytes(), args.mhz)
-    checked(out / f'CMCC-S1-{args.mhz}-RAM-ONLY.usb.tpl', sha256(tpl).hexdigest())
+    tpl = make_trial((args.stock_dir / 'u-boot.bin.usb.tpl').read_bytes(), args.mhz, args.mv)
+    checked(out / trial_name(args.mhz, args.mv), sha256(tpl).hexdigest())
     image = checked(out / 'diag-ram.img', (out / 'diag-ram.sha256').read_text().strip())
     dtb = (out / 'diag.dtb').read_bytes()
     if not 0 < len(image) <= 0x3000000 or not image.startswith(b'ANDROID!') or image[48:59] != b'S1-DVFS-RAM':

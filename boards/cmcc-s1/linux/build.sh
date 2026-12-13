@@ -26,6 +26,8 @@ tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
 if [ "${1:-}" = dvfs-ram ]; then
     release=/diag/kernel
+    cp "$board/dvfs/pwm.c" drivers/cpufreq/s1-pwm.c
+    printf '\nobj-y += s1-pwm.o\n' >> drivers/cpufreq/Makefile
     scripts/config --enable CPU_FREQ_GOV_POWERSAVE --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
         --enable CPU_FREQ_DEFAULT_GOV_POWERSAVE --enable CPU_FREQ_GOV_SCHEDUTIL \
         --enable CPU_FREQ_GOV_PERFORMANCE --enable RD_GZIP --disable MTD_NAND_MESON \

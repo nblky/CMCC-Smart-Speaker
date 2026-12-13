@@ -13,12 +13,20 @@ OPP_START = 0xF854
 OPP_END = 0xF884
 PLL_START = 0xA6FC
 PWM_START = 0xF910
+EE_PWM_START = 0xEFE8
 STOCK = [(100, 1000), (250, 1000), (500, 1000), (667, 1000), (1000, 1000), (1200, 1050)]
-# The compiled BL301 copies exactly 48 bytes. Keep both startup rates and the
-# original maximum voltage. The word immediately after entry 5 is live state.
+# The compiled BL301 copies exactly 48 bytes. The next word is live state.
 # Free the 667 MHz slot so that only the final rate varies between trials.
 BASE = [*STOCK[:3], *STOCK[4:]]
-PROFILES = {mhz: [*BASE, (mhz, STOCK[-1][1])] for mhz in range(1296, 1489, 24)}
+PROFILES = range(1296, 1489, 24)
+# BL301 writes the same duty code to B and D. The higher pair matches BL2
+# startup, where VCCK is set to 1100 mV and VDDEE to 1050 mV.
+POWER_CODES = {1050: 0x090013, 1100: 0x040018}
+
+
+def trial_name(mhz, mv):
+    suffix = '' if mv == 1050 else f'-{mv}mV'
+    return f'CMCC-S1-{mhz}{suffix}-RAM-ONLY.usb.tpl'
 
 
 def require(condition, message):
@@ -56,18 +64,21 @@ def check_clocks(tpl, profile):
         pll[hz // 1_000_000] = m
     require(list(pll) == list(range(1008, 1489, 24)), 'Unexpected PLL table')
     pwm = {mv: code for code, mv in struct.iter_unpack('<II', tpl[PWM_START:0xF9F8])}
-    require(pwm[1050] == 0x090013, 'Unexpected 1050 mV PWM mapping')
+    ee = dict(struct.iter_unpack('<II', tpl[EE_PWM_START:EE_PWM_START + 29 * 8]))
+    for mv, code in POWER_CODES.items():
+        require(pwm[mv] == code and ee[code] == mv - 50, 'Unexpected paired PWM mapping')
     for mhz, mv in profile:
-        require(mv in pwm and mv <= max(v for _, v in STOCK), 'Unsupported voltage')
+        require(mv in pwm and mv <= 1100 and ee[pwm[mv]] <= 1050, 'Unsupported voltage')
         if mhz > 1000:
             require(mhz in pll, 'Missing PLL setting')
     return pll
 
 
-def make_trial(stock, maximum):
+def make_trial(stock, maximum, mv=1050):
     require(sha(stock).hex() == STOCK_SHA256, 'Unknown firmware revision')
     validate_fip(stock)
-    profile = PROFILES[maximum]
+    require(maximum in PROFILES and mv in POWER_CODES, 'Unsupported trial setting')
+    profile = [*BASE, (maximum, mv)]
     require(len(profile) * 8 == OPP_END - OPP_START, 'Invalid OPP count')
     check_clocks(stock, profile)
     require(read_opps(stock) == STOCK, 'Stock DVFS table mismatch')
@@ -86,10 +97,11 @@ def main():
     parser.add_argument('stock_tpl', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--mhz', type=int, default=1296, choices=PROFILES)
+    parser.add_argument('--mv', type=int, default=1050, choices=POWER_CODES)
     args = parser.parse_args()
     stock = args.stock_tpl.read_bytes()
-    trial = make_trial(stock, args.mhz)
-    dest = args.output / f'CMCC-S1-{args.mhz}-RAM-ONLY.usb.tpl'
+    trial = make_trial(stock, args.mhz, args.mv)
+    dest = args.output / trial_name(args.mhz, args.mv)
     if not dest.exists():
         with dest.open('xb') as output:
             output.write(trial)
@@ -100,6 +112,7 @@ def main():
         'trial_sha256': sha(trial).hex(),
         'stock_mhz_mv': STOCK,
         'trial_mhz_mv': read_opps(trial),
+        'target_pwm_code': hex(POWER_CODES[args.mv]),
         'sys_pll_mhz': list(range(1008, 1489, 24)),
     }, indent=2))
 

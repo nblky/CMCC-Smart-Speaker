@@ -44,11 +44,12 @@ kernel: sources kernel-builder
 
 DVFS_OUTPUT := $(OUTPUT)/dvfs-ram
 DVFS_MHZ ?= 1296
+DVFS_MV ?= 1050
 .PHONY: dvfs-ram
 dvfs-ram: sources kernel-builder
 	test -n "$(STOCK_DIR)"
 	mkdir -p "$(DVFS_OUTPUT)"
-	python3 boards/cmcc-s1/dvfs/analyze.py "$(STOCK_DIR)/u-boot.bin.usb.tpl" "$(DVFS_OUTPUT)" --mhz "$(DVFS_MHZ)"
+	python3 boards/cmcc-s1/dvfs/analyze.py "$(STOCK_DIR)/u-boot.bin.usb.tpl" "$(DVFS_OUTPUT)" --mhz "$(DVFS_MHZ)" --mv "$(DVFS_MV)"
 	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
 		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(DVFS_OUTPUT):/diag" \
 		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh dvfs-ram

@@ -101,6 +101,22 @@ static int get_temp(void) {
     return temp;
 }
 
+static void check_pwm(int khz) {
+    unsigned int b, d;
+    FILE *file = fopen("/proc/s1_pwm", "r");
+    if (!file) finish("PWM unavailable");
+    int fields = fscanf(file, "%x %x", &b, &d);
+    fclose(file);
+    if (fields != 2) finish("PWM read failed");
+    printf("DVFS PWM khz=%d B=%08x D=%08x\n", khz, b, d);
+    if (b != d) finish("PWM pair mismatch");
+    if (khz <= 1000000) {
+        if (b != 0x000e000e) finish("idle PWM mismatch");
+    } else if (b != 0x00090013 && !(khz > 1200000 && b == 0x00040018)) {
+        finish("unexpected performance PWM");
+    }
+}
+
 static void load(int cpu) {
     cpu_set_t mask;
     CPU_ZERO(&mask);
@@ -151,6 +167,7 @@ static void measure(const char *cap, int seconds) {
     int peak = get_temp();
     if (set(POLICY "scaling_max_freq", cap)) finish("cannot select target");
     usleep(100000);
+    check_pwm(khz);
     uint32_t previous[CORES];
     for (int i = 0; i < CORES; i++) previous[i] = progress->passes[i];
     uint64_t start = nanoseconds();
@@ -199,6 +216,8 @@ int main(void) {
     if (max != 1200000 && (max < 1296000 || max > 1488000 || max % 24000))
         finish("unexpected maximum");
     sleep(10);
+    if (number(POLICY "scaling_cur_freq") != 100000) finish("unexpected idle clock");
+    check_pwm(100000);
     for (int i = 0; i < 5; i++) {
         if (get_temp() >= 50000) finish("preflight");
         usleep(200000);
