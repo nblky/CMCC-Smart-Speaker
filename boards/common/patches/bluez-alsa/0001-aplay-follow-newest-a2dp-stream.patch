@@ -1,0 +1,198 @@
+Subject: [PATCH] aplay: let the latest A2DP stream take over a single speaker
+
+The sink receives Running changes even without a local PCM client.
+Keep one output worker and expose the selected device to the controls.
+
+--- a/utils/aplay/aplay.c
++++ b/utils/aplay/aplay.c
+@@ -99,4 +99,5 @@
+ static pthread_mutex_t single_playback_mutex = PTHREAD_MUTEX_INITIALIZER;
+ static bool force_single_playback = false;
++static const char *focus_file = NULL;
+
+ static pthread_rwlock_t workers_lock = PTHREAD_RWLOCK_INITIALIZER;
+@@ -302,9 +303,18 @@
+ 	int ret = 0;
+
+-	snprintf(path, sizeof(path), "%s/player0", ba_pcm->device_path);
+-	msg = dbus_message_new_method_call("org.bluez", path, "org.bluez.MediaPlayer1", "Pause");
++	if (focus_file != NULL) {
++		/* Route passthrough to the device's current AVRCP player. */
++		msg = dbus_message_new_method_call("org.bluez", ba_pcm->device_path,
++				"org.bluez.MediaControl1", "Pause");
++	}
++	else {
++		snprintf(path, sizeof(path), "%s/player0", ba_pcm->device_path);
++		msg = dbus_message_new_method_call("org.bluez", path, "org.bluez.MediaPlayer1", "Pause");
++	}
++	if (msg == NULL)
++		return -1;
+
+ 	if ((rep = dbus_connection_send_with_reply_and_block(dbus_ctx.conn, msg,
+-					DBUS_TIMEOUT_USE_DEFAULT, &err)) == NULL) {
++					focus_file != NULL ? 300 : DBUS_TIMEOUT_USE_DEFAULT, &err)) == NULL) {
+ 		warn("Couldn't pause player: %s", err.message);
+ 		dbus_error_free(&err);
+@@ -576,5 +586,5 @@
+
+ 	debug("Opening BlueALSA source PCM: %s", w->ba_pcm.pcm_path);
+-	if (!ba_dbus_pcm_open(&dbus_ctx, w->ba_pcm.pcm_path,
++	if (w->ba_pcm_fd == -1 && !ba_dbus_pcm_open(&dbus_ctx, w->ba_pcm.pcm_path,
+ 				&w->ba_pcm_fd, &w->ba_pcm_ctrl_fd, &err)) {
+ 		error("Couldn't open BlueALSA source PCM: %s", err.message);
+@@ -864,5 +874,6 @@
+ }
+
+-static struct io_worker *supervise_io_worker_start(const struct ba_pcm *ba_pcm) {
++static struct io_worker *supervise_io_worker_start(const struct ba_pcm *ba_pcm,
++		int pcm_fd, int ctrl_fd) {
+
+ 	for (size_t i = 0; i < workers_count; i++)
+@@ -886,4 +897,6 @@
+ 			error("Couldn't (re)allocate memory for IO workers: %s", strerror(ENOMEM));
+ 			workers = tmp;
++			workers_size -= 4;
++			workers_count--;
+ 			pthread_rwlock_unlock(&workers_lock);
+ 			return NULL;
+@@ -894,6 +907,6 @@
+ 	memcpy(&worker->ba_pcm, ba_pcm, sizeof(worker->ba_pcm));
+ 	ba2str(&worker->ba_pcm.addr, worker->addr);
+-	worker->ba_pcm_fd = -1;
+-	worker->ba_pcm_ctrl_fd = -1;
++	worker->ba_pcm_fd = pcm_fd;
++	worker->ba_pcm_ctrl_fd = ctrl_fd;
+ 	worker->snd_pcm = NULL;
+ 	worker->snd_mixer = NULL;
+@@ -917,10 +930,33 @@
+ static struct io_worker *supervise_io_worker_stop(const struct ba_pcm *ba_pcm) {
+ 	for (size_t i = 0; i < workers_count; i++)
+-		if (strcmp(workers[i].ba_pcm.pcm_path, ba_pcm->pcm_path) == 0)
++		if (strcmp(workers[i].ba_pcm.pcm_path, ba_pcm->pcm_path) == 0) {
+ 			io_worker_stop(i);
++			if (focus_file != NULL)
++				unlink(focus_file);
++			break;
++		}
+ 	return NULL;
+ }
+
+-static struct io_worker *supervise_io_worker(const struct ba_pcm *ba_pcm) {
++/* Publish the BlueZ device, which survives AVRCP player changes and pause. */
++static void publish_focus(const char *device) {
++	char tmp[PATH_MAX];
++	if (snprintf(tmp, sizeof(tmp), "%s.XXXXXX", focus_file) >= (int)sizeof(tmp))
++		return;
++	int fd = mkstemp(tmp);
++	if (fd == -1) {
++		warn("Couldn't create focus file: %s", strerror(errno));
++		unlink(focus_file);
++		return;
++	}
++	ssize_t written = write(fd, device, strlen(device));
++	if (close(fd) != 0 || written != (ssize_t)strlen(device) || rename(tmp, focus_file) != 0) {
++		warn("Couldn't update audio focus");
++		unlink(tmp);
++		unlink(focus_file);
++	}
++}
++
++static struct io_worker *supervise_io_worker(const struct ba_pcm *ba_pcm, bool started) {
+
+ 	if (ba_pcm == NULL)
+@@ -951,5 +987,40 @@
+ 	return supervise_io_worker_stop(ba_pcm);
+ start:
+-	return supervise_io_worker_start(ba_pcm);
++	if (focus_file == NULL)
++		return supervise_io_worker_start(ba_pcm, -1, -1);
++
++	/* The sink acquires a transport independently of the PCM client. Only
++	 * a new Running edge may take over. Ignore old volume and codec updates. */
++	if (workers_count && strcmp(workers[0].ba_pcm.pcm_path, ba_pcm->pcm_path) == 0)
++		return supervise_io_worker_start(ba_pcm, -1, -1);
++	if (!started || !ba_pcm->running)
++		return NULL;
++
++	/* A failed Open must leave the previous phone playing. */
++	DBusError err = DBUS_ERROR_INIT;
++	int pcm_fd, ctrl_fd;
++	if (!ba_dbus_pcm_open(&dbus_ctx, ba_pcm->pcm_path, &pcm_fd, &ctrl_fd, &err)) {
++		warn("Couldn't open new BlueALSA source PCM: %s", err.message);
++		dbus_error_free(&err);
++		return NULL;
++	}
++
++	struct ba_pcm *previous = NULL;
++	if (workers_count) {
++		previous = ba_pcm_get(workers[0].ba_pcm.pcm_path);
++		io_worker_stop(0);
++	}
++	struct io_worker *worker = supervise_io_worker_start(ba_pcm, pcm_fd, ctrl_fd);
++	if (worker == NULL) {
++		close(pcm_fd);
++		close(ctrl_fd);
++		if (previous == NULL || supervise_io_worker_start(previous, -1, -1) == NULL)
++			unlink(focus_file);
++		return NULL;
++	}
++	publish_focus(ba_pcm->device_path);
++	if (previous != NULL && previous->running)
++		pause_device_player(previous);
++	return worker;
+ }
+
+@@ -986,5 +1057,5 @@
+ 				goto fail;
+ 			}
+-			supervise_io_worker(&pcm);
++			supervise_io_worker(&pcm, pcm.running);
+ 			return DBUS_HANDLER_RESULT_HANDLED;
+ 		}
+@@ -1018,7 +1089,8 @@
+ 		dbus_message_iter_get_basic(&iter, &interface);
+ 		dbus_message_iter_next(&iter);
++		bool was_running = pcm->running;
+ 		if (!dbus_message_iter_get_ba_pcm_props(&iter, NULL, pcm))
+ 			goto fail;
+-		if ((worker = supervise_io_worker(pcm)) != NULL)
++		if ((worker = supervise_io_worker(pcm, !was_running && pcm->running)) != NULL)
+ 			io_worker_mixer_volume_sync_snd_mixer_elem(worker, pcm);
+ 		return DBUS_HANDLER_RESULT_HANDLED;
+@@ -1052,4 +1124,5 @@
+ 		{ "profile-sco", no_argument, NULL, 2 },
+ 		{ "single-audio", no_argument, NULL, 5 },
++		{ "last-audio", required_argument, NULL, 10 },
+ 		{ 0, 0, 0, 0 },
+ 	};
+@@ -1086,4 +1159,5 @@
+ 					"  --profile-sco\t\t\tuse SCO profile\n"
+ 					"  --single-audio\t\tsingle audio mode\n"
++					"  --last-audio=FILE\t\tfollow newest A2DP stream and publish device path\n"
+ 					"\nNote:\n"
+ 					"If one wants to receive audio from more than one Bluetooth device, it is\n"
+@@ -1209,4 +1283,7 @@
+ 			force_single_playback = true;
+ 			break;
++		case 10 /* --last-audio */ :
++			focus_file = optarg;
++			break;
+
+ 		default:
+@@ -1307,6 +1384,8 @@
+ 		warn("Couldn't get BlueALSA PCM list: %s", err.message);
+
++	if (focus_file != NULL)
++		unlink(focus_file);
+ 	for (size_t i = 0; i < ba_pcms_count; i++)
+-		supervise_io_worker(&ba_pcms[i]);
++		supervise_io_worker(&ba_pcms[i], ba_pcms[i].running);
+
+ 	struct sigaction sigact = {
+@@ -1346,4 +1425,6 @@
+ 		io_worker_stop(i - 1);
+ 	free(workers);
++	if (focus_file != NULL)
++		unlink(focus_file);
+
+ 	ba_dbus_connection_ctx_free(&dbus_ctx);

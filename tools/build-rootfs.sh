@@ -26,6 +26,11 @@ if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.in
     cp /project/configs/$config "$out/$config.input"
 fi
 # Reapply downstream patches when reusing a Docker build volume.
+aplay_input=$(cat /project/boards/common/patches/bluez-alsa/*.patch | sha256sum)
+if [ "$aplay_input" != "$(cat "$out/bluez-alsa.input" 2>/dev/null || :)" ]; then
+    make -C "$out" bluez-alsa-dirclean
+    printf '%s\n' "$aplay_input" > "$out/bluez-alsa.input"
+fi
 dlna_input=$(cat /project/package/cmcc-dlna/patches/series /project/package/cmcc-dlna/patches/*.patch | sha256sum)
 if [ "$dlna_input" != "$(cat "$out/dlna.input" 2>/dev/null || :)" ]; then
     make -C "$out" cmcc-dlna-dirclean

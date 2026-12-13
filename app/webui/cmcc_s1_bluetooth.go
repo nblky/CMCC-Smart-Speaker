@@ -12,6 +12,9 @@ import (
 
 const s1BlueALSABus = "org.bluealsa"
 const s1BlueALSAPCM = "org.bluealsa.PCM1"
+const bluetoothFocusFile = "/run/sl1-bt/focus"
+
+type bluetoothObjects = map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 
 type s1BluetoothPCM struct {
 	path    dbus.ObjectPath
@@ -20,12 +23,16 @@ type s1BluetoothPCM struct {
 }
 
 func s1BluetoothPlayback(ctx context.Context, bus *dbus.Conn, current dbus.ObjectPath) (s1BluetoothPCM, error) {
-	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	var objects bluetoothObjects
 	err := bus.Object(s1BlueALSABus, "/org/bluealsa").
 		CallWithContext(ctx, "org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objects)
 	if err != nil {
 		return s1BluetoothPCM{}, err
 	}
+	return selectBluetoothPCM(objects, current, dbus.ObjectPath(read(bluetoothFocusFile))), nil
+}
+
+func selectBluetoothPCM(objects bluetoothObjects, current, focus dbus.ObjectPath) s1BluetoothPCM {
 	var selected s1BluetoothPCM
 	for path, interfaces := range objects {
 		props := interfaces[s1BlueALSAPCM]
@@ -33,12 +40,15 @@ func s1BluetoothPlayback(ctx context.Context, bus *dbus.Conn, current dbus.Objec
 			continue
 		}
 		running, _ := props["Running"].Value().(bool)
+		if focus != "" && props["Device"].Value() == focus {
+			return s1BluetoothPCM{path: path, props: props, running: running}
+		}
 		if selected.path == "" || running && !selected.running ||
 			running == selected.running && (path == current || selected.path != current && path < selected.path) {
 			selected = s1BluetoothPCM{path: path, props: props, running: running}
 		}
 	}
-	return selected, nil
+	return selected
 }
 
 func followS1BluetoothVolume() {

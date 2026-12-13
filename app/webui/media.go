@@ -96,13 +96,21 @@ func airplayStatus(ctx context.Context, bus *dbus.Conn) receiver {
 }
 
 func bluetoothPlayer(ctx context.Context, bus *dbus.Conn) (receiver, dbus.ObjectPath) {
-	var objects map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	var objects bluetoothObjects
 	if err := bus.Object("org.bluez", "/").CallWithContext(ctx, "org.freedesktop.DBus.ObjectManager.GetManagedObjects", 0).Store(&objects); err != nil {
 		return receiver{State: "offline"}, ""
 	}
+	return selectBluetoothPlayer(objects, dbus.ObjectPath(read(bluetoothFocusFile)))
+}
+
+func selectBluetoothPlayer(objects bluetoothObjects, focus dbus.ObjectPath) (receiver, dbus.ObjectPath) {
 	selected := receiver{State: "ready"}
 	var selectedPath dbus.ObjectPath
-	for _, ifaces := range objects {
+	_, focused := objects[focus]
+	for device, ifaces := range objects {
+		if focused && device != focus {
+			continue
+		}
 		control := ifaces["org.bluez.MediaControl1"]
 		if control["Connected"].Value() != true {
 			continue
@@ -111,14 +119,24 @@ func bluetoothPlayer(ctx context.Context, bus *dbus.Conn) (receiver, dbus.Object
 		p := objects[path]["org.bluez.MediaPlayer1"]
 		state, _ := p["Status"].Value().(string)
 		if state != "playing" && state != "paused" {
+			if focused {
+				// Some phones only expose AVRCP passthrough on the device.
+				for _, entry := range objects {
+					transport := entry["org.bluez.MediaTransport1"]
+					if transport["Device"].Value() == device && transport["State"].Value() == "active" {
+						return receiver{State: "playing"}, device
+					}
+				}
+				return receiver{State: "paused"}, device
+			}
+			continue
+		}
+		if selectedPath != "" && (state == selected.State && path >= selectedPath || state == "paused" && selected.State == "playing") {
 			continue
 		}
 		meta, _ := p["Track"].Value().(map[string]dbus.Variant)
 		title, _ := meta["Title"].Value().(string)
 		selected, selectedPath = receiver{State: state, Title: title}, path
-		if state == "playing" {
-			break
-		}
 	}
 	return selected, selectedPath
 }
@@ -304,7 +322,11 @@ func remotePlayback(name, action string) error {
 	case "bluetooth":
 		_, path := bluetoothPlayer(ctx, bus)
 		if path != "" {
-			return bus.Object("org.bluez", path).CallWithContext(ctx, "org.bluez.MediaPlayer1."+action, 0).Err
+			iface := "org.bluez.MediaPlayer1"
+			if !strings.Contains(string(path), "/player") {
+				iface = "org.bluez.MediaControl1"
+			}
+			return bus.Object("org.bluez", path).CallWithContext(ctx, iface+"."+action, 0).Err
 		}
 	}
 	return errors.New("no active receiver")

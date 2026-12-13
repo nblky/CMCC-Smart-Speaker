@@ -28,7 +28,7 @@ start() {
         if timeout 1 bluealsa-cli status >/dev/null 2>&1 &&
             timeout 2 bluetoothctl show 2>/dev/null | grep -q 'UUID:.*Audio Sink'; then
             start-stop-daemon -S -q -b -m -p "$run/player.pid" -x /usr/bin/bluealsa-aplay \
-                -O "$run/aplay.log" -- --profile-a2dp --single-audio \
+                -O "$run/aplay.log" -- --profile-a2dp --last-audio="$run/focus" \
                 --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D "${CMCC_RECEIVER_PCM:-cmcc_speaker}"
             touch "$run/ready"
             return
@@ -42,6 +42,7 @@ start() {
 stop() {
     unlink "$run/ready" 2>/dev/null || :
     start-stop-daemon -K -q -p "$run/player.pid" -x /usr/bin/bluealsa-aplay || :
+    rm -f "$run/focus"
     start-stop-daemon -K -q -p "$run/bluealsa.pid" -x /usr/bin/bluealsa || :
 }
 

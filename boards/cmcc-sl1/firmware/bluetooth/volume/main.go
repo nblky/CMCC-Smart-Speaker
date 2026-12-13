@@ -70,6 +70,15 @@ func watch(lines chan<- string) {
 	}
 	cmd.Wait()
 }
+
+func focusedPCM() string {
+	device, _ := os.ReadFile("/run/sl1-bt/focus")
+	if !strings.HasPrefix(string(device), "/org/bluez/hci0/dev_") {
+		return ""
+	}
+	return "/org/bluealsa/" + strings.TrimPrefix(string(device), "/org/bluez/") + "/a2dpsnk/source"
+}
+
 func main() {
 	if len(os.Args) > 1 {
 		s, err := panel(strings.Join(os.Args[1:], " "))
@@ -108,26 +117,38 @@ func main() {
 		sentAt = time.Now()
 	}
 	isSink := func(p string) bool { return strings.HasSuffix(p, "/a2dpsnk/source") }
-	scan := func() {
-		out, _ := run("bluealsa-cli", "list-pcms")
-		path = ""
-		for _, p := range strings.Fields(out) {
-			if isSink(p) {
-				path = p
-				break
-			}
-		}
+	selectPCM := func(p string) {
+		path = p
 		lastSent = -1
 		if last.Percent != 0 {
 			writePhone(last)
 		}
+	}
+	scan := func() {
+		out, _ := run("bluealsa-cli", "list-pcms")
+		focus := focusedPCM()
+		selected := ""
+		for _, p := range strings.Fields(out) {
+			if isSink(p) && (selected == "" || p == focus) {
+				selected = p
+			}
+		}
+		selectPCM(selected)
 	}
 	scan()
 	for {
 		select {
 		case <-tick.C:
 			s, err := panel("state")
-			if err != nil || s == last {
+			if err != nil {
+				continue
+			}
+			if focus := focusedPCM(); focus != "" && focus != path {
+				last = s
+				selectPCM(focus)
+				continue
+			}
+			if s == last {
 				continue
 			}
 			last = s
@@ -155,12 +176,15 @@ func main() {
 				scan()
 				continue
 			}
-			if f[0] == "PCMAdded" && path == "" || len(f) == 4 && f[2] == "Running" && f[3] == "true" && path != f[1] {
-				path = f[1]
-				lastSent = -1
-				if last.Percent != 0 {
-					writePhone(last)
+			focus := focusedPCM()
+			if focus == "" {
+				started := len(f) == 4 && f[2] == "Running" && f[3] == "true"
+				if started || f[0] == "PCMAdded" && path == "" {
+					focus = f[1]
 				}
+			}
+			if focus != "" && focus != path {
+				selectPCM(focus)
 				continue
 			}
 			if len(f) != 4 || f[0] != "PropertyChanged" || f[2] != "Volume" || f[1] != path {
