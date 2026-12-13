@@ -64,7 +64,7 @@ Keep one output worker and expose the selected device to the controls.
 +	worker->ba_pcm_ctrl_fd = ctrl_fd;
  	worker->snd_pcm = NULL;
  	worker->snd_mixer = NULL;
-@@ -917,10 +930,33 @@
+@@ -917,10 +930,68 @@
  static struct io_worker *supervise_io_worker_stop(const struct ba_pcm *ba_pcm) {
  	for (size_t i = 0; i < workers_count; i++)
 -		if (strcmp(workers[i].ba_pcm.pcm_path, ba_pcm->pcm_path) == 0)
@@ -97,21 +97,62 @@ Keep one output worker and expose the selected device to the controls.
 +	}
 +}
 +
++static bool bluez_property(const char *path, const char *interface, const char *name,
++		int type, char *out, size_t size) {
++	DBusMessage *reply = dbus_get_properties(dbus_ctx.conn, "org.bluez", path, interface, name, NULL);
++	if (reply == NULL)
++		return false;
++	DBusMessageIter iter, value;
++	bool ok = false;
++	if (dbus_message_iter_init(reply, &iter) && dbus_message_iter_get_arg_type(&iter) == DBUS_TYPE_VARIANT) {
++		dbus_message_iter_recurse(&iter, &value);
++		if (dbus_message_iter_get_arg_type(&value) == type) {
++			const char *text;
++			dbus_message_iter_get_basic(&value, &text);
++			ok = snprintf(out, size, "%s", text) < (int)size;
++		}
++	}
++	dbus_message_unref(reply);
++	return ok;
++}
++
++enum player_state { PLAYER_UNKNOWN, PLAYER_IDLE, PLAYER_PLAYING };
++
++static enum player_state player_state(const struct ba_pcm *pcm, const char *expected_path) {
++	char path[160], status[32];
++	if (!bluez_property(pcm->device_path, "org.bluez.MediaControl1", "Player",
++			DBUS_TYPE_OBJECT_PATH, path, sizeof(path)) ||
++			(expected_path != NULL && strcmp(path, expected_path) != 0) ||
++			!bluez_property(path, "org.bluez.MediaPlayer1", "Status", DBUS_TYPE_STRING, status, sizeof(status)))
++		return PLAYER_UNKNOWN;
++	if (strcmp(status, "playing") == 0)
++		return PLAYER_PLAYING;
++	if (strcmp(status, "paused") == 0 || strcmp(status, "stopped") == 0)
++		return PLAYER_IDLE;
++	return PLAYER_UNKNOWN;
++}
++
 +static struct io_worker *supervise_io_worker(const struct ba_pcm *ba_pcm, bool started) {
 
  	if (ba_pcm == NULL)
-@@ -951,5 +987,40 @@
+@@ -951,5 +1022,72 @@
  	return supervise_io_worker_stop(ba_pcm);
  start:
 -	return supervise_io_worker_start(ba_pcm);
 +	if (focus_file == NULL)
 +		return supervise_io_worker_start(ba_pcm, -1, -1);
 +
-+	/* The sink acquires a transport independently of the PCM client. Only
-+	 * a new Running edge may take over. Ignore old volume and codec updates. */
++	/* A fresh stream or an explicit AVRCP resume can take over. */
 +	if (workers_count && strcmp(workers[0].ba_pcm.pcm_path, ba_pcm->pcm_path) == 0)
 +		return supervise_io_worker_start(ba_pcm, -1, -1);
 +	if (!started || !ba_pcm->running)
++		return NULL;
++
++	struct ba_pcm *previous = workers_count ? ba_pcm_get(workers[0].ba_pcm.pcm_path) : NULL;
++	bool pause_previous = previous != NULL && previous->running && player_state(previous, NULL) != PLAYER_IDLE;
++	/* A notification can open A2DP while the media player stays paused.
++	 * Phones without AVRCP metadata still switch on the transport edge. */
++	if (pause_previous && player_state(ba_pcm, NULL) == PLAYER_IDLE)
 +		return NULL;
 +
 +	/* A failed Open must leave the previous phone playing. */
@@ -123,11 +164,8 @@ Keep one output worker and expose the selected device to the controls.
 +		return NULL;
 +	}
 +
-+	struct ba_pcm *previous = NULL;
-+	if (workers_count) {
-+		previous = ba_pcm_get(workers[0].ba_pcm.pcm_path);
++	if (workers_count)
 +		io_worker_stop(0);
-+	}
 +	struct io_worker *worker = supervise_io_worker_start(ba_pcm, pcm_fd, ctrl_fd);
 +	if (worker == NULL) {
 +		close(pcm_fd);
@@ -137,21 +175,65 @@ Keep one output worker and expose the selected device to the controls.
 +		return NULL;
 +	}
 +	publish_focus(ba_pcm->device_path);
-+	if (previous != NULL && previous->running)
++	if (pause_previous)
 +		pause_device_player(previous);
 +	return worker;
++}
++
++static dbus_bool_t player_status_changed(const char *key, DBusMessageIter *value,
++		void *userdata, DBusError *error) {
++	(void)error;
++	if (strcmp(key, "Status") != 0 || dbus_message_iter_get_arg_type(value) != DBUS_TYPE_VARIANT)
++		return TRUE;
++	DBusMessageIter status;
++	dbus_message_iter_recurse(value, &status);
++	if (dbus_message_iter_get_arg_type(&status) != DBUS_TYPE_STRING)
++		return TRUE;
++	const char *text;
++	dbus_message_iter_get_basic(&status, &text);
++	if (strcmp(text, "playing") != 0)
++		return TRUE;
++
++	/* AVRCP may resume before the previous A2DP transport goes idle. */
++	const char *path = userdata;
++	for (size_t i = 0; i < ba_pcms_count; i++) {
++		struct ba_pcm *pcm = &ba_pcms[i];
++		size_t len = strlen(pcm->device_path);
++		if (!pcm->running || strncmp(path, pcm->device_path, len) != 0 || path[len] != '/')
++			continue;
++		if (workers_count && strcmp(workers[0].ba_pcm.pcm_path, pcm->pcm_path) == 0)
++			continue;
++		if (player_state(pcm, path) == PLAYER_PLAYING)
++			supervise_io_worker(pcm, true);
++	}
++	return TRUE;
  }
 
-@@ -986,5 +1057,5 @@
+@@ -986,5 +1124,5 @@
  				goto fail;
  			}
 -			supervise_io_worker(&pcm);
 +			supervise_io_worker(&pcm, pcm.running);
  			return DBUS_HANDLER_RESULT_HANDLED;
  		}
-@@ -1018,7 +1089,8 @@
+@@ -1008,7 +1146,4 @@
+
+ 	if (strcmp(interface, DBUS_INTERFACE_PROPERTIES) == 0) {
+-		struct ba_pcm *pcm;
+-		if ((pcm = ba_pcm_get(path)) == NULL)
+-			goto fail;
+ 		if (!dbus_message_iter_init(message, &iter) ||
+ 				dbus_message_iter_get_arg_type(&iter) != DBUS_TYPE_STRING) {
+@@ -1018,7 +1153,15 @@
  		dbus_message_iter_get_basic(&iter, &interface);
  		dbus_message_iter_next(&iter);
++		if (focus_file != NULL && strcmp(interface, "org.bluez.MediaPlayer1") == 0) {
++			dbus_message_iter_dict(&iter, NULL, player_status_changed, (void *)path);
++			return DBUS_HANDLER_RESULT_HANDLED;
++		}
++		struct ba_pcm *pcm = ba_pcm_get(path);
++		if (pcm == NULL || strcmp(interface, BLUEALSA_INTERFACE_PCM) != 0)
++			goto fail;
 +		bool was_running = pcm->running;
  		if (!dbus_message_iter_get_ba_pcm_props(&iter, NULL, pcm))
  			goto fail;
@@ -159,19 +241,19 @@ Keep one output worker and expose the selected device to the controls.
 +		if ((worker = supervise_io_worker(pcm, !was_running && pcm->running)) != NULL)
  			io_worker_mixer_volume_sync_snd_mixer_elem(worker, pcm);
  		return DBUS_HANDLER_RESULT_HANDLED;
-@@ -1052,4 +1124,5 @@
+@@ -1052,4 +1195,5 @@
  		{ "profile-sco", no_argument, NULL, 2 },
  		{ "single-audio", no_argument, NULL, 5 },
 +		{ "last-audio", required_argument, NULL, 10 },
  		{ 0, 0, 0, 0 },
  	};
-@@ -1086,4 +1159,5 @@
+@@ -1086,4 +1230,5 @@
  					"  --profile-sco\t\t\tuse SCO profile\n"
  					"  --single-audio\t\tsingle audio mode\n"
 +					"  --last-audio=FILE\t\tfollow newest A2DP stream and publish device path\n"
  					"\nNote:\n"
  					"If one wants to receive audio from more than one Bluetooth device, it is\n"
-@@ -1209,4 +1283,7 @@
+@@ -1209,4 +1354,7 @@
  			force_single_playback = true;
  			break;
 +		case 10 /* --last-audio */ :
@@ -179,7 +261,16 @@ Keep one output worker and expose the selected device to the controls.
 +			break;
 
  		default:
-@@ -1307,6 +1384,8 @@
+@@ -1298,4 +1446,8 @@
+ 			dbus_ba_service, NULL, DBUS_INTERFACE_PROPERTIES, "PropertiesChanged",
+ 			"arg0='"BLUEALSA_INTERFACE_PCM"'");
++	if (focus_file != NULL)
++		ba_dbus_connection_signal_match_add(&dbus_ctx,
++				"org.bluez", NULL, DBUS_INTERFACE_PROPERTIES, "PropertiesChanged",
++				"arg0='org.bluez.MediaPlayer1'");
+
+ 	if (!dbus_connection_add_filter(dbus_ctx.conn, dbus_signal_handler, NULL, NULL)) {
+@@ -1307,6 +1459,8 @@
  		warn("Couldn't get BlueALSA PCM list: %s", err.message);
 
 +	if (focus_file != NULL)
@@ -189,7 +280,7 @@ Keep one output worker and expose the selected device to the controls.
 +		supervise_io_worker(&ba_pcms[i], ba_pcms[i].running);
 
  	struct sigaction sigact = {
-@@ -1346,4 +1425,6 @@
+@@ -1346,4 +1500,6 @@
  		io_worker_stop(i - 1);
  	free(workers);
 +	if (focus_file != NULL)
