@@ -7,17 +7,20 @@ import shutil
 import subprocess
 from pathlib import Path
 
-from analyze import BL301_TOPS, STOCK, bl301_profile
+from analyze import BL301_TOPS
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', type=Path)
-parser.add_argument('--thermal-test', action='store_true', help='Thermal trips and watchdog reset at up to 1200 MHz')
+parser.add_argument('--thermal-test', action='store_true', help='Thermal trips and watchdog reset')
+parser.add_argument('--legacy-thermal', action='store_true', help='Simulate the original DTB without thermal zones')
 parser.add_argument('--bl301-top', type=int, choices=BL301_TOPS, help='Match a compiled BL301 RAM profile')
 rootfs = parser.add_mutually_exclusive_group()
 rootfs.add_argument('--audio-rootfs', type=Path, help='S1 Buildroot cpio for silent duplex and ADC checks')
 rootfs.add_argument('--system-rootfs', type=Path, help='Boot the full S1 Buildroot cpio.xz with schedutil')
 parser.add_argument('--mhu-cpu', type=int, choices=range(4), help='Route both SCPI mailbox IRQs to this CPU')
 args = parser.parse_args()
+if args.legacy_thermal and not args.thermal_test:
+    parser.error('--legacy-thermal requires --thermal-test')
 if (args.audio_rootfs or args.system_rootfs) and (args.thermal_test or not args.bl301_top):
     parser.error('Buildroot requires a BL301 profile without fault injection')
 if args.system_rootfs and args.mhu_cpu is not None:
@@ -51,20 +54,15 @@ for prop in ('interrupts', 'interrupt-affinity'):
 if not (args.audio_rootfs or args.system_rootfs):
     for node in ('/keys', '/soc/bus@ff800000/adc@9000'):
         subprocess.run(['fdtput', '-t', 's', dtb, node, 'status', 'disabled'], check=True)
-if args.bl301_top:
-    # Cooling state zero denotes the highest OPP. Keep the stock 1000/500 MHz
-    # trip targets when appending faster rates, including during fault tests.
-    extra = len(bl301_profile(args.bl301_top)) - len(STOCK)
-    for index, (low, high) in enumerate([(1, 2), (3, 0xffffffff)]):
-        node = f'/thermal-zones/aml_thermal/cooling-maps/map{index}'
-        cells = subprocess.check_output(['fdtget', '-t', 'u', dtb, node, 'cooling-device']).split()
-        if list(map(int, cells[1:])) != [low, high]:
-            parser.error('Unexpected S1 thermal cooling map')
-        subprocess.run(['fdtput', '-t', 'u', dtb, node, 'cooling-device', cells[0],
-                        str(low + extra), str(min(high + extra, 0xffffffff))], check=True)
+if args.legacy_thermal:
+    subprocess.run(['fdtput', '-r', dtb, '/thermal-zones'], check=True)
+
 
 def pack(ramdisk, governor, name):
     kernel = (here / 'kernel/Image.gz').read_bytes()
+    if args.legacy_thermal or (args.bl301_top and args.bl301_top > 1200):
+        if b'S1 thermal: CPU limits by frequency' not in gzip.decompress(kernel):
+            parser.error('Rebuild the S1 kernel with frequency-based thermal limits')
     tree = dtb.read_bytes()
     page = images['pack']['PAGE_SIZE']
     size = page + sum((len(blob) + page - 1) // page * page for blob in (kernel, ramdisk, tree))

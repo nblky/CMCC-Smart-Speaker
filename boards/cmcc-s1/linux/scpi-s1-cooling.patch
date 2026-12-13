@@ -1,0 +1,90 @@
+--- a/drivers/hwmon/scpi-hwmon.c
++++ b/drivers/hwmon/scpi-hwmon.c
+@@ -183,3 +183,72 @@ static const struct thermal_zone_device_ops scpi_sensor_ops = {
+ };
+-
++
++/* The S1 bootloader can supply an older, separate _aml_dtb. Its cooling
++ * map is either absent or indexed from a six-rate table. For these boards
++ * derive the states from the frequencies actually published by BL301.
++ */
++static unsigned long s1_cooling_state(struct cpufreq_policy *policy, unsigned int khz)
++{
++	struct cpufreq_frequency_table *entry;
++	unsigned long state = 0;
++
++	cpufreq_for_each_valid_entry(entry, policy->freq_table)
++		if (entry->frequency > khz)
++			state++;
++	return state;
++}
++
++static bool s1_bind_cpu(struct thermal_zone_device *tz, const struct thermal_trip *trip,
++			struct thermal_cooling_device *cdev, struct cooling_spec *spec)
++{
++	struct scpi_thermal_zone *zone = thermal_zone_device_priv(tz);
++	struct cpufreq_policy *policy = zone->scpi_sensors->policy;
++
++	if (trip->type != THERMAL_TRIP_PASSIVE || !of_node_is_type(cdev->np, "cpu"))
++		return false;
++
++	if (trip->temperature == 70000) {
++		spec->lower = s1_cooling_state(policy, 1000000);
++		spec->upper = s1_cooling_state(policy, 667000);
++	} else {
++		spec->lower = s1_cooling_state(policy, 500000);
++		spec->upper = THERMAL_NO_LIMIT;
++	}
++	return true;
++}
++
++static void s1_unregister_zone(void *data)
++{
++	thermal_zone_device_unregister(data);
++}
++
++static struct thermal_zone_device *s1_register_zone(struct device *dev,
++						    struct scpi_thermal_zone *zone)
++{
++	static const struct thermal_trip trips[] = {
++		{ .temperature = 70000, .hysteresis = 5000, .type = THERMAL_TRIP_PASSIVE },
++		{ .temperature = 80000, .hysteresis = 5000, .type = THERMAL_TRIP_PASSIVE },
++		{ .temperature = 90000, .hysteresis = 5000, .type = THERMAL_TRIP_CRITICAL },
++	};
++	static const struct thermal_zone_device_ops ops = {
++		.get_temp = scpi_read_temp,
++		.should_bind = s1_bind_cpu,
++	};
++	struct thermal_zone_device *tz;
++	int ret;
++
++	tz = thermal_zone_device_register_with_trips("aml_thermal", trips, ARRAY_SIZE(trips),
++						     zone, &ops, NULL, 250, 1000);
++	if (IS_ERR(tz))
++		return tz;
++	ret = devm_add_action_or_reset(dev, s1_unregister_zone, tz);
++	if (ret)
++		return ERR_PTR(ret);
++	ret = thermal_zone_device_enable(tz);
++	if (ret)
++		return ERR_PTR(ret);
++	dev_info(dev, "S1 thermal: CPU limits by frequency, %d OPPs\n",
++		 cpufreq_table_count_valid_entries(zone->scpi_sensors->policy));
++	return tz;
++}
++
+ static const struct of_device_id scpi_of_match[] = {
+@@ -349,6 +418,9 @@ static int scpi_hwmon_probe(struct platform_device *pdev)
+ 		zone->scpi_sensors = scpi_sensors;
+-		z = devm_thermal_of_zone_register(dev,
+-						  sensor->info.sensor_id,
+-						  zone,
+-						  &scpi_sensor_ops);
++		if (scpi_sensors->policy && !sensor->info.sensor_id)
++			z = s1_register_zone(dev, zone);
++		else
++			z = devm_thermal_of_zone_register(dev,
++							  sensor->info.sensor_id,
++							  zone,
++							  &scpi_sensor_ops);
+ 		/*
