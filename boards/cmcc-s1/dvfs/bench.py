@@ -25,13 +25,13 @@ def wait_uart(s, marker, seconds, evidence=None):
             line, pending = pending.split(b'\n', 1)
             if evidence is not None and (line.startswith((b'DVFS PASS', b'DVFS PWM')) or b'S1-SCPI' in line):
                 evidence.append(line.strip())
-            if re.search(rb'DVFS|S1-SCPI|BL2 USB|CPU clk|BL3x from|domain-0|Kernel panic|U-Boot 2015|'
+            if re.search(rb'DVFS|S1-SCPI|thermal|watchdog|BL2 USB|CPU clk|BL3x from|domain-0|Kernel panic|U-Boot 2015|'
                          rb'Starting kernel|Buildroot|failed|error|Restarting|InUsbBurn|usb flag|'
                          rb'Booting Android|Oops:|rsvmem|Ramdisk|Device Tree', line, re.I):
                 print(line.strip().decode(errors='replace'))
-            if marker in line:
+            if marker in line or (marker == b'watchdog armed 4s' and b'DVFS END' in line):
                 return line.strip()
-        if marker in pending and marker != b'DVFS END':
+        if marker in pending and marker not in (b'DVFS END', b'watchdog armed 4s'):
             print(marker.decode())
             return
     raise TimeoutError(f'UART waiting for {marker!r}, tail {pending[-80:]!r}')
@@ -169,9 +169,19 @@ def upload(s, image, dtb, early):
     expected = 1200 if args.action == 'baseline' else args.mhz
     wait_uart(s, f'DVFS RAM ONLY max_khz={expected}000 '.encode(), 25)
     evidence = []
-    result = wait_uart(s, b'DVFS END', 25, evidence)
+    thermal = b's1_thermal_test=1' in image[64:576]
+    result = wait_uart(s, b'watchdog armed 4s' if thermal else b'DVFS END', 25, evidence)
+    start = time.monotonic()
     wait_uart(s, b'Load BL3x from NAND', 20)
+    reset_time = time.monotonic() - start
     wait_uart(s, b' login:', 45)
+    if thermal:
+        if b'DVFS thermal PASS watchdog armed 4s' not in result:
+            raise RuntimeError(f'Thermal diagnostic halted: {result!r}')
+        if not 3.5 <= reset_time <= 7:
+            raise RuntimeError(f'Unexpected watchdog reset timing: {reset_time:.2f}s')
+        print(f'Watchdog reset to NAND in {reset_time:.2f}s')
+        return
     if b'DVFS END OK final_khz=100000 errors=0' not in result:
         raise RuntimeError(f'Diagnostic halted: {result!r}')
     for line in evidence:
@@ -216,6 +226,8 @@ if __name__ == '__main__':
     if args.action == 'check':
         print('Inputs verified', len(bl2), len(tpl), len(image), len(dtb))
         sys.exit(0)
+    if args.action != 'baseline' and b's1_thermal_test=1' in image[64:576]:
+        parser.error('Thermal tests require the stock baseline')
     if not args.port or not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', args.mac or ''):
         parser.error('Provide --port and --mac for a hardware run')
     if not re.fullmatch(r'\d+:\d+(?:\.\d+)*', args.usb or ''):

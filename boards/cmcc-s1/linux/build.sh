@@ -13,6 +13,7 @@ patch -p1 < "$board/linux/meson-nand-cmcc-s1.patch"
 patch -p1 < "$board/linux/cmcc-s1-audio-wifi.patch"
 patch -p1 < "$board/linux/cmcc-s1-adc-keys.patch"
 patch -p1 < "$board/linux/scpi-cpufreq-opp.patch"
+patch -p1 < "$board/linux/scpi-thermal.patch"
 sh /project/boards/common/install-rtl8723ds.sh "$board/linux"
 cp "$board"/linux/*.dts arch/arm64/boot/dts/amlogic/
 cp "$board/linux/cmcc_s1_audio_defconfig" arch/arm64/configs/
@@ -27,12 +28,14 @@ make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
 if [ "${1:-}" = dvfs-ram ]; then
     release=/diag/kernel
     patch -p1 < "$board/dvfs/scpi-trace.patch"
+    patch -p1 < "$board/dvfs/thermal-test.patch"
     cp "$board/dvfs/pwm.c" drivers/cpufreq/s1-pwm.c
     printf '\nobj-y += s1-pwm.o\n' >> drivers/cpufreq/Makefile
     scripts/config --enable CPU_FREQ_GOV_POWERSAVE --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
         --enable CPU_FREQ_DEFAULT_GOV_POWERSAVE --enable CPU_FREQ_GOV_SCHEDUTIL \
         --enable CPU_FREQ_GOV_PERFORMANCE --enable RD_GZIP --disable MTD_NAND_MESON \
-        --enable PERF_EVENTS --enable HW_PERF_EVENTS --enable ARM_PMU --enable ARM_PMUV3
+        --enable PERF_EVENTS --enable HW_PERF_EVENTS --enable ARM_PMU --enable ARM_PMUV3 \
+        --enable THERMAL_EMULATION
     make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
     aarch64-linux-gnu-gcc -Wall -Wextra -Werror -O2 -static "$board/dvfs/diag.c" -o /diag/init
 fi

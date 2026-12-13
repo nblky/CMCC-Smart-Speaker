@@ -1,0 +1,127 @@
+--- a/drivers/hwmon/scpi-hwmon.c
++++ b/drivers/hwmon/scpi-hwmon.c
+@@ -6,7 +6,10 @@
+  * Punit Agrawal <punit.agrawal@arm.com>
+  */
+ 
++#include <linux/cpufreq.h>
+ #include <linux/hwmon.h>
++#include <linux/jiffies.h>
++#include <linux/mutex.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+@@ -30,6 +33,12 @@
+ };
+ 
+ struct scpi_sensors {
++	struct mutex read_lock;
++	struct cpufreq_policy *policy;
++	struct freq_qos_request fault_cap;
++	unsigned long next_sample;
++	unsigned int good_samples;
++	bool limited;
+ 	struct scpi_ops *scpi_ops;
+ 	struct sensor_data *data;
+ 	struct list_head thermal_zones;
+@@ -62,6 +71,45 @@
+ 	}
+ }
+ 
++static void s1_release_cap(void *data)
++{
++	struct scpi_sensors *sensors = data;
++
++	freq_qos_remove_request(&sensors->fault_cap);
++	cpufreq_cpu_put(sensors->policy);
++}
++
++/* The S1 has one shared CPU policy. Keep the user's frequency limits intact. */
++static int s1_monitor_temp(struct scpi_sensors *sensors, bool valid)
++{
++	int ret;
++
++	if (!valid) {
++		sensors->good_samples = 0;
++		sensors->next_sample = jiffies + HZ;
++		if (!sensors->limited) {
++			ret = freq_qos_update_request(&sensors->fault_cap, 500000);
++			if (ret >= 0)
++				sensors->limited = true;
++			pr_warn_ratelimited("S1 thermal: sensor fault, 500 MHz cap request=%d\n", ret);
++		}
++		/* Keep polling during outages instead of disabling the zone. */
++		return -EAGAIN;
++	}
++	/* Sysfs reads must not accelerate recovery after a lost response. */
++	if (sensors->limited && time_after_eq(jiffies, sensors->next_sample)) {
++		sensors->next_sample = jiffies + HZ;
++		if (++sensors->good_samples < 3)
++			return 0;
++		ret = freq_qos_update_request(&sensors->fault_cap, FREQ_QOS_MAX_DEFAULT_VALUE);
++		if (ret >= 0) {
++			sensors->limited = false;
++			pr_info("S1 thermal: sensor recovered\n");
++		}
++	}
++	return 0;
++}
++
+ static int scpi_read_temp(struct thermal_zone_device *tz, int *temp)
+ {
+ 	struct scpi_thermal_zone *zone = thermal_zone_device_priv(tz);
+@@ -71,7 +119,12 @@
+ 	u64 value;
+ 	int ret;
+ 
++	guard(mutex)(&scpi_sensors->read_lock);
+ 	ret = scpi_ops->sensor_get_value(sensor->info.sensor_id, &value);
++	if (scpi_sensors->policy)
++		/* Validate the raw reading before converting to millidegrees. */
++		ret = s1_monitor_temp(scpi_sensors, !ret && value > 0 &&
++				      value <= 150 * sensor->scale);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -93,6 +146,8 @@
+ 
+ 	sensor = container_of(attr, struct sensor_data, dev_attr_input);
+ 
++	/* hwmon and thermal readers share the same legacy SCPI mailbox. */
++	guard(mutex)(&scpi_sensors->read_lock);
+ 	ret = scpi_ops->sensor_get_value(sensor->info.sensor_id, &value);
+ 	if (ret)
+ 		return ret;
+@@ -169,6 +224,22 @@
+ 		return -ENOMEM;
+ 
+ 	scpi_sensors->scpi_ops = scpi_ops;
++	mutex_init(&scpi_sensors->read_lock);
++	if (of_machine_is_compatible("cmcc,cmcc-s1")) {
++		scpi_sensors->policy = cpufreq_cpu_get(0);
++		if (!scpi_sensors->policy)
++			return -EPROBE_DEFER;
++		ret = freq_qos_add_request(&scpi_sensors->policy->constraints,
++					   &scpi_sensors->fault_cap, FREQ_QOS_MAX,
++					   FREQ_QOS_MAX_DEFAULT_VALUE);
++		if (ret < 0) {
++			cpufreq_cpu_put(scpi_sensors->policy);
++			return ret;
++		}
++		ret = devm_add_action_or_reset(dev, s1_release_cap, scpi_sensors);
++		if (ret)
++			return ret;
++	}
+ 
+ 	scale = of_device_get_match_data(&pdev->dev);
+ 	if (!scale) {
+@@ -285,6 +356,9 @@
+ 		 * any thermal zones or if the thermal subsystem is
+ 		 * not configured.
+ 		 */
++		if (IS_ERR(z) && scpi_sensors->policy)
++			return dev_err_probe(dev, PTR_ERR(z), "S1 thermal: cannot register sensor %u\n",
++					     sensor->info.sensor_id);
+ 		if (IS_ERR(z))
+ 			devm_kfree(dev, zone);
+ 	}

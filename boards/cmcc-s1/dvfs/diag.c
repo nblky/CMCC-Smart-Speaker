@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <linux/perf_event.h>
+#include <linux/watchdog.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -11,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/reboot.h>
 #include <sys/resource.h>
@@ -21,6 +23,8 @@
 #include <unistd.h>
 
 #define POLICY "/sys/devices/system/cpu/cpufreq/policy0/"
+#define ZONE "/sys/class/thermal/thermal_zone0/"
+#define FAULT "/sys/module/scpi_hwmon/parameters/s1_test_timeout"
 #define CORES 4
 #define EXPECTED 694140833U
 
@@ -115,6 +119,49 @@ static void check_pwm(int khz) {
     } else if (b != 0x00090013 && !(khz > 1200000 && b == 0x00040018)) {
         finish("unexpected performance PWM");
     }
+}
+
+static void check_limit(const char *stage, int low, int high, int attempts) {
+    int limit, actual;
+    do {
+        usleep(100000);
+        limit = number(POLICY "scaling_max_freq");
+        actual = number(POLICY "scaling_cur_freq");
+        if (limit >= low && limit <= high && actual == limit) break;
+    } while (--attempts);
+    printf("DVFS thermal %s limit=%d actual=%d real_mC=%d\n", stage, limit, actual, get_temp());
+    if (!attempts) finish("thermal limit mismatch");
+}
+
+static void thermal_test(void) {
+    int temp = number(ZONE "temp");
+    printf("DVFS thermal zone=%d hwmon=%d\n", temp, get_temp());
+    if (temp <= 0 || temp >= 50000 || set(POLICY "scaling_governor", "performance"))
+        finish("thermal preflight");
+    if (set(ZONE "emul_temp", "71000")) finish("cannot emulate warm trip");
+    check_limit("71C", 667000, 1000000, 15);
+    if (set(ZONE "emul_temp", "81000")) finish("cannot emulate high trip");
+    check_limit("81C", 100000, 500000, 15);
+    if (set(ZONE "emul_temp", "0")) finish("cannot clear emulation");
+    check_limit("cooled", 1200000, 1200000, 15);
+    if (set(POLICY "scaling_max_freq", "1000000") || set(FAULT, "1"))
+        finish("cannot inject sensor fault");
+    check_limit("timeout", 500000, 500000, 20);
+    if (set(FAULT, "0")) finish("cannot clear sensor fault");
+    usleep(1500000);
+    check_limit("recovering", 500000, 500000, 1);
+    check_limit("recovered", 1000000, 1000000, 60);
+    if (set(POLICY "scaling_max_freq", "1200000")) finish("cannot restore cap");
+    check_limit("restored", 1200000, 1200000, 10);
+    if (set(POLICY "scaling_governor", "powersave")) finish("cannot idle before watchdog");
+    if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL)) finish("devtmpfs unavailable");
+    int fd = open("/dev/watchdog0", O_WRONLY);
+    int timeout = 4;
+    if (fd < 0 || ioctl(fd, WDIOC_SETTIMEOUT, &timeout) || timeout != 4 ||
+        ioctl(fd, WDIOC_KEEPALIVE, 0)) finish("watchdog unavailable");
+    printf("DVFS thermal PASS watchdog armed 4s\n");
+    sleep(7);
+    finish("watchdog failed to reset");
 }
 
 static void mailbox_irqs(const char *cpu) {
@@ -236,6 +283,10 @@ int main(void) {
     globfree(&sensors);
     if (max != 1200000 && (max < 1296000 || max > 1488000 || max % 24000))
         finish("unexpected maximum");
+    if (getenv("s1_thermal_test")) {
+        if (max != 1200000) finish("thermal test requires stock clocks");
+        thermal_test();
+    }
     sleep(10);
     const char *cpu = getenv("s1_mhu_cpu");
     if (cpu && (strlen(cpu) != 1 || *cpu < '0' || *cpu >= '0' + CORES))

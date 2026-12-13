@@ -1,0 +1,22 @@
+--- a/drivers/hwmon/scpi-hwmon.c
++++ b/drivers/hwmon/scpi-hwmon.c
+@@ -110,6 +110,10 @@
+ 	return 0;
+ }
+ 
++/* Fault injection for the standalone RAM diagnostic only. */
++static bool s1_test_timeout;
++module_param(s1_test_timeout, bool, 0600);
++
+ static int scpi_read_temp(struct thermal_zone_device *tz, int *temp)
+ {
+ 	struct scpi_thermal_zone *zone = thermal_zone_device_priv(tz);
+@@ -121,6 +125,8 @@
+ 
+ 	guard(mutex)(&scpi_sensors->read_lock);
+ 	ret = scpi_ops->sensor_get_value(sensor->info.sensor_id, &value);
++	if (READ_ONCE(s1_test_timeout))
++		ret = -ETIMEDOUT;
+ 	if (scpi_sensors->policy)
+ 		/* Validate the raw reading before converting to millidegrees. */
+ 		ret = s1_monitor_temp(scpi_sensors, !ret && value > 0 &&
