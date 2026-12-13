@@ -19,6 +19,8 @@ import time
 HERE = Path(__file__).resolve().parent
 DEVICE, HOST = "192.168.78.1", "192.168.78.2"
 USB_HEADER = {"X-CMCC-Installer": "1"}
+BACKUP_ATTEMPTS = 3
+BACKUP_TIMEOUT = 120
 PARTS = {
     "uboot": ("uboot.bin", 1 << 20),
     "nv": ("nv.bin", 1 << 20),
@@ -67,6 +69,13 @@ class Progress:
             self.percent = -1
 
 
+class USBHTTPError(RuntimeError):
+    def __init__(self, response):
+        self.status = response.status
+        detail = response.read(2048).decode(errors="replace").strip()
+        super().__init__(f"USB HTTP {self.status} {detail}")
+
+
 @contextmanager
 def request(path, *, body=None, headers=None, timeout=8, address=DEVICE, sent=None):
     source = (HOST, 0) if address == DEVICE else None
@@ -75,10 +84,10 @@ def request(path, *, body=None, headers=None, timeout=8, address=DEVICE, sent=No
         conn.request("GET" if body is None else "POST", path, body, headers or {})
         if sent is not None:
             sent.set()
-        response = conn.getresponse()
-        if response.status != 200:
-            raise RuntimeError(f"USB HTTP {response.status} {response.read(2048).decode(errors='replace').strip()}")
-        yield response
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise USBHTTPError(response)
+            yield response
     finally:
         conn.close()
 
@@ -181,34 +190,76 @@ def dump_uboot(destination, status):
     print(f"SHA-256 {checksum}，坏块 {status.get('ubootBadBlocks', '未知')}。本次未写入 NAND。", flush=True)
 
 
-def backup(destination, progress):
+def backup_partition(part, data, maximum, label, progress, resume):
+    digest = hashlib.sha256()
+    length = None
+    for attempt in range(BACKUP_ATTEMPTS):
+        offset = data.tell()
+        if offset and not resume:
+            data.seek(0)
+            data.truncate()
+            digest = hashlib.sha256()
+            offset = 0
+        path = f"/backup/{part}"
+        if offset:
+            path += f"?offset={offset}"
+        try:
+            with request(path, headers=USB_HEADER, timeout=BACKUP_TIMEOUT) as response:
+                received_length = int(response.getheader("Content-Length", "0")) + offset
+                if (not offset < received_length <= maximum
+                        or (length is not None and length != received_length)
+                        or response.getheader("X-Backup-Offset", "0") != str(offset)):
+                    raise RuntimeError(f"{part} 备份长度或续传偏移异常")
+                length = received_length
+                progress.update(label, offset, length)
+                while offset < length:
+                    chunk = response.read1(min(length - offset, 1 << 16))
+                    if not chunk:
+                        raise http.client.IncompleteRead(b"", length - offset)
+                    data.write(chunk)
+                    digest.update(chunk)
+                    offset += len(chunk)
+                    progress.update(label, offset, length)
+            return digest.hexdigest()
+        except (ConnectionError, TimeoutError, http.client.HTTPException, USBHTTPError) as error:
+            if isinstance(error, USBHTTPError) and error.status != 409:
+                raise
+            if attempt == BACKUP_ATTEMPTS - 1:
+                raise RuntimeError(f"{part} 备份在 {offset:,} B 处中断：{error}") from error
+            progress.finish_line()
+            retry = f"从 {offset:,} B 续传" if offset and resume else "重读该分区"
+            print(f"{part} 备份连接中断，{retry}（重试 {attempt + 1}/{BACKUP_ATTEMPTS - 1}）。", flush=True)
+            time.sleep(2)
+
+
+def backup(destination, progress, resume):
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     checksums = {}
     for index, (part, (filename, maximum)) in enumerate(PARTS.items(), 1):
         label = f"原厂备份 {index}/{len(PARTS)} · {part}"
         print(f"{label} · 等待音箱读取…", flush=True)
         target = destination / filename
-        digest = hashlib.sha256()
-        with request("/backup/" + part, headers=USB_HEADER, timeout=60) as response:
-            length = int(response.getheader("Content-Length", "0"))
-            if not 0 < length <= maximum:
-                raise RuntimeError(f"{part} 备份长度异常")
-            with target.open("xb") as data:
-                remaining = length
-                progress.update(label, 0, length)
-                while remaining:
-                    chunk = response.read(min(remaining, 1 << 20))
-                    if not chunk:
-                        raise RuntimeError(f"{part} 备份传输中断")
-                    data.write(chunk)
-                    digest.update(chunk)
-                    remaining -= len(chunk)
-                    progress.update(label, length - remaining, length)
-                data.flush()
-                os.fsync(data.fileno())
-        checksums[part] = digest.hexdigest()
-        if wait_for(installer_status, 8)["backups"].get(part) != checksums[part]:
+        temporary = target.with_suffix(target.suffix + ".part")
+        with temporary.open("xb") as data:
+            try:
+                checksum = backup_partition(part, data, maximum, label, progress, resume)
+            except RuntimeError as error:
+                try:
+                    status = installer_status(timeout=3)
+                except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+                    raise error from None
+                if detail := status.get("backupErrors", {}).get(part):
+                    raise RuntimeError(f"{error}\n音箱读取 {part} 时报告 {detail}") from error
+                raise
+            data.flush()
+            os.fsync(data.fileno())
+        status = wait_for(installer_status, 8)
+        if detail := status.get("backupErrors", {}).get(part):
+            raise RuntimeError(f"音箱读取 {part} 失败：{detail}")
+        if status["backups"].get(part) != checksum:
             raise RuntimeError(f"{part} 在电脑和音箱上的 SHA-256 校验不同")
+        temporary.rename(target)
+        checksums[part] = checksum
         print(f"{part} 的 SHA-256 校验通过。", flush=True)
     with (destination / "SHA256SUMS").open("x") as manifest:
         for part, checksum in checksums.items():
@@ -318,10 +369,10 @@ def main():
     os.umask(0o077)
     destination = args.backup_dir or (Path.home() / "CMCC-MINI-S1-Backups" / datetime.now().strftime("%Y%m%d-%H%M%S"))
     try:
-        checksums = backup(destination, progress)
-    except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+        checksums = backup(destination, progress, first.get("backupResume", False))
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException) as error:
         progress.finish_line()
-        raise
+        raise RuntimeError(f"{error}\n备份未完成。本次尚未开始写入 NAND。") from error
     print(f"备份及校验清单已保存到 {destination}", flush=True)
     approved = input(f"即将写入 {version} 的 kernel、system 和 Recovery。输入 FLASH 确认。 ")
     if approved != "FLASH":

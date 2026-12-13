@@ -3,6 +3,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -127,6 +128,7 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 	stage.Store("idle")
 	report := func(next string) { stage.Store(next) }
 	backups := make(map[string]string)
+	backupErrors := make(map[string]string)
 	version := ""
 	bootloaderHash := ""
 	if len(bootloader) != 0 {
@@ -136,7 +138,10 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /installer", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		status := map[string]any{"model": "MINI-S1", "protocol": 1, "backups": backups, "installed": version}
+		status := map[string]any{
+			"model": "MINI-S1", "protocol": 1, "installed": version,
+			"backups": backups, "backupResume": true, "backupErrors": backupErrors,
+		}
 		if preflight != nil {
 			status["preflightError"] = preflight.Error()
 		}
@@ -148,26 +153,40 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 	})
 	mux.HandleFunc("GET /backup/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
-		part := partitions[name]
-		delete(backups, name)
-		var sum string
+		part, ok := partitions[name]
+		if !ok || name == "userdata" {
+			http.NotFound(w, r)
+			return
+		}
+		var offset int64
 		var err error
+		if value := r.URL.Query().Get("offset"); value != "" {
+			offset, err = strconv.ParseInt(value, 10, 64)
+			if err != nil || offset < 0 {
+				http.Error(w, "Invalid backup offset", http.StatusBadRequest)
+				return
+			}
+		}
+		delete(backups, name)
+		delete(backupErrors, name)
+		var sum string
 		switch name {
 		case "kernel", "recovery", "nv", "uboot":
-			sum, err = backupMiniNAND(w, part)
+			sum, err = backupMiniNAND(r.Context(), w, part, offset)
 		case "system":
-			sum, err = backupMiniVolume(w, part)
+			sum, err = backupMiniVolume(w, part, offset)
 		default:
 			http.NotFound(w, r)
 			return
 		}
+		if s1upgrade.Read(filepath.Join("/sys/class/mtd", filepath.Base(part.path), "ecc_failures")) != "0" {
+			err = errors.New("NAND reported an uncorrectable ECC read")
+		}
 		if err != nil {
-			fmt.Fprintln(os.Stderr, err)
+			backupErrors[name] = err.Error()
 			return
 		}
-		if s1upgrade.Read(filepath.Join("/sys/class/mtd", filepath.Base(part.path), "ecc_failures")) == "0" {
-			backups[name] = sum
-		}
+		backups[name] = sum
 	})
 	mux.HandleFunc("POST /install", func(w http.ResponseWriter, r *http.Request) {
 		if version != "" {
@@ -227,20 +246,62 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 	})
 }
 
-func backupMiniNAND(w http.ResponseWriter, part installerPartition) (string, error) {
-	dump := exec.Command("nanddump", "--bb=skipbad", "-q", part.path)
-	dump.Stderr = os.Stderr
-	digest := sha256.New()
-	w.Header().Set("Content-Length", strconv.FormatInt(part.usable, 10))
+type miniBackupStream struct {
+	http.ResponseWriter
+	skip, remaining int64
+}
+
+func (s *miniBackupStream) Write(data []byte) (int, error) {
+	if int64(len(data)) > s.remaining {
+		return 0, errors.New("backup exceeded the expected length")
+	}
+	// Offsets count bytes in the logical backup, after NAND bad blocks are skipped.
+	skip := min(int64(len(data)), s.skip)
+	s.skip -= skip
+	s.remaining -= int64(len(data))
+	if skip == int64(len(data)) {
+		return len(data), nil
+	}
+	_ = http.NewResponseController(s.ResponseWriter).SetWriteDeadline(time.Now().Add(45 * time.Second))
+	n, err := s.ResponseWriter.Write(data[skip:])
+	return int(skip) + n, err
+}
+
+func streamMiniBackup(w http.ResponseWriter, size, offset int64, read func(io.Writer) error) (string, error) {
+	if offset >= size {
+		http.Error(w, "Backup offset is outside the partition", http.StatusBadRequest)
+		return "", errors.New("backup offset is outside the partition")
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(size-offset, 10))
 	w.Header().Set("Content-Type", "application/octet-stream")
-	dump.Stdout = io.MultiWriter(w, digest)
-	if err := dump.Run(); err != nil {
-		return "", fmt.Errorf("NAND backup of %s: %w", part.path, err)
+	w.Header().Set("X-Backup-Offset", strconv.FormatInt(offset, 10))
+	defer http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	digest := sha256.New()
+	stream := &miniBackupStream{ResponseWriter: w, skip: offset, remaining: size}
+	if err := read(io.MultiWriter(stream, digest)); err != nil {
+		return "", err
+	}
+	if stream.remaining != 0 {
+		return "", io.ErrUnexpectedEOF
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func backupMiniVolume(w http.ResponseWriter, part installerPartition) (string, error) {
+func backupMiniNAND(ctx context.Context, w http.ResponseWriter, part installerPartition, offset int64) (string, error) {
+	return streamMiniBackup(w, part.usable, offset, func(out io.Writer) error {
+		dump := exec.CommandContext(ctx, "nanddump", "--bb=skipbad", "-q", part.path)
+		var stderr bytes.Buffer
+		dump.Stderr = &stderr
+		dump.Stdout = out
+		if err := dump.Run(); err != nil {
+			detail := strings.TrimSpace(stderr.String())
+			return fmt.Errorf("NAND backup of %s: %w %s", part.path, err, detail[:min(len(detail), 512)])
+		}
+		return nil
+	})
+}
+
+func backupMiniVolume(w http.ResponseWriter, part installerPartition, offset int64) (string, error) {
 	volume, err := systemVolume(part.path, "system", 1)
 	if err != nil {
 		return "", err
@@ -256,13 +317,10 @@ func backupMiniVolume(w http.ResponseWriter, part installerPartition) (string, e
 	}
 	defer file.Close()
 	size := blocks * 126976
-	digest := sha256.New()
-	w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
-	w.Header().Set("Content-Type", "application/octet-stream")
-	if _, err := io.CopyN(io.MultiWriter(w, digest), file, size); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(digest.Sum(nil)), nil
+	return streamMiniBackup(w, size, offset, func(out io.Writer) error {
+		_, err := io.CopyN(out, file, size)
+		return err
+	})
 }
 
 func installMiniS1FromRAM(r io.Reader, parts map[string]installerPartition, key []byte, report func(string)) (string, error) {

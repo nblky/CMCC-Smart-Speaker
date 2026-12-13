@@ -6,10 +6,46 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 )
+
+func TestMiniS1ResumeBackup(t *testing.T) {
+	data := []byte("0123456789")
+	sum := sha256.Sum256(data)
+	for _, tc := range []struct {
+		offset, sourceLength int64
+		wantErr              error
+	}{
+		{0, 10, nil},
+		{5, 10, nil},
+		{5, 8, io.ErrUnexpectedEOF},
+	} {
+		response := httptest.NewRecorder()
+		checksum, err := streamMiniBackup(response, int64(len(data)), tc.offset, func(out io.Writer) error {
+			if _, err := out.Write(data[:3]); err != nil {
+				return err
+			}
+			_, err := out.Write(data[3:tc.sourceLength])
+			return err
+		})
+		if !errors.Is(err, tc.wantErr) {
+			t.Fatalf("offset %d length %d: got error %v, want %v", tc.offset, tc.sourceLength, err, tc.wantErr)
+		}
+		if tc.wantErr != nil {
+			if checksum != "" {
+				t.Fatal("truncated backup returned a checksum")
+			}
+			continue
+		}
+		if checksum != hex.EncodeToString(sum[:]) || !bytes.Equal(response.Body.Bytes(), data[tc.offset:]) {
+			t.Fatalf("offset %d: incorrect checksum or backup contents", tc.offset)
+		}
+	}
+}
 
 func TestMiniS1SupportedFactoryBootloaders(t *testing.T) {
 	for _, hash := range []string{miniStockLoaderMarch2019, miniStockLoaderMay2019} {
