@@ -16,10 +16,14 @@
 #define STORAGE_SIZE      0x82000027
 #define STORAGE_READ      0x82000061
 #define STORAGE_NOTIFY_EX 0x82000069
+#define STORAGE_SET_ENCTYPE 0x8200006a
 
 #define NKEY_START SZ_4M
 #define NKEY_END   (NKEY_START + SZ_1M)
 #define NKEY_SIZE  SZ_32K
+/* S1's 2015.01 amlnf_key_read copies from offset zero, excluding the
+ * last word. NAND slots still occupy all 16 pages. */
+#define NKEY_PAYLOAD (NKEY_SIZE - sizeof(u32))
 
 static unsigned long storage_smc(u32 command, u32 arg)
 {
@@ -91,7 +95,7 @@ static int load_nkey(void __iomem *block)
 
 		if (generation < 0 || generation < newest)
 			continue;
-		memcpy_toio(block, buf, NKEY_SIZE);
+		memcpy_toio(block, buf, NKEY_PAYLOAD);
 		newest = generation;
 		ret = 0;
 	}
@@ -105,22 +109,32 @@ static int init_storage(phys_addr_t base)
 {
 	unsigned long addr = storage_smc(STORAGE_BLOCK, 0);
 	unsigned long size = storage_smc(STORAGE_SIZE, 0);
+	unsigned long status;
 	void __iomem *block;
 	int ret;
 
+	/* U-Boot keyman already notified BL31 on boards with the stock DTB.
+	 * On the upgrade DTB, avoid querying an empty store before notify. */
+	if (size == NKEY_PAYLOAD)
+		return 0;
 	if (addr != base + 0x80000 || size < NKEY_SIZE || size > SZ_256K)
 		return -EOPNOTSUPP;
 	block = ioremap_cache(addr, size);
 	if (!block)
 		return -ENOMEM;
+	/* The factory S1 DTB uses the default BL31 storage format. */
+	status = storage_smc(STORAGE_SET_ENCTYPE, 0);
+	if (status)
+		pr_warn("cmcc-radio: BL31 storage format status=%ld\n", (long)status);
 	ret = load_nkey(block);
 	if (!ret) {
-		/* Mirror the vendor loader's padding and in-memory size notice. */
-		memset_io(block + NKEY_SIZE, 0, size - NKEY_SIZE);
+		memset_io(block + NKEY_PAYLOAD, 0, size - NKEY_PAYLOAD);
 		wmb();
-		storage_smc(STORAGE_NOTIFY_EX, NKEY_SIZE);
-		pr_info("cmcc-radio: loaded NAND nkey, BL31 size=%lu\n",
-			storage_smc(STORAGE_SIZE, 0));
+		storage_smc(STORAGE_NOTIFY_EX, NKEY_PAYLOAD);
+		size = storage_smc(STORAGE_SIZE, 0);
+		pr_info("cmcc-radio: loaded NAND nkey, BL31 size=%lu\n", size);
+		if (size != NKEY_PAYLOAD)
+			ret = -EBADMSG;
 	}
 	iounmap(block);
 	return ret;
@@ -130,19 +144,26 @@ static bool read_mac(void __iomem *in, void __iomem *out, const char *name, u8 *
 {
 	u8 text[17];
 	u32 len = strlen(name);
+	unsigned long status;
 
 	writel(len, in);
 	writel(sizeof(text), in + 4);
 	memcpy_toio(in + 8, name, len);
 	wmb();
-	if (storage_smc(STORAGE_READ, 0))
+	status = storage_smc(STORAGE_READ, 0);
+	if (status) {
+		pr_warn("cmcc-radio: BL31 %s read status=%ld\n", name, (long)status);
 		return false;
+	}
 	rmb();
 	len = readl(out);
-	if (len > sizeof(text))
-		return false;
-	memcpy_fromio(text, out + 4, len);
-	return cmcc_parse_mac(text, len, addr);
+	if (len <= sizeof(text)) {
+		memcpy_fromio(text, out + 4, len);
+		if (cmcc_parse_mac(text, len, addr))
+			return true;
+	}
+	pr_warn("cmcc-radio: BL31 %s invalid MAC, length=%u\n", name, len);
+	return false;
 }
 
 int cmcc_factory_read(struct cmcc_radio *radio)
@@ -152,7 +173,7 @@ int cmcc_factory_read(struct cmcc_radio *radio)
 	unsigned long input, output;
 	void __iomem *in, *out;
 	bool wifi, bt, reserved;
-	int ret = 0;
+	int ret;
 
 	if (!of_machine_is_compatible("cmcc,cmcc-s1"))
 		return -ENODEV;
@@ -168,6 +189,9 @@ int cmcc_factory_read(struct cmcc_radio *radio)
 	output = storage_smc(STORAGE_OUT, 0);
 	if (input != region.start || output != region.start + 0x40000)
 		return -EOPNOTSUPP;
+	ret = init_storage(region.start);
+	if (ret)
+		return ret;
 	in = ioremap_cache(input, PAGE_SIZE);
 	if (!in)
 		return -ENOMEM;
@@ -178,17 +202,8 @@ int cmcc_factory_read(struct cmcc_radio *radio)
 	}
 	wifi = read_mac(in, out, "mac_wifi", radio->wifi);
 	bt = read_mac(in, out, "mac_bt", radio->bt);
-	if (!wifi && !bt) {
-		ret = init_storage(region.start);
-		if (!ret) {
-			wifi = read_mac(in, out, "mac_wifi", radio->wifi);
-			bt = read_mac(in, out, "mac_bt", radio->bt);
-		}
-	}
 	iounmap(out);
 	iounmap(in);
-	if (ret)
-		return ret;
 	pr_info("cmcc-radio: BL31 mac_wifi=%s mac_bt=%s\n",
 		wifi ? "valid" : "missing", bt ? "valid" : "missing");
 	return wifi || bt ? 0 : -ENODATA;
