@@ -26,7 +26,7 @@ PARTS = {
     "nv": ("nv.bin", 1 << 20),
     "kernel": ("kernel.bin", 8 << 20),
     "recovery": ("recovery.bin", 16 << 20),
-    "system": ("system.ubifs", 581 * 126976),
+    "system": ("system.ubifs", 74 << 20),
 }
 INSTALL_STAGES = {
     "verify_package": "音箱正在验签并检查可写容量",

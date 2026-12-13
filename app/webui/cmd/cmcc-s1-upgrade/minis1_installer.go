@@ -26,6 +26,7 @@ import (
 
 const miniInstallerMode = "cmcc_mini_s1_installer=1"
 const miniStockLoaderSize = 1 << 20
+const miniInstallerEraseBlockSize = 128 << 10
 const miniStockLoaderMarch2019 = "b9259db7cf38ac26d88f95c67d285a73c14e626e48dfabcba2fb2498c1a5d709"
 
 // The May build uses the same partition offsets and SPL boot selection.
@@ -56,11 +57,11 @@ func miniInstallerPartitions() (map[string]installerPartition, error) {
 			return nil, fmt.Errorf("unexpected %s partition permissions", spec.name)
 		}
 		bad, err := strconv.ParseInt(s1upgrade.Read(filepath.Join(dir, "bad_blocks")), 10, 64)
-		if err != nil || bad < 0 || bad >= size/131072 ||
+		if err != nil || bad < 0 || bad >= size/miniInstallerEraseBlockSize ||
 			s1upgrade.Read(filepath.Join(dir, "ecc_failures")) != "0" {
 			return nil, fmt.Errorf("invalid NAND status for %s", spec.name)
 		}
-		partitions[spec.name] = installerPartition{path, size - bad*131072}
+		partitions[spec.name] = installerPartition{path, size - bad*miniInstallerEraseBlockSize}
 	}
 	return partitions, nil
 }
@@ -147,7 +148,7 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 		}
 		if bootloaderHash != "" {
 			status["ubootSHA256"] = bootloaderHash
-			status["ubootBadBlocks"] = (miniStockLoaderSize - partitions["uboot"].usable) / 131072
+			status["ubootBadBlocks"] = (miniStockLoaderSize - partitions["uboot"].usable) / miniInstallerEraseBlockSize
 		}
 		_ = json.NewEncoder(w).Encode(status)
 	})
@@ -307,9 +308,12 @@ func backupMiniVolume(w http.ResponseWriter, part installerPartition, offset int
 		return "", err
 	}
 	dir := filepath.Join("/sys/class/ubi", filepath.Base(volume))
-	blocks, err := strconv.ParseInt(s1upgrade.Read(filepath.Join(dir, "reserved_ebs")), 10, 64)
-	if err != nil || blocks <= 0 || blocks > 581 {
-		return "", errors.New("invalid size for the installed MINI-S1 system volume")
+	reserved := s1upgrade.Read(filepath.Join(dir, "reserved_ebs"))
+	blocks, err := strconv.ParseInt(reserved, 10, 64)
+	// The factory volume can reserve more blocks than the signed release image limit.
+	maxBlocks := part.usable / miniInstallerEraseBlockSize
+	if err != nil || blocks <= 0 || blocks > maxBlocks {
+		return "", fmt.Errorf("MINI-S1 system volume reserved_ebs=%q outside NAND capacity (1–%d)", reserved, maxBlocks)
 	}
 	file, err := os.Open(volume)
 	if err != nil {
