@@ -1,0 +1,223 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
+index 86c4e89..78abfb5 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
+@@ -130,6 +130,9 @@ bool Application::SetupAudio() {
+             }
+         }
+         cap_opts.ref_channels = refs;
++        // The S1's digital loopback preserves the two TDM playback lanes.
++        cap_opts.stereo_reference = cmcc_array && cap_opts.alsa_channels == 10 &&
++                                    refs[0] == 8 && refs[1] == 9 && cli.capture_afe == "legacy";
+         if (cli.capture_afe != "legacy") {
+             if (cli.capture_mic_channel < 0 || cli.capture_mic_channel > 1) {
+                 LVA_LOGE(kTag, "dual-mic AFE needs --capture-mic-channel 0 or 1");
+@@ -179,7 +182,8 @@ bool Application::SetupAudio() {
+     audio_capture->SetAfeNoiseLevel(state.preferences.mic_noise_suppression);
+     if (!cap_opts.afe) {
+         webrtc_processor = std::make_unique<lva::audio::WebRtcProcessor>(
+-            state.preferences.mic_noise_suppression, aec_enabled, !cap_opts.reference_activity);
++            state.preferences.mic_noise_suppression, aec_enabled, !cap_opts.reference_activity,
++            cap_opts.stereo_reference ? 2 : 1);
+         audio_capture->SetProcessor(webrtc_processor.get());
+     }
+     audio_capture->SetMicMuteSource(&state.mic_muted);
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+index c543c78..6f123f3 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -369,7 +369,8 @@ void AudioCapture::ThreadLoopAlsa() {
+     std::vector<std::int16_t> il(period * nch);
+     std::vector<std::int16_t> mic(period);
+     std::vector<std::int16_t> wake(period);
+-    std::vector<std::int16_t> ref(period);
++    const unsigned render_channels = opts_.stereo_reference ? 2 : 1;
++    std::vector<std::int16_t> ref(period * render_channels);
+
+     std::vector<std::int16_t> linear_wake_frame(period);
+
+@@ -471,7 +472,10 @@ void AudioCapture::ThreadLoopAlsa() {
+             const std::int16_t* row = il.data() + i * nch;
+             mic[i] = row[mic_ch];
+             if (have_ref) {
+-                if (single_ref) {
++                if (opts_.stereo_reference) {
++                    ref[i * 2] = row[ref_a];
++                    ref[i * 2 + 1] = row[ref_b];
++                } else if (single_ref) {
+                     ref[i] = row[ref_a];
+                 } else {
+                     const int32_t s =
+@@ -486,15 +490,17 @@ void AudioCapture::ThreadLoopAlsa() {
+             // Measure AC power across the reference frame. The SL1's
+             // analog ADC can exceed 16 counts even with the output idle.
+             // Keep the existing hangover for gaps inside local playback.
+-            std::int64_t sum = 0;
+-            std::int64_t squares = 0;
+-            for (const std::int64_t sample : ref) {
+-                sum += sample;
+-                squares += sample * sample;
++            bool signal = false;
++            const auto size = static_cast<std::int64_t>(period);
++            for (unsigned channel = 0; channel < render_channels; ++channel) {
++                std::int64_t sum = 0, squares = 0;
++                for (std::size_t i = channel; i < ref.size(); i += render_channels) {
++                    const std::int64_t sample = ref[i];
++                    sum += sample;
++                    squares += sample * sample;
++                }
++                signal |= size * squares - sum * sum > size * size * 40 * 40;
+             }
+-            const auto size = static_cast<std::int64_t>(ref.size());
+-            const auto power = size * squares - sum * sum;
+-            const bool signal = power > size * size * 40 * 40;
+             const bool reference_was_active = reference_hold > 0;
+             if (signal) reference_hold = 25;
+             else if (reference_hold > 0) --reference_hold;
+@@ -582,7 +588,7 @@ void AudioCapture::ThreadLoopAlsa() {
+             for (unsigned beam = 0; beam < ArrayBeamformer::kBeams; ++beam) {
+                 auto& beam_processor = beam_processors[beam];
+                 if (!beam_processor) {
+-                    beam_processor = std::make_unique<WebRtcProcessor>(noise_level, have_ref, false);
++                    beam_processor = std::make_unique<WebRtcProcessor>(noise_level, have_ref, false, render_channels);
+                 } else {
+                     beam_processor->SetNoiseLevel(noise_level);
+                 }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
+index 23b40c8..c43ec28 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.h
+@@ -38,11 +38,12 @@ class AudioCapture {
+         unsigned    alsa_channels = 4;
+         unsigned    mic_channel   = 0;   // 0-based mic channel
+
+-        // 0-based AEC reference channels. Two >=0 → downmixed to mono;
+-        // second = -1 → single-channel ref; first = -1 → AEC disabled.
++        // 0-based AEC reference channels. Two lanes are normally mixed to mono.
++        // With stereo_reference, both lanes go separately to AEC. A negative first lane disables AEC.
+         std::array<int, 2> ref_channels = {2, 3};
+         std::optional<tr_afe::Config> afe;
+         bool reference_activity = false;
++        bool stereo_reference = false;
+         std::string array_tap;
+         std::filesystem::path test_capture_dir;
+         unsigned test_capture_seconds = 60;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+index 1e24222..fc36e28 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+@@ -50,11 +50,13 @@ ToNsLevel(int n) {
+
+ }  // namespace
+
+-WebRtcProcessor::WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output)
+-    : ns_level_(ns_level),
+-      aec_enabled_(aec_enabled), linear_output_(linear_output) {
++WebRtcProcessor::WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output,
++                                 unsigned render_channels)
++    : ns_level_(ns_level), aec_enabled_(aec_enabled), linear_output_(linear_output),
++      render_channels_(render_channels) {
+     stream_cfg_ = std::make_unique<::webrtc::StreamConfig>(
+         kSampleRate, /*num_channels=*/1, /*has_keyboard=*/false);
++    render_cfg_ = std::make_unique<::webrtc::StreamConfig>(kSampleRate, render_channels_);
+     std::lock_guard<std::mutex> lk(apm_mutex_);
+     RebuildLocked();
+ }
+@@ -96,6 +98,7 @@ void WebRtcProcessor::ApplyConfigLocked(bool echo_on) {
+
+     ::webrtc::AudioProcessing::Config cfg;
+     if (aec_enabled_ && echo_on) {
++        cfg.pipeline.multi_channel_render = render_channels_ == 2;
+         cfg.echo_canceller.enabled = true;
+         cfg.echo_canceller.mobile_mode = false;
+
+@@ -164,12 +167,16 @@ void WebRtcProcessor::RebuildLocked() {
+ namespace {
+
+ void SuppressSendspinResidual(rtc::ArrayView<std::int16_t> mic,
+-                              rtc::ArrayView<const std::int16_t> render) {
++                              rtc::ArrayView<const std::int16_t> render, unsigned render_channels) {
++    const auto mono_ref = [&](std::size_t i) -> double {
++        if (render_channels == 1) return render[i];
++        return (static_cast<int>(render[2*i]) + render[2*i+1]) / 2;
++    };
+     for (std::size_t off = 0; off < mic.size(); off += kFrameSamples) {
+         double sum_m2 = 0.0, sum_r2 = 0.0, sum_mr = 0.0;
+         for (std::size_t i = off; i < off + kFrameSamples; ++i) {
+             const double m = mic[i];
+-            const double r = render[i];
++            const double r = mono_ref(i);
+             sum_m2 += m * m;
+             sum_r2 += r * r;
+             sum_mr += m * r;
+@@ -182,7 +189,7 @@ void SuppressSendspinResidual(rtc::ArrayView<std::int16_t> mic,
+         const double coefficient = kResidualStrength *
+             std::clamp(sum_mr / sum_r2, -kResidualMaxCoeff, kResidualMaxCoeff);
+         for (std::size_t i = off; i < off + kFrameSamples; ++i) {
+-            const double cleaned = mic[i] - coefficient * render[i];
++            const double cleaned = mic[i] - coefficient * mono_ref(i);
+             mic[i] = static_cast<std::int16_t>(
+                 std::lround(std::clamp(cleaned, -32768.0, 32767.0)));
+         }
+@@ -195,7 +202,7 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
+     rtc::ArrayView<std::int16_t> mic, rtc::ArrayView<std::int16_t> wake,
+     rtc::ArrayView<const std::int16_t> render, rtc::ArrayView<std::int16_t> linear, bool render_hold) {
+     CaptureResult result;
+-    if (wake.size() != mic.size() || (!render.empty() && render.size() != mic.size())) {
++    if (wake.size() != mic.size() || (!render.empty() && render.size() != mic.size() * render_channels_)) {
+         LVA_LOGE(kTag, "capture, wake and render sample counts differ");
+         return result;
+     }
+@@ -216,7 +223,7 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
+     }
+
+     std::copy(mic.begin(), mic.end(), wake.begin());
+-    if (suppress_residual) SuppressSendspinResidual(mic, render);
++    if (suppress_residual) SuppressSendspinResidual(mic, render, render_channels_);
+     result.wake_gain = wake_gain_.Process(wake.data(), wake.size(), result.playback_active);
+     result.speech_gain = speech_gain_.Process(mic.data(), mic.size(), result.playback_active);
+     return result;
+@@ -278,11 +285,11 @@ bool WebRtcProcessor::ProcessApmLocked(rtc::ArrayView<std::int16_t> mic,
+     }
+     if (!echo_on_applied_ && ns_level_ == 0) return true;
+
+-    tr_afe::PcmFrame render_scratch;
++    std::array<std::int16_t, 2 * kFrameSamples> render_scratch;
+     for (std::size_t off = 0; off < mic.size(); off += kFrameSamples) {
+         if (echo_on_applied_ && !render.empty()) {
+             const int err = apm_->ProcessReverseStream(
+-                render.data() + off, *stream_cfg_, *stream_cfg_, render_scratch.data());
++                render.data() + off * render_channels_, *render_cfg_, *render_cfg_, render_scratch.data());
+             if (err != ::webrtc::AudioProcessing::kNoError) {
+                 LVA_LOGE(kTag, "ProcessReverseStream failed: %d", err);
+                 return false;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+index 56e38b4..a0152ac 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+@@ -24,7 +24,8 @@ class WebRtcProcessor {
+         float speech_gain = 1.f;
+     };
+
+-    WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output = true);
++    WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output = true,
++                    unsigned render_channels = 1);
+     ~WebRtcProcessor();
+
+     WebRtcProcessor(const WebRtcProcessor&)            = delete;
+@@ -74,6 +75,7 @@ class WebRtcProcessor {
+     int  ns_level_    = 0;
+     bool aec_enabled_ = false;
+     bool linear_output_;
++    const unsigned render_channels_;
+
+     // Desired (main thread) vs. applied (capture thread) echo state.
+     std::atomic<unsigned> playback_sources_{0};
+@@ -90,6 +92,7 @@ class WebRtcProcessor {
+     unsigned rebuild_count_ = 0;
+     std::chrono::steady_clock::time_point last_reset_{};
+     std::unique_ptr<webrtc::StreamConfig> stream_cfg_;
++    std::unique_ptr<webrtc::StreamConfig> render_cfg_;
+ };
+
+ }  // namespace lva::audio

@@ -1,0 +1,98 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+index fc36e28..ed24f89 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+@@ -50,10 +50,55 @@ ToNsLevel(int n) {
+ 
+ }  // namespace
+ 
++// WebRTC's output can still contain echo that is correlated with the digital
++// loopback. Fit a short filter against both lanes on the local wake path.
++class WebRtcProcessor::StereoWakeEcho {
++   public:
++    void Process(rtc::ArrayView<std::int16_t> wake, rtc::ArrayView<const std::int16_t> render) {
++        for (std::size_t i = 0; i < wake.size(); ++i) {
++            next_ = (next_ + kTaps - 1) % kTaps;
++            for (unsigned channel = 0; channel < 2; ++channel) {
++                auto& history = history_[channel];
++                const double old = history[next_];
++                const double value = render[2 * i + channel];
++                reference_power_ += value * value - old * old;
++                history[next_] = history[next_ + kTaps] = static_cast<float>(value);
++            }
++            const auto* left = history_[0].data() + next_;
++            const auto* right = history_[1].data() + next_;
++            float estimate = 0;
++            for (std::size_t tap = 0; tap < kTaps; ++tap)
++                estimate += left[tap] * weights_[0][tap] + right[tap] * weights_[1][tap];
++
++            const float residual = wake[i] - estimate;
++            // Update at half rate and regularize near silence to avoid
++            // adapting strongly to uncorrelated near-end speech.
++            if (i % 2 == 0) {
++                const auto step = static_cast<float>(0.22 * residual / (reference_power_ + kRegularizer));
++                for (std::size_t tap = 0; tap < kTaps; ++tap) {
++                    weights_[0][tap] += step * left[tap];
++                    weights_[1][tap] += step * right[tap];
++                }
++            }
++            wake[i] = static_cast<std::int16_t>(std::lround(std::clamp(residual, -32768.f, 32767.f)));
++        }
++    }
++
++   private:
++    static constexpr std::size_t kTaps = 128;  // 8 ms at 16 kHz.
++    static constexpr double kRegularizer = kTaps * 32.0 * 32.0;
++    std::array<std::array<float, 2 * kTaps>, 2> history_{};
++    std::array<std::array<float, kTaps>, 2> weights_{};
++    double reference_power_ = 0;
++    std::size_t next_ = 0;
++};
++
+ WebRtcProcessor::WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output,
+                                  unsigned render_channels)
+     : ns_level_(ns_level), aec_enabled_(aec_enabled), linear_output_(linear_output),
+       render_channels_(render_channels) {
++    if (aec_enabled_ && render_channels_ == 2)
++        stereo_wake_echo_ = std::make_unique<StereoWakeEcho>();
+     stream_cfg_ = std::make_unique<::webrtc::StreamConfig>(
+         kSampleRate, /*num_channels=*/1, /*has_keyboard=*/false);
+     render_cfg_ = std::make_unique<::webrtc::StreamConfig>(kSampleRate, render_channels_);
+@@ -114,6 +159,7 @@ void WebRtcProcessor::ApplyConfigLocked(bool echo_on) {
+     }
+     apm_->ApplyConfig(cfg);
+     echo_on_applied_ = echo_on;
++    if (stereo_wake_echo_) *stereo_wake_echo_ = {};
+ 
+     // A new or reset AEC3 instance needs time to converge before linear wake.
+     std::int64_t linear_guard = 0;
+@@ -216,13 +262,14 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
+         result.playback_active = playback || render_hold;
+         ReconcileGateLocked(playback);
+         result.apm_ok = ProcessApmLocked(mic, render);
++        std::copy(mic.begin(), mic.end(), wake.begin());
+         if (result.apm_ok && echo_on_applied_) {
+             result.linear_valid = linear_output_ && ReadLinearOutputLocked(linear);
++            if (stereo_wake_echo_ && !render.empty()) stereo_wake_echo_->Process(wake, render);
+             suppress_residual = (sources & kSendspinPlayback) != 0 && !render.empty();
+         }
+     }
+ 
+-    std::copy(mic.begin(), mic.end(), wake.begin());
+     if (suppress_residual) SuppressSendspinResidual(mic, render, render_channels_);
+     result.wake_gain = wake_gain_.Process(wake.data(), wake.size(), result.playback_active);
+     result.speech_gain = speech_gain_.Process(mic.data(), mic.size(), result.playback_active);
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+index a0152ac..95b122b 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+@@ -93,6 +93,9 @@ class WebRtcProcessor {
+     std::chrono::steady_clock::time_point last_reset_{};
+     std::unique_ptr<webrtc::StreamConfig> stream_cfg_;
+     std::unique_ptr<webrtc::StreamConfig> render_cfg_;
++
++    class StereoWakeEcho;
++    std::unique_ptr<StereoWakeEcho> stereo_wake_echo_;
+ };
+ 
+ }  // namespace lva::audio

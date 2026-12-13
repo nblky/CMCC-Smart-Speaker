@@ -1741,6 +1741,8 @@ if (sharedVoice || miniS1Speaker) {
     ["s1.offline", "Assistant offline", "语音服务离线"],
     ["s1.error", "Assist error", "Assist 出错"],
     ["s1.noReference", "Playback reference unavailable", "缺少扬声器回采参考"],
+    ["s1.echoStandby", "Waiting for playback reference", "等待播放回采"],
+    ["s1.echoError", "Audio processing error", "音频处理异常"],
     ["s1.noDirection", "Awaiting a clear sound source", "等待明确声源"],
     ["s1.orientation", "Align microphone positions", "校准麦克风方位"],
     ["s1.orientHelp", "Hold your mouth close to the selected hole, click Measure, and speak for two seconds.", "先将嘴靠近所选拾音孔，点「测量」后说一个短句，保持两秒。"],
@@ -1963,7 +1965,14 @@ if (sharedVoice || miniS1Speaker) {
     if (selectedPosition == null && map) {
       selectPosition(Math.max(0, sl1Buildroot ? status.axesSaved.indexOf(false) : map.indexOf(-1)));
     }
-    setText("s1-voice-echo", t(status.echoCancellation ? "s1.enabled" : "s1.noReference"));
+    let echoLabel = status.echoCancellation ? "s1.enabled" : "s1.noReference";
+    if (s1Speaker) {
+      const meter = status.wakeMeter;
+      if (status.phase === "muted" || status.phase === "offline") echoLabel = label;
+      else if (meter?.processingErrors || (meter?.referenceActive && !meter.echoActive)) echoLabel = "s1.echoError";
+      else if (meter && !meter.referenceActive) echoLabel = "s1.echoStandby";
+    }
+    setText("s1-voice-echo", t(echoLabel));
     const profile = status.profile;
     setText("s1-voice-calibration", profile
       ? profile.delayMs.toFixed(1) + " ms · DRR " + profile.directToReverbDb.toFixed(1) + " dB"

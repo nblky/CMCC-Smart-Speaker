@@ -69,6 +69,7 @@ int main(int argc, char **argv)
 
     fputs("CMCC factory wake: ready (hemiaohemiao, 16 kHz PCM)\n", stderr);
     status = 0;
+    unsigned processed = 0;
     for (;;) {
         int16_t frame[FRAME_SAMPLES];
         ssize_t bytes = pcm_file
@@ -95,6 +96,12 @@ int main(int argc, char **argv)
                 puts("CMCC factory wake: detected hemiaohemiao");
             else if (send(STDIN_FILENO, "W", 1, MSG_DONTWAIT | MSG_NOSIGNAL) < 0 &&
                      errno != EAGAIN && errno != EINTR)
+                break;
+        }
+        /* Report completed inference, independently of wake events. */
+        if (!pcm_file && ++processed % 64 == 0) {
+            const ssize_t sent = send(STDIN_FILENO, "P", 1, MSG_DONTWAIT | MSG_NOSIGNAL);
+            if (sent < 0 && errno != EAGAIN && errno != EINTR)
                 break;
         }
     }

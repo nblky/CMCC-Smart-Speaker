@@ -2,6 +2,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"math"
@@ -90,7 +91,7 @@ func s1VoicePhase() string {
 	if model == "MINI-S1" {
 		return miniWakePhase()
 	}
-	phase := read("/run/cmcc-ha-data/voice-state")
+	phase, _, _ := strings.Cut(read("/run/cmcc-ha-data/voice-state"), " ")
 	switch phase {
 	case "idle", "listening", "thinking", "speaking", "error":
 		pid, err := strconv.Atoi(read("/run/cmcc-ha/voice.pid"))
@@ -114,6 +115,97 @@ func s1RecentVoiceDirection(now time.Time) *float64 {
 	// Direction estimates start at the top microphone. Report angles from the bottom.
 	angle = math.Mod(angle+180, 360)
 	return &angle
+}
+
+type s1WakeMeter struct {
+	at               time.Time
+	EchoActive       bool             `json:"echoActive"`
+	ReferenceActive  bool             `json:"referenceActive"`
+	SpatialWake      bool             `json:"spatialWake"`
+	CaptureGaps      uint32           `json:"captureGaps"`
+	MicPeak          float64          `json:"micPeakDbfs"`
+	ClippedSamples   uint32           `json:"clippedSamples"`
+	ProcessingErrors uint32           `json:"processingErrors"`
+	DroppedFrames    uint32           `json:"droppedFrames"`
+	Reference        [2]float64       `json:"referenceDbfs"`
+	Primary          float64          `json:"primaryDbfs"`
+	Beams            []float64        `json:"beamDbfs,omitempty"`
+	Capture          *s1WakeCapture   `json:"capture,omitempty"`
+	Detectors        []s1WakeDetector `json:"detectors,omitempty"`
+}
+
+type s1WakeDetector struct {
+	ConfirmedFrames uint32 `json:"confirmedFrames"`
+	Hits            uint32 `json:"hits"`
+	SendErrors      uint32 `json:"sendErrors"`
+}
+
+type s1WakeCapture struct {
+	Xruns        uint32 `json:"xruns"`
+	PartialReads uint32 `json:"partialReads"`
+	Interrupts   uint32 `json:"interrupts"`
+	Periods      uint32 `json:"periods"`
+	OverBudget   uint32 `json:"overBudget"`
+	MeanUs       uint32 `json:"meanUs"`
+	MaxUs        uint32 `json:"maxUs"`
+}
+
+// WAK2 appends timing to WAK1. WAK3 adds primary and four beam counters,
+// confirmed by the helper in blocks of 64 frames (256 samples per frame).
+// WAK4 reports whether the playback array supplied the latest wake frame.
+func decodeS1WakeMeter(packet []byte, now time.Time) *s1WakeMeter {
+	if len(packet) < 4 {
+		return nil
+	}
+	version := string(packet[:4])
+	if !(version == "WAK1" && len(packet) == 64 || version == "WAK2" && len(packet) == 92 ||
+		version == "WAK3" && len(packet) == 152 || version == "WAK4" && len(packet) == 156) {
+		return nil
+	}
+	word := func(i int) uint32 { return binary.LittleEndian.Uint32(packet[i*4:]) }
+	if word(1) > 1 || word(2) > 1 || word(3) > 1 || word(5) > 32768 {
+		return nil
+	}
+	db := func(power float64) float64 { return 10 * math.Log10(max(power, 1)/(32768*32768)) }
+	m := &s1WakeMeter{
+		at: now, EchoActive: word(1) == 1, ReferenceActive: word(2) == 1,
+		CaptureGaps: word(4), MicPeak: db(float64(word(5)) * float64(word(5))),
+		ClippedSamples: word(6), ProcessingErrors: word(7), DroppedFrames: word(8),
+		Reference: [2]float64{db(float64(word(9))), db(float64(word(10)))},
+		Primary:   db(float64(word(11))),
+	}
+	if word(3) == 1 {
+		for i := 12; i < 16; i++ {
+			m.Beams = append(m.Beams, db(float64(word(i))))
+		}
+	}
+	if version != "WAK1" {
+		m.Capture = &s1WakeCapture{
+			Xruns: word(16), PartialReads: word(17), Interrupts: word(18), Periods: word(19),
+			OverBudget: word(20), MeanUs: word(21), MaxUs: word(22),
+		}
+	}
+	if version == "WAK4" {
+		if word(38) > word(3) || word(38) > word(2) {
+			return nil
+		}
+		m.SpatialWake = word(38) == 1
+	}
+	if version == "WAK3" || version == "WAK4" {
+		for i := 23; i < 38; i += 3 {
+			m.Detectors = append(m.Detectors, s1WakeDetector{
+				ConfirmedFrames: word(i), Hits: word(i + 1), SendErrors: word(i + 2),
+			})
+		}
+	}
+	return m
+}
+
+func (m *s1WakeMeter) current(now time.Time, ready bool, phase string) *s1WakeMeter {
+	if m == nil || !ready || phase == "muted" || phase == "offline" || now.Sub(m.at) >= time.Second {
+		return nil
+	}
+	return m
 }
 
 func s1VoiceStatus() map[string]any {
@@ -163,7 +255,13 @@ func s1VoiceStatus() map[string]any {
 			}
 		}
 	}
-	arrayReady := time.Since(s1Array.last) < time.Second
+	now := time.Now()
+	arrayReady := now.Sub(s1Array.last) < time.Second
+	meter := s1Array.wakeMeter.current(now, arrayReady, phase)
+	echo := arrayReady && s1Array.referenceReady && phase != "muted" && phase != "offline"
+	if model == "CMCC-S1" {
+		echo = meter != nil && meter.EchoActive && meter.ReferenceActive
+	}
 	var micLevels []float64
 	if arrayReady && phase != "muted" && phase != "offline" {
 		micLevels = make([]float64, arrayMicCount())
@@ -175,7 +273,8 @@ func s1VoiceStatus() map[string]any {
 		"phase":            phase,
 		"wakeWord":         wakeWord,
 		"wakeAvailable":    exists(wakeBinary),
-		"echoCancellation": arrayReady && s1Array.referenceReady && phase != "muted" && phase != "offline",
+		"echoCancellation": echo,
+		"wakeMeter":        meter,
 		"arrayReady":       arrayReady,
 		"direction":        direction,
 		"ringLights":       ringFrame,

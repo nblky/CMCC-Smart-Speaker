@@ -91,7 +91,7 @@ general = {
 metadata = { include_cover_art = "no"; };
 sessioncontrol = { allow_session_interruption = "yes"; };
 alsa = {
-    output_device = "cmcc_speaker";
+    output_device = "${CMCC_RECEIVER_PCM:-cmcc_speaker}";
     output_rate = $CMCC_PLAYBACK_RATE;
     output_format = "S16_LE";
     output_channels = 2;

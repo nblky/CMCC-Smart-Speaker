@@ -241,9 +241,6 @@ func (s *improvSession) register() error {
 		return err
 	}
 	if powered.Value() != true {
-		if model != "CMCC-SL1" {
-			return errors.New("Bluetooth is off")
-		}
 		if err := adapter.CallWithContext(ctx, dbusProperties+".Set", 0, "org.bluez.Adapter1", "Powered", dbus.MakeVariant(true)).Err; err != nil {
 			return fmt.Errorf("power Bluetooth for Improv: %w", err)
 		}

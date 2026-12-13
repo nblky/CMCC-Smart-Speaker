@@ -1,6 +1,7 @@
 #!/bin/sh
 
 set -eu
+. /etc/default/cmcc-web
 run=/run/sl1-bt
 
 start() {
@@ -28,7 +29,7 @@ start() {
             timeout 2 bluetoothctl show 2>/dev/null | grep -q 'UUID:.*Audio Sink'; then
             start-stop-daemon -S -q -b -m -p "$run/player.pid" -x /usr/bin/bluealsa-aplay \
                 -O "$run/aplay.log" -- --profile-a2dp --single-audio \
-                --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D cmcc_speaker
+                --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D "${CMCC_RECEIVER_PCM:-cmcc_speaker}"
             touch "$run/ready"
             return
         fi

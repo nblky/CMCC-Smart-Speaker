@@ -1,0 +1,382 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt b/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
+index 975fa1e..c0b36e5 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
+@@ -76,6 +76,7 @@ pkg_check_modules(AVAHI_CLIENT REQUIRED IMPORTED_TARGET avahi-client)
+ message(STATUS "Found avahi-client ${AVAHI_CLIENT_VERSION} via pkg-config")
+
+ pkg_check_modules(ALSA REQUIRED IMPORTED_TARGET alsa)
++pkg_check_modules(AVUTIL REQUIRED IMPORTED_TARGET libavutil)
+ message(STATUS "Found alsa-lib ${ALSA_VERSION} via pkg-config")
+
+ pkg_check_modules(PULSE REQUIRED IMPORTED_TARGET libpulse)
+@@ -279,6 +280,7 @@ target_link_libraries(linux-voice-assistant-cpp
+         PkgConfig::MPV
+         PkgConfig::PULSE_SIMPLE
+         PkgConfig::ALSA
++        PkgConfig::AVUTIL
+         PkgConfig::TR_AFE
+         PkgConfig::WEBRTC_APM
+         PkgConfig::LIBCURL
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+index 4959776..372002c 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -20,6 +20,7 @@
+
+ #include "audio/AfeTestCapture.h"
+ #include "audio/PcmRingBuffer.h"
++#include "audio/PlaybackArray.h"
+ #include "audio/WebRtcProcessor.h"
+ #include "util/Log.h"
+
+@@ -38,7 +39,7 @@ struct CaptureCounters {
+     unsigned periods = 0, over_budget = 0;
+ };
+
+-// WAK3 appends helper progress in primary, then cardinal beam order.
++// WAK4 adds the active playback filter to WAK3's detector counters.
+ struct WakeMeter {
+     unsigned periods = 0;
+     unsigned peak = 0, clipped = 0, errors = 0, dropped = 0;
+@@ -50,7 +51,7 @@ struct WakeMeter {
+     }
+
+     void Report(int fd, const sockaddr_un& address, bool echo, bool reference,
+-                bool beams, CaptureCounters& counters, std::chrono::steady_clock::time_point start,
++                bool beams, bool spatial, CaptureCounters& counters, std::chrono::steady_clock::time_point start,
+                 const AudioCapture::Detectors& detectors) {
+         const auto elapsed = std::chrono::steady_clock::now() - start;
+         const unsigned us = std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count();
+@@ -59,8 +60,8 @@ struct WakeMeter {
+         ++counters.periods;
+         if (us > 10000) ++counters.over_budget;
+         if (++periods < 25) return;
+-        std::array<std::uint32_t, 23 + 3 * (1 + ArrayBeamformer::kBeams)> packet{
+-            0x334b4157, echo, reference, beams, counters.gaps, peak, clipped, errors, dropped};
++        std::array<std::uint32_t, 24 + 3 * (1 + ArrayBeamformer::kBeams)> packet{
++            0x344b4157, echo, reference, beams, counters.gaps, peak, clipped, errors, dropped};
+         for (unsigned i = 0; i < power.size(); ++i)
+             packet[9 + i] = power[i] / (periods * ArrayBeamformer::kFrameSamples);
+         packet[16] = counters.xruns;
+@@ -76,6 +77,7 @@ struct WakeMeter {
+             packet[offset++] = detector.hits.load(std::memory_order_relaxed);
+             packet[offset++] = detector.send_errors.load(std::memory_order_relaxed);
+         }
++        packet[offset] = spatial;
+         sendto(fd, packet.data(), sizeof(packet), MSG_DONTWAIT | MSG_NOSIGNAL,
+                reinterpret_cast<const sockaddr*>(&address), sizeof(address));
+         *this = {};
+@@ -441,6 +443,7 @@ void AudioCapture::ThreadLoopAlsa() {
+     // slots and two render references. SL1 uses six mic slots and two references.
+     const unsigned array_mics = nch == 10 ? 4 : nch == 8 ? 6 : 0;
+     ArrayBeamformer array;
++    std::unique_ptr<PlaybackArray> playback_array;
+     ArrayBeamformer::Beams beam_audio{}, beam_wake{};
+     std::array<std::unique_ptr<WebRtcProcessor>, ArrayBeamformer::kBeams> beam_processors;
+     constexpr char geometry_path[] = "/run/cmcc-mic-geometry.json";
+@@ -454,6 +457,7 @@ void AudioCapture::ThreadLoopAlsa() {
+         if (ready != bool(beam_epoch & 1)) {
+             beam_epoch_.store(++beam_epoch, std::memory_order_release);
+             array.Reset();
++            if (playback_array) playback_array->Reset();
+             for (auto& processor : beam_processors) {
+                 if (!processor) continue;
+                 processor->ResetCaptureGain();
+@@ -669,7 +673,14 @@ void AudioCapture::ThreadLoopAlsa() {
+                 if (geometry.is_array() && geometry.size() == array_mics) {
+                     try {
+                         const auto positions = geometry.get<std::vector<ArrayBeamformer::Point>>();
+-                        array.Configure(positions);
++                        if (array.Configure(positions) && array_mics == 4 && opts_.stereo_reference &&
++                            have_ref && period == ArrayBeamformer::kFrameSamples) {
++                            playback_array = std::make_unique<PlaybackArray>();
++                            if (!playback_array->Configure(positions)) {
++                                LVA_LOGW(kTag, "playback array unavailable, using fixed beams");
++                                playback_array.reset();
++                            }
++                        }
+                     } catch (const nlohmann::json::exception&) {}
+                 }
+                 LVA_LOGI(kTag, "array beamforming %s", array.Ready() ? "ready (four bearings)" : "awaiting microphone calibration");
+@@ -682,9 +693,14 @@ void AudioCapture::ThreadLoopAlsa() {
+             processor_->ResetCaptureGain();
+         }
+         reset_frontend = false;
++        set_beam_ready(array.Ready());
++        bool spatial = false;
++        if (array.Ready() && playback_array) {
++            if (reference_hold) spatial = playback_array->Start(il.data(), nch, ref.data());
++            else playback_array->Reset();
++        }
+         const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
+         beam_echo = have_ref && processed.playback_active;
+-        set_beam_ready(array.Ready());
+         if (beam_epoch & 1) {
+             // Feed each echo canceller a fixed beam while playback is present.
+             // Changing spatial filter weights would change its echo path.
+@@ -697,6 +713,9 @@ void AudioCapture::ThreadLoopAlsa() {
+                 process_beams(0, ArrayBeamformer::kBeams);
+             }
+         }
++        // Only replace local detector PCM. Speech uses the corresponding
++        // WebRTC beam, including when the new detector wins the wake.
++        if (spatial) spatial = playback_array->Finish(beam_wake);
+         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
+             afe_reset_requested_.load(std::memory_order_acquire)) continue;
+
+@@ -743,7 +762,7 @@ void AudioCapture::ThreadLoopAlsa() {
+                 speech = beam_audio[selected].data();
+         }
+         if (metering) meter.Report(array_fd, array_address, processed.echo_active,
+-                                   reference_hold > 0, beam_epoch & 1, counters, start, detectors_);
++                                   reference_hold > 0, beam_epoch & 1, spatial, counters, start, detectors_);
+         PublishSpeech(speech, period);
+         if (record_test_frame) {
+             test_capture_->Append(il.data(), wake.data(), speech,
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h
+new file mode 100644
+index 0000000..7241a93
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h
+@@ -0,0 +1,240 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "audio/ArrayBeamformer.h"
++#include <complex>
++#include <numbers>
++#include <semaphore>
++#include <thread>
++#include <tr_afe/GainControl.h>
++extern "C" {
++#include <libavutil/tx.h>
++}
++
++namespace lva::audio {
++
++// Joint spatial and playback-reference filter for the S1 wake detectors.
++// A 40 ms Hann window advances by 10 ms. Each bearing has unit response
++// to the steered wave, with the last 90 ms of render as extra predictors.
++class PlaybackArray {
++    using Complex = std::complex<float>;
++    static constexpr unsigned hop = ArrayBeamformer::kFrameSamples;
++    static constexpr unsigned size = 4 * hop;
++    static constexpr unsigned bins = size / 2 + 1;
++    static constexpr unsigned mics = 4;
++    static constexpr unsigned inputs = mics + 9;
++    static constexpr unsigned interval = 16;
++    using Block = std::array<float, size>;
++    using Spectrum = std::array<Complex, bins>;
++    using Vector = std::array<Complex, inputs>;
++    using Matrix = std::array<Vector, inputs>;
++    using Directions = std::array<Vector, ArrayBeamformer::kBeams>;
++    static constexpr float pi = std::numbers::pi_v<float>;
++
++    struct Band {
++        Vector x{};
++        Matrix covariance{};
++        Directions weights{};
++
++        // Solve R w = d for all bearings with one Cholesky decomposition.
++        // Loading bounds the effect of steering errors and correlated inputs.
++        void Update(const Directions& steering) {
++            float trace = 0;
++            for (unsigned i = 0; i < inputs; ++i) trace += covariance[i][i].real();
++            const float load = 1600.f + .004f * trace / inputs;
++            Matrix lower;
++            std::array<float, inputs> inverse;
++            for (unsigned i = 0; i < inputs; ++i) {
++                float diagonal = covariance[i][i].real() + load;
++                for (unsigned j = 0; j < i; ++j) {
++                    Complex value = covariance[i][j];
++                    for (unsigned k = 0; k < j; ++k)
++                        value -= lower[i][k] * std::conj(lower[j][k]);
++                    lower[i][j] = value * inverse[j];
++                    diagonal -= std::norm(lower[i][j]);
++                }
++                if (!(diagonal > 0)) return;
++                inverse[i] = 1.f / std::sqrt(diagonal);
++            }
++            for (unsigned beam = 0; beam < steering.size(); ++beam) {
++                auto solution = steering[beam];
++                float norm = 0;
++                for (unsigned i = 0; i < inputs; ++i) {
++                    for (unsigned j = 0; j < i; ++j) solution[i] -= lower[i][j] * solution[j];
++                    solution[i] *= inverse[i];
++                    norm += std::norm(solution[i]);
++                }
++                if (!(norm > 0) || !std::isfinite(norm)) continue;
++                const float factor = 1.f / norm;
++                for (int i = inputs - 1; i >= 0; --i) {
++                    for (unsigned j = i + 1; j < inputs; ++j)
++                        solution[i] -= std::conj(lower[j][i]) * solution[j];
++                    solution[i] *= inverse[i];
++                    weights[beam][i] = std::conj(solution[i]) * factor;
++                }
++            }
++        }
++    };
++
++   public:
++    PlaybackArray() {
++        const float unity = 1.f;
++        const float scale = 1.f / size;
++        if (av_tx_init(&forward_, &fft_, AV_TX_FLOAT_RDFT, 0, size, &unity, AV_TX_UNALIGNED) < 0 ||
++            av_tx_init(&inverse_, &ifft_, AV_TX_FLOAT_RDFT, 1, size, &scale, AV_TX_UNALIGNED) < 0)
++            return;
++        for (unsigned i = 0; i < size; ++i)
++            window_[i] = .5f - .5f * std::cos(2 * pi * i / size);
++    }
++
++    PlaybackArray(const PlaybackArray&) = delete;
++    PlaybackArray& operator=(const PlaybackArray&) = delete;
++    ~PlaybackArray() {
++        if (worker_.joinable()) {
++            quit_ = true;
++            work_.release();
++            worker_.join();
++        }
++        av_tx_uninit(&forward_);
++        av_tx_uninit(&inverse_);
++    }
++
++    bool Configure(std::span<const ArrayBeamformer::Point> positions) {
++        if (!forward_ || !inverse_ || positions.size() != mics) return false;
++        Reset();
++        constexpr std::array<ArrayBeamformer::Point, 4> axes{{{0,1},{1,0},{0,-1},{-1,0}}};
++        for (unsigned f = 0; f < bins; ++f) {
++            const float phase = 2 * pi * f * 16000.f / (size * 343.f);
++            for (unsigned b = 0; b < axes.size(); ++b) {
++                for (unsigned i = 0; i < mics; ++i) {
++                    const auto& p = positions[i];
++                    const float projection = p[0] * axes[b][0] + p[1] * axes[b][1];
++                    steering_[f][b][i] = std::polar(1.f, phase * projection);
++                }
++            }
++        }
++        if (!worker_.joinable()) {
++            try {
++                worker_ = std::thread([this] {
++                    for (;;) {
++                        work_.acquire();
++                        if (quit_) return;
++                        ready_ = Process(pcm_, stride_, reference_, output_);
++                        if (ready_) {
++                            for (unsigned b = 0; b < output_.size(); ++b)
++                                gains_[b].Process(output_[b].data(), hop, false);
++                        }
++                        done_.release();
++                    }
++                });
++            } catch (const std::system_error&) {
++                return false;
++            }
++        }
++        return true;
++    }
++
++    void Reset() {
++        power_ = 0;
++        hold_ = 0;
++        if (!frames_) return;
++        for (auto& band : bands_) band = {};
++        history_ = {};
++        overlap_ = {};
++        for (auto& gain : gains_) gain.Reset();
++        frames_ = 0;
++    }
++
++    // The caller joins every submitted frame before reusing the ALSA period.
++    // Avoid switching detectors on quiet passages within the same song.
++    bool Start(const int16_t* pcm, unsigned stride, const int16_t* reference) {
++        float energy = 0;
++        for (unsigned i = 0; i < 2 * hop; ++i) energy += float(reference[i]) * reference[i];
++        power_ += .1f * (energy / (2 * hop) - power_);
++        if (power_ > 480.f * 480.f) hold_ = 180;
++        if (hold_ == 0) {
++            if (frames_) Reset();
++            return false;
++        }
++        --hold_;
++        pcm_ = pcm;
++        stride_ = stride;
++        reference_ = reference;
++        work_.release();
++        return true;
++    }
++
++    bool Finish(ArrayBeamformer::Beams& wake) {
++        done_.acquire();
++        if (ready_) wake = output_;
++        return ready_;
++    }
++
++   private:
++    bool Process(const int16_t* pcm, unsigned stride, const int16_t* reference,
++                 ArrayBeamformer::Beams& output) {
++        Block temp;
++        std::array<Spectrum, mics + 1> spectrum;
++        for (unsigned ch = 0; ch <= mics; ++ch) {
++            auto& history = history_[ch];
++            std::move(history.begin() + hop, history.end(), history.begin());
++            for (unsigned i = 0; i < hop; ++i) {
++                history[size - hop + i] = ch == mics ? .25f * (reference[2*i] + reference[2*i+1])
++                                                     : pcm[i * stride + ch];
++            }
++            for (unsigned i = 0; i < size; ++i) temp[i] = history[i] * window_[i];
++            fft_(forward_, spectrum[ch].data(), temp.data(), sizeof(float));
++        }
++        std::array<Spectrum, ArrayBeamformer::kBeams> result{};
++        for (unsigned f = 4; f < bins - 1; ++f) {
++            auto& band = bands_[f];
++            auto& x = band.x;
++            std::move_backward(x.begin() + mics, x.end() - 1, x.end());
++            for (unsigned i = 0; i <= mics; ++i) x[i] = spectrum[i][f];
++            // Stagger the solves over the audio periods to avoid CPU spikes.
++            if (f % interval == frames_ % interval) band.Update(steering_[f]);
++            for (unsigned b = 0; b < result.size(); ++b) {
++                for (unsigned i = 0; i < inputs; ++i) result[b][f] += band.weights[b][i] * x[i];
++            }
++            for (unsigned i = 0; i < inputs; ++i) {
++                for (unsigned j = 0; j <= i; ++j) {
++                    auto& element = band.covariance[i][j];
++                    element += .012f * (x[i] * std::conj(x[j]) - element);
++                }
++            }
++        }
++        for (unsigned b = 0; b < result.size(); ++b) {
++            ifft_(inverse_, temp.data(), result[b].data(), sizeof(Complex));
++            auto& overlap = overlap_[b];
++            for (unsigned i = 0; i < size; ++i) overlap[i] += temp[i] * window_[i];
++            for (unsigned i = 0; i < hop; ++i)
++                output[b][i] = std::lround(std::clamp(overlap[i] / 1.5f, -32768.f, 32767.f));
++            std::move(overlap.begin() + hop, overlap.end(), overlap.begin());
++            std::fill(overlap.end() - hop, overlap.end(), 0.f);
++        }
++        ++frames_;
++        return frames_ > 60;
++    }
++
++    using Gain = tr_afe::GainControl;
++    std::array<Gain, 4> gains_{Gain(Gain::Target::kWake), Gain(Gain::Target::kWake),
++                               Gain(Gain::Target::kWake), Gain(Gain::Target::kWake)};
++    std::thread worker_;
++    std::binary_semaphore work_{0}, done_{0};
++    bool quit_ = false, ready_ = false;
++    const int16_t* pcm_ = nullptr;
++    const int16_t* reference_ = nullptr;
++    unsigned stride_ = 0, hold_ = 0;
++    float power_ = 0;
++    ArrayBeamformer::Beams output_{};
++    AVTXContext *forward_ = nullptr, *inverse_ = nullptr;
++    av_tx_fn fft_ = nullptr, ifft_ = nullptr;
++    Block window_{};
++    std::array<Directions, bins> steering_{};
++    std::array<Band, bins> bands_{};
++    std::array<Block, mics + 1> history_{};
++    std::array<Block, ArrayBeamformer::kBeams> overlap_{};
++    unsigned frames_ = 0;
++};
++
++}  // namespace lva::audio

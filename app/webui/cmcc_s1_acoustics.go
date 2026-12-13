@@ -54,6 +54,7 @@ var s1Array struct {
 	profile        s1AcousticProfile
 	record         chan []int16
 	last           time.Time
+	wakeMeter      *s1WakeMeter
 	referenceReady bool
 	micPower       [6]float64
 	music          acoustics.PlaybackMeter
@@ -201,6 +202,9 @@ func listenS1Array() {
 	analysisOrder := [4]int{-1, -1, -1, -1}
 	var analysisPower float64
 	var playbackUntil time.Time
+	var wasPlaying bool
+	var echo acoustics.PlaybackEcho
+	var residual [s1ArrayPeriod * 4]int16
 	var playback [acoustics.PlaybackFrames][2]int16
 	var playbackCount int
 	for {
@@ -221,6 +225,13 @@ func listenS1Array() {
 				samples[i*stride+ref], samples[i*stride+ref+1] = 0, 0
 			}
 		} else {
+			if model == "CMCC-S1" {
+				if meter := decodeS1WakeMeter(frame[:n], time.Now()); meter != nil {
+					s1Array.Lock()
+					s1Array.wakeMeter = meter
+					s1Array.Unlock()
+				}
+			}
 			continue
 		}
 		now := time.Now()
@@ -247,7 +258,8 @@ func listenS1Array() {
 			}
 		}
 		s1Array.Lock()
-		directionBlocked := now.Before(s1Array.directions.blockedUntil) || now.Before(playbackUntil)
+		playing := now.Before(playbackUntil)
+		directionBlocked := now.Before(s1Array.directions.blockedUntil)
 		gap := now.Sub(s1Array.last) > 120*time.Millisecond
 		order := s1Array.profile.Orientation
 		channels := order[:]
@@ -259,19 +271,18 @@ func listenS1Array() {
 			axes, orientationReady = sl1Geometry(s1Array.profile.Axes)
 			geometry = axes[:]
 		}
-		if gap || order != analysisOrder || axes != lastAxes {
+		if gap || playing != wasPlaying || order != analysisOrder || axes != lastAxes {
 			lastAxes = axes
 			analysisOrder = order
 			s1Array.directions.clear()
 			analysis = analysis[:0]
 			analysisPower = 0
 		}
-		if directionBlocked {
-			analysis = analysis[:0]
-			analysisPower = 0
-		}
+		wasPlaying = playing
 		if gap {
+			s1Array.wakeMeter = nil
 			playbackCount = 0
+			echo = acoustics.PlaybackEcho{}
 		}
 		for channel, sum := range framePower {
 			power := sum / s1ArrayPeriod
@@ -293,10 +304,20 @@ func listenS1Array() {
 			}
 		}
 		locate := orientationReady && !directionBlocked
-		if locate {
-			for _, sum := range framePower {
-				analysisPower += sum
+		directionPCM, directionStride := samples, stride
+		if playing {
+			// SL1 continues to suppress localization during local playback.
+			if model == "CMCC-S1" && orientationReady {
+				voice := echo.Cancel(samples, residual[:])
+				locate = locate && voice
+				directionPCM, directionStride = residual[:], mics
+			} else {
+				locate = false
 			}
+		}
+		if !locate {
+			analysis = analysis[:0]
+			analysisPower = 0
 		}
 
 		analyzeMusic := s1AnalyzeMusic.Load()
@@ -317,7 +338,10 @@ func listenS1Array() {
 			}
 			if locate {
 				for _, channel := range channels {
-					analysis = append(analysis, samples[row+channel])
+					sample := directionPCM[row/stride*directionStride+channel]
+					analysis = append(analysis, sample)
+					power := float64(sample) / 32768
+					analysisPower += power * power
 				}
 			}
 		}

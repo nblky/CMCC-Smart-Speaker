@@ -1,0 +1,75 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h
+index 7241a93..6fd279d 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/PlaybackArray.h
+@@ -15,14 +15,16 @@ namespace lva::audio {
+
+ // Joint spatial and playback-reference filter for the S1 wake detectors.
+ // A 40 ms Hann window advances by 10 ms. Each bearing has unit response
+-// to the steered wave, with the last 90 ms of render as extra predictors.
++// to the steered wave. The mid channel tracks the room tail and the side
++// channel models early reflections that disappear in a mono downmix.
+ class PlaybackArray {
+     using Complex = std::complex<float>;
+     static constexpr unsigned hop = ArrayBeamformer::kFrameSamples;
+     static constexpr unsigned size = 4 * hop;
+     static constexpr unsigned bins = size / 2 + 1;
+     static constexpr unsigned mics = 4;
+-    static constexpr unsigned inputs = mics + 9;
++    static constexpr unsigned side = mics + 9;
++    static constexpr unsigned inputs = side + 2;
+     static constexpr unsigned interval = 16;
+     using Block = std::array<float, size>;
+     using Spectrum = std::array<Complex, bins>;
+@@ -41,7 +43,7 @@ class PlaybackArray {
+         void Update(const Directions& steering) {
+             float trace = 0;
+             for (unsigned i = 0; i < inputs; ++i) trace += covariance[i][i].real();
+-            const float load = 1600.f + .004f * trace / inputs;
++            const float load = 1600.f + .0004f * trace / inputs;
+             Matrix lower;
+             std::array<float, inputs> inverse;
+             for (unsigned i = 0; i < inputs; ++i) {
+@@ -174,13 +176,18 @@ class PlaybackArray {
+     bool Process(const int16_t* pcm, unsigned stride, const int16_t* reference,
+                  ArrayBeamformer::Beams& output) {
+         Block temp;
+-        std::array<Spectrum, mics + 1> spectrum;
+-        for (unsigned ch = 0; ch <= mics; ++ch) {
++        std::array<Spectrum, mics + 2> spectrum;
++        for (unsigned ch = 0; ch < spectrum.size(); ++ch) {
+             auto& history = history_[ch];
+             std::move(history.begin() + hop, history.end(), history.begin());
+             for (unsigned i = 0; i < hop; ++i) {
+-                history[size - hop + i] = ch == mics ? .25f * (reference[2*i] + reference[2*i+1])
+-                                                     : pcm[i * stride + ch];
++                if (ch < mics) {
++                    history[size - hop + i] = pcm[i * stride + ch];
++                } else {
++                    const float left = reference[2 * i];
++                    const float right = reference[2 * i + 1];
++                    history[size - hop + i] = .25f * (ch == mics ? left + right : left - right);
++                }
+             }
+             for (unsigned i = 0; i < size; ++i) temp[i] = history[i] * window_[i];
+             fft_(forward_, spectrum[ch].data(), temp.data(), sizeof(float));
+@@ -189,7 +196,9 @@ class PlaybackArray {
+         for (unsigned f = 4; f < bins - 1; ++f) {
+             auto& band = bands_[f];
+             auto& x = band.x;
+-            std::move_backward(x.begin() + mics, x.end() - 1, x.end());
++            std::move_backward(x.begin() + mics, x.begin() + side - 1, x.begin() + side);
++            x[side + 1] = x[side];
++            x[side] = spectrum[mics + 1][f];
+             for (unsigned i = 0; i <= mics; ++i) x[i] = spectrum[i][f];
+             // Stagger the solves over the audio periods to avoid CPU spikes.
+             if (f % interval == frames_ % interval) band.Update(steering_[f]);
+@@ -232,7 +241,7 @@ class PlaybackArray {
+     Block window_{};
+     std::array<Directions, bins> steering_{};
+     std::array<Band, bins> bands_{};
+-    std::array<Block, mics + 1> history_{};
++    std::array<Block, mics + 2> history_{};
+     std::array<Block, ArrayBeamformer::kBeams> overlap_{};
+     unsigned frames_ = 0;
+ };

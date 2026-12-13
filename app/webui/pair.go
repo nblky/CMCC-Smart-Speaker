@@ -207,6 +207,8 @@ func applyBluetoothPower(enabled, wasEnabled bool) error {
 		if !wasEnabled {
 			playS1Prompt("bluetooth_opened")
 		}
+	} else if model == "CMCC-S1" {
+		stopS1Improv()
 	}
 	return nil
 }

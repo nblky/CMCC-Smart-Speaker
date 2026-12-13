@@ -17,7 +17,7 @@ LINUX_VOICE_ASSISTANT_CPP_LICENSE_FILES = \
 	$(LINUX_VOICE_ASSISTANT_CPP_SUBDIR)/third_party/microfrontend/LICENSE \
 	$(LINUX_VOICE_ASSISTANT_CPP_SUBDIR)/third_party/microfrontend/LICENSE.kissfft
 
-LINUX_VOICE_ASSISTANT_CPP_DEPENDENCIES = host-protobuf protobuf json-for-modern-cpp mpv webrtc-audio-processing libcurl avahi alsa-lib sendspin-cpp pulseaudio tr-afe
+LINUX_VOICE_ASSISTANT_CPP_DEPENDENCIES = host-protobuf protobuf json-for-modern-cpp mpv ffmpeg webrtc-audio-processing libcurl avahi alsa-lib sendspin-cpp pulseaudio tr-afe
 
 define LINUX_VOICE_ASSISTANT_CPP_USERS
 	pulse -1 pulse -1 * /var/run/pulse - audio PulseAudio

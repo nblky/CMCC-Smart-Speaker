@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/binary"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,76 @@ import (
 	"testing"
 	"time"
 )
+
+func TestS1WakeMeter(t *testing.T) {
+	now := time.Now()
+	packet := make([]byte, 64)
+	copy(packet, "WAK1")
+	for i, value := range []uint32{1, 1, 1, 3, 32768, 2, 0, 1, 1 << 28, 0, 1 << 26, 0, 1 << 24, 0, 0} {
+		binary.LittleEndian.PutUint32(packet[4*(i+1):], value)
+	}
+	m := decodeS1WakeMeter(packet, now)
+	if m == nil || m.Capture != nil || !m.EchoActive || !m.ReferenceActive || m.CaptureGaps != 3 || m.MicPeak != 0 ||
+		m.ClippedSamples != 2 || m.ProcessingErrors != 0 || m.DroppedFrames != 1 ||
+		math.Abs(m.Reference[0]+6.02) > .01 || math.Abs(m.Reference[1]+90.31) > .01 ||
+		math.Abs(m.Primary+12.04) > .01 || len(m.Beams) != 4 || math.Abs(m.Beams[1]+18.06) > .01 {
+		t.Fatalf("unexpected meter: %+v", m)
+	}
+	if m.current(now, true, "idle") == nil || m.current(now.Add(time.Second), true, "idle") != nil ||
+		m.current(now, false, "idle") != nil || m.current(now, true, "muted") != nil || m.current(now, true, "offline") != nil {
+		t.Fatal("invalid meter lifetime")
+	}
+	v2 := make([]byte, 92)
+	copy(v2, packet)
+	copy(v2, "WAK2")
+	for i, value := range []uint32{2, 7, 4, 100, 3, 6200, 11200} {
+		binary.LittleEndian.PutUint32(v2[64+i*4:], value)
+	}
+	want := s1WakeCapture{Xruns: 2, PartialReads: 7, Interrupts: 4, Periods: 100, OverBudget: 3, MeanUs: 6200, MaxUs: 11200}
+	if updated := decodeS1WakeMeter(v2, now); updated == nil || updated.Capture == nil || *updated.Capture != want ||
+		updated.CaptureGaps != m.CaptureGaps || updated.Primary != m.Primary || len(updated.Beams) != 4 {
+		t.Fatalf("unexpected WAK2 meter: %+v", updated)
+	}
+	if decodeS1WakeMeter(v2[:64], now) != nil || decodeS1WakeMeter(v2[:91], now) != nil {
+		t.Fatal("truncated WAK2 accepted")
+	}
+	v3 := make([]byte, 152)
+	copy(v3, v2)
+	copy(v3, "WAK3")
+	for i := 0; i < 5; i++ {
+		binary.LittleEndian.PutUint32(v3[92+i*12:], uint32(i+1)*64)
+		binary.LittleEndian.PutUint32(v3[96+i*12:], uint32(i+2))
+		binary.LittleEndian.PutUint32(v3[100+i*12:], uint32(i))
+	}
+	current := decodeS1WakeMeter(v3, now)
+	if current == nil || current.Capture == nil || *current.Capture != want || len(current.Detectors) != 5 ||
+		current.Detectors[0] != (s1WakeDetector{ConfirmedFrames: 64, Hits: 2}) ||
+		current.Detectors[4] != (s1WakeDetector{ConfirmedFrames: 320, Hits: 6, SendErrors: 4}) {
+		t.Fatalf("unexpected WAK3 meter: %+v", current)
+	}
+	if decodeS1WakeMeter(v3[:92], now) != nil || decodeS1WakeMeter(v3[:151], now) != nil {
+		t.Fatal("truncated WAK3 accepted")
+	}
+	v4 := append(v3, 1, 0, 0, 0)
+	copy(v4, "WAK4")
+	spatial := decodeS1WakeMeter(v4, now)
+	if spatial == nil || !spatial.SpatialWake || current.SpatialWake || len(spatial.Detectors) != 5 ||
+		spatial.Detectors[4] != current.Detectors[4] || decodeS1WakeMeter(v4[:152], now) != nil {
+		t.Fatalf("unexpected WAK4 meter: %+v", spatial)
+	}
+	v4[8] = 0
+	if decodeS1WakeMeter(v4, now) != nil {
+		t.Fatal("spatial wake accepted without render reference")
+	}
+	packet[12] = 0
+	if len(decodeS1WakeMeter(packet, now).Beams) != 0 {
+		t.Fatal("missing array geometry must not report beam levels")
+	}
+	packet[0] = 0
+	if decodeS1WakeMeter(packet, now) != nil || decodeS1WakeMeter(packet[:12], now) != nil {
+		t.Fatal("invalid meter packet accepted")
+	}
+}
 
 func TestS1VolumeStepsRoundTrip(t *testing.T) {
 	for step := 0; step <= 12; step++ {

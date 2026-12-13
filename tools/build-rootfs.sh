@@ -38,6 +38,9 @@ if [ "$board" != mini-s1 ]; then
     fi
     printf '%s\n' "$voice_input" > "$out/voice.input"
 fi
+if [ -d "$out/build/cmcc-factory-wake-1" ] && ! cmp -s /project/app/factory-wake/listen.c "$out/build/cmcc-factory-wake-1/listen.c"; then
+    make -C "$out" cmcc-factory-wake-dirclean
+fi
 if [ -d "$out/build/cmcc-web-1" ]; then
     make -C "$out" -j "${JOBS:-9}" BR2_DL_DIR=/downloads cmcc-web-rebuild
 fi

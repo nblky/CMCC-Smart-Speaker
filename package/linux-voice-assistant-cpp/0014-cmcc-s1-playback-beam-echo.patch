@@ -1,0 +1,295 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+index 6f123f3..2c1f878 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -4,6 +4,7 @@
+ #include "audio/AudioCapture.h"
+
+ #include <algorithm>
++#include <cmath>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+ #include <unistd.h>
+@@ -30,6 +31,30 @@ constexpr unsigned    kMonoChannels = 1;
+ constexpr const char* kClientName  = "linux-voice-assistant-cpp";
+ constexpr const char* kStreamName  = "wake-word capture";
+
++// Local S1 array socket, little-endian WAK1 datagram every 250 ms. The
++// receiver distinguishes this fixed-size summary from the raw PCM periods.
++struct WakeMeter {
++    unsigned periods = 0;
++    unsigned peak = 0, clipped = 0, errors = 0, dropped = 0;
++    std::array<std::uint64_t, 7> power{};  // left, right, primary, four beams
++
++    void Add(unsigned channel, int sample) {
++        power[channel] += static_cast<std::uint64_t>(sample * sample);
++    }
++
++    void Report(int fd, const sockaddr_un& address, bool echo, bool reference,
++                bool beams, unsigned gaps) {
++        if (++periods < 25) return;
++        std::array<std::uint32_t, 16> packet{
++            0x314b4157, echo, reference, beams, gaps, peak, clipped, errors, dropped};
++        for (unsigned i = 0; i < power.size(); ++i)
++            packet[9 + i] = power[i] / (periods * ArrayBeamformer::kFrameSamples);
++        sendto(fd, packet.data(), sizeof(packet), MSG_DONTWAIT | MSG_NOSIGNAL,
++               reinterpret_cast<const sockaddr*>(&address), sizeof(address));
++        *this = {};
++    }
++};
++
+ }  // namespace
+
+ AudioCapture::AudioCapture(const Options& opts, PcmRingBuffer& ring)
+@@ -395,6 +420,8 @@ void AudioCapture::ThreadLoopAlsa() {
+     struct stat geometry_stat{};
+     unsigned geometry_poll = 0;
+     unsigned reference_hold = 0;
++    WakeMeter meter;
++    unsigned capture_gaps = 0;
+     unsigned beam_epoch = BeamEpoch();
+     auto set_beam_ready = [&](bool ready) {
+         if (ready != bool(beam_epoch & 1)) {
+@@ -439,6 +466,7 @@ void AudioCapture::ThreadLoopAlsa() {
+                     break;
+                 }
+                 // After an xrun mic/ref are misaligned; reset the AEC.
++                ++capture_gaps;
+                 if (processor_ != nullptr && have_ref) {
+                     processor_->ResetEcho();
+                 }
+@@ -452,6 +480,7 @@ void AudioCapture::ThreadLoopAlsa() {
+         }
+         if (static_cast<std::size_t>(r) != period) {
+             // Zero-padding a short read would desync the AEC.
++            ++capture_gaps;
+             if (!stop_requested_.load(std::memory_order_relaxed)) {
+                 LVA_LOGW(kTag, "alsa short read: %ld/%zu frames; skipping",
+                          static_cast<long>(r), period);
+@@ -573,6 +602,7 @@ void AudioCapture::ThreadLoopAlsa() {
+         }
+
+         if (reset_frontend) {
++            meter = {};
+             set_beam_ready(false);
+             processor_->ResetCaptureGain();
+         }
+@@ -588,7 +618,8 @@ void AudioCapture::ThreadLoopAlsa() {
+             for (unsigned beam = 0; beam < ArrayBeamformer::kBeams; ++beam) {
+                 auto& beam_processor = beam_processors[beam];
+                 if (!beam_processor) {
+-                    beam_processor = std::make_unique<WebRtcProcessor>(noise_level, have_ref, false, render_channels);
++                    beam_processor = std::make_unique<WebRtcProcessor>(
++                        noise_level, have_ref, false, render_channels, WebRtcProcessor::WakePath::Directional);
+                 } else {
+                     beam_processor->SetNoiseLevel(noise_level);
+                 }
+@@ -601,7 +632,24 @@ void AudioCapture::ThreadLoopAlsa() {
+         if ((mic_muted_ptr_ && mic_muted_ptr_->load(std::memory_order_relaxed)) ||
+             afe_reset_requested_.load(std::memory_order_acquire)) continue;
+
+-        for (PcmRingBuffer* tap : wake_taps_) tap->Write(wake.data(), period);
++        const bool metering = opts_.stereo_reference && array_fd >= 0 &&
++                              period == ArrayBeamformer::kFrameSamples;
++        if (metering) {
++            if (!processed.apm_ok) ++meter.errors;
++            for (std::size_t i = 0; i < period; ++i) {
++                for (unsigned ch = 0; ch < array_mics; ++ch) {
++                    const unsigned magnitude = std::abs(int(il[i * nch + ch]));
++                    meter.peak = std::max(meter.peak, magnitude);
++                    if (magnitude >= 32767) ++meter.clipped;
++                }
++                meter.Add(0, ref[2 * i]);
++                meter.Add(1, ref[2 * i + 1]);
++                meter.Add(2, wake[i]);
++            }
++        }
++        for (PcmRingBuffer* tap : wake_taps_) {
++            if (tap->Write(wake.data(), period) < period && metering) ++meter.dropped;
++        }
+         if (processed.linear_valid) {
+             // This tap retains the linear AEC detector's original level.
+             for (PcmRingBuffer* tap : linear_wake_taps_) {
+@@ -612,12 +660,24 @@ void AudioCapture::ThreadLoopAlsa() {
+         const auto* speech = mic.data();
+         if (beam_epoch & 1) {
+             for (unsigned beam = 0; beam < ArrayBeamformer::kBeams; ++beam) {
+-                if (beam_valid[beam] && WakeBeam(beam)->FreeSpace() >= period)
+-                    WakeBeam(beam)->Write(beam_wake[beam].data(), period);
++                if (!beam_valid[beam]) {
++                    if (metering) ++meter.errors;
++                    continue;
++                }
++                if (WakeBeam(beam)->FreeSpace() < period) {
++                    if (metering) ++meter.dropped;
++                    continue;
++                }
++                WakeBeam(beam)->Write(beam_wake[beam].data(), period);
++                if (metering) {
++                    for (auto sample : beam_wake[beam]) meter.Add(3 + beam, sample);
++                }
+             }
+             if (selected >= 0 && selected < static_cast<int>(ArrayBeamformer::kBeams) && beam_valid[selected])
+                 speech = beam_audio[selected].data();
+         }
++        if (metering) meter.Report(array_fd, array_address, processed.echo_active,
++                                   reference_hold > 0, beam_epoch & 1, capture_gaps);
+         PublishSpeech(speech, period);
+         if (record_test_frame) {
+             test_capture_->Append(il.data(), wake.data(), speech,
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+index ed24f89..f461d74 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+@@ -50,53 +50,77 @@ ToNsLevel(int n) {
+
+ }  // namespace
+
+-// WebRTC's output can still contain echo that is correlated with the digital
+-// loopback. Fit a short filter against both lanes on the local wake path.
++// On the S1, remove predictable speaker energy from the fixed beams before
++// AEC3 can mask quiet near-end speech. Keep an independent post-AEC detector
++// on the primary mic for playback changes and the adaptation interval.
+ class WebRtcProcessor::StereoWakeEcho {
+    public:
+-    void Process(rtc::ArrayView<std::int16_t> wake, rtc::ArrayView<const std::int16_t> render) {
+-        for (std::size_t i = 0; i < wake.size(); ++i) {
+-            next_ = (next_ + kTaps - 1) % kTaps;
++    template<WakePath path>
++    void Process(rtc::ArrayView<std::int16_t> samples, rtc::ArrayView<const std::int16_t> render) {
++        constexpr bool beam = path == WakePath::Directional;
++        constexpr std::size_t taps = beam ? kMaxTaps : 128;
++        constexpr float strength = beam ? .85f : 1.f;
++        constexpr float rate = beam ? .15f : .22f;
++        constexpr float emphasis = beam ? .9f : 0.f;
++        constexpr double regularizer = taps * 32.0 * 32.0;
++        for (std::size_t i = 0; i < samples.size(); ++i) {
++            next_ = (next_ + taps - 1) % taps;
+             for (unsigned channel = 0; channel < 2; ++channel) {
+                 auto& history = history_[channel];
+-                const double old = history[next_];
+-                const double value = render[2 * i + channel];
+-                reference_power_ += value * value - old * old;
+-                history[next_] = history[next_ + kTaps] = static_cast<float>(value);
++                auto value = render[2 * i + channel];
++                if constexpr (!beam) std::swap(value, delay_[delay_index_][channel]);
++                // Train on first differences to reduce the influence of loud
++                // bass on convergence. Predict and subtract in full bandwidth.
++                auto& gradient = gradient_[channel];
++                const double old = gradient[next_];
++                const float x = value - emphasis * history[next_ + 1];
++                reference_power_ += double(x) * x - old * old;
++                history[next_] = history[next_ + taps] = value;
++                gradient[next_] = gradient[next_ + taps] = x;
+             }
++            if constexpr (!beam) delay_index_ = (delay_index_ + 1) % kApmDelay;
+             const auto* left = history_[0].data() + next_;
+             const auto* right = history_[1].data() + next_;
+             float estimate = 0;
+-            for (std::size_t tap = 0; tap < kTaps; ++tap)
++            for (std::size_t tap = 0; tap < taps; ++tap)
+                 estimate += left[tap] * weights_[0][tap] + right[tap] * weights_[1][tap];
+
+-            const float residual = wake[i] - estimate;
+-            // Update at half rate and regularize near silence to avoid
+-            // adapting strongly to uncorrelated near-end speech.
++            const float residual = samples[i] - estimate;
++            // The preceding odd sample used the same weights as this one.
+             if (i % 2 == 0) {
+-                const auto step = static_cast<float>(0.22 * residual / (reference_power_ + kRegularizer));
+-                for (std::size_t tap = 0; tap < kTaps; ++tap) {
+-                    weights_[0][tap] += step * left[tap];
+-                    weights_[1][tap] += step * right[tap];
++                const float error = residual - emphasis * previous_error_;
++                const float step = rate * error / (reference_power_ + regularizer);
++                for (unsigned channel = 0; channel < 2; ++channel) {
++                    const auto* x = gradient_[channel].data() + next_;
++                    for (std::size_t tap = 0; tap < taps; ++tap)
++                        weights_[channel][tap] += step * x[tap];
+                 }
+             }
+-            wake[i] = static_cast<std::int16_t>(std::lround(std::clamp(residual, -32768.f, 32767.f)));
++            previous_error_ = residual;
++            samples[i] = static_cast<std::int16_t>(std::lround(
++                std::clamp(samples[i] - strength * estimate, -32768.f, 32767.f)));
+         }
+     }
+
+    private:
+-    static constexpr std::size_t kTaps = 128;  // 8 ms at 16 kHz.
+-    static constexpr double kRegularizer = kTaps * 32.0 * 32.0;
+-    std::array<std::array<float, 2 * kTaps>, 2> history_{};
+-    std::array<std::array<float, kTaps>, 2> weights_{};
++    // AEC3 in our 16 kHz WebRTC build delays capture by two 64-sample
++    // blocks. Align render first so the taps cover the speaker path and
++    // beamformer delay without adding any latency to near-end speech.
++    static constexpr std::size_t kApmDelay = 128;
++    static constexpr std::size_t kMaxTaps = 256;  // 16 ms at 16 kHz.
++    std::array<std::array<std::int16_t, 2>, kApmDelay> delay_{};
++    std::size_t delay_index_ = 0;
++    std::array<std::array<float, 2 * kMaxTaps>, 2> history_{}, gradient_{};
++    std::array<std::array<float, kMaxTaps>, 2> weights_{};
++    float previous_error_ = 0;
+     double reference_power_ = 0;
+     std::size_t next_ = 0;
+ };
+
+ WebRtcProcessor::WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output,
+-                                 unsigned render_channels)
++                                 unsigned render_channels, WakePath path)
+     : ns_level_(ns_level), aec_enabled_(aec_enabled), linear_output_(linear_output),
+-      render_channels_(render_channels) {
++      render_channels_(render_channels), wake_path_(path) {
+     if (aec_enabled_ && render_channels_ == 2)
+         stereo_wake_echo_ = std::make_unique<StereoWakeEcho>();
+     stream_cfg_ = std::make_unique<::webrtc::StreamConfig>(
+@@ -261,11 +285,16 @@ WebRtcProcessor::CaptureResult WebRtcProcessor::ProcessCapture(
+         const bool playback = sources != 0;
+         result.playback_active = playback || render_hold;
+         ReconcileGateLocked(playback);
++        const bool stereo_echo = stereo_wake_echo_ && echo_on_applied_ && !render.empty();
++        if (stereo_echo && wake_path_ == WakePath::Directional)
++            stereo_wake_echo_->Process<WakePath::Directional>(mic, render);
+         result.apm_ok = ProcessApmLocked(mic, render);
++        result.echo_active = result.apm_ok && echo_on_applied_ && !render.empty();
+         std::copy(mic.begin(), mic.end(), wake.begin());
+         if (result.apm_ok && echo_on_applied_) {
+             result.linear_valid = linear_output_ && ReadLinearOutputLocked(linear);
+-            if (stereo_wake_echo_ && !render.empty()) stereo_wake_echo_->Process(wake, render);
++            if (stereo_echo && wake_path_ == WakePath::Primary)
++                stereo_wake_echo_->Process<WakePath::Primary>(wake, render);
+             suppress_residual = (sources & kSendspinPlayback) != 0 && !render.empty();
+         }
+     }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+index 95b122b..eade41c 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+@@ -16,16 +16,18 @@ namespace lva::audio {
+
+ class WebRtcProcessor {
+    public:
++    enum class WakePath { Primary, Directional };
+     struct CaptureResult {
+         bool apm_ok = false;
+         bool playback_active = false;
++        bool echo_active = false;
+         bool linear_valid = false;
+         float wake_gain = 1.f;
+         float speech_gain = 1.f;
+     };
+
+     WebRtcProcessor(int ns_level, bool aec_enabled, bool linear_output = true,
+-                    unsigned render_channels = 1);
++                    unsigned render_channels = 1, WakePath path = WakePath::Primary);
+     ~WebRtcProcessor();
+
+     WebRtcProcessor(const WebRtcProcessor&)            = delete;
+@@ -76,6 +78,7 @@ class WebRtcProcessor {
+     bool aec_enabled_ = false;
+     bool linear_output_;
+     const unsigned render_channels_;
++    const WakePath wake_path_;
+
+     // Desired (main thread) vs. applied (capture thread) echo state.
+     std::atomic<unsigned> playback_sources_{0};
