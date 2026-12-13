@@ -107,7 +107,7 @@ func installPackage(mini bool, packagePath string) error {
 			return err
 		}
 	}
-	if err := writeFirmware(p, volume, boot, mini); err != nil {
+	if err := writeFirmware(p, volume, boot, mini, func(string) {}); err != nil {
 		return err
 	}
 	if err := s1upgrade.WriteState(filepath.Join(staged, "installed"), m.Version+"\n"); err != nil {
@@ -131,10 +131,11 @@ func installPackage(mini bool, packagePath string) error {
 	return nil
 }
 
-func writeFirmware(p *s1upgrade.Package, volume, boot string, mini bool) error {
+func writeFirmware(p *s1upgrade.Package, volume, boot string, mini bool, report func(string)) error {
 	return p.Walk(
 		func(image s1upgrade.Image, r io.Reader) error {
 			fmt.Println("Updating system rootfs")
+			report("write_system")
 			if err := s1upgrade.Run(r, "ubiupdatevol", "-s", strconv.FormatInt(image.Bytes, 10), volume, "-"); err != nil {
 				return err
 			}
@@ -143,10 +144,12 @@ func writeFirmware(p *s1upgrade.Package, volume, boot string, mini bool) error {
 				return err
 			}
 			defer dev.Close()
+			report("verify_system")
 			return verifyBytes(dev, image)
 		},
 		func(image s1upgrade.Image, r io.Reader) error {
 			fmt.Println("Updating boot image")
+			report("write_kernel")
 			size := strconv.FormatInt(image.Bytes, 10)
 			if err := s1upgrade.Run(nil, "flash_erase", "-q", boot, "0", "0"); err != nil {
 				return err
@@ -158,6 +161,7 @@ func writeFirmware(p *s1upgrade.Package, volume, boot string, mini bool) error {
 			if err := s1upgrade.Run(r, "nandwrite", append(args, boot, "-")...); err != nil {
 				return err
 			}
+			report("verify_kernel")
 			return verifyBoot(boot, image)
 		})
 }

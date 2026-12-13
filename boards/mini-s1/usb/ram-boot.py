@@ -187,25 +187,31 @@ def initialize_ddr(rom, stage):
         print(f'DDR readback matched at {address:#010x} ({len(data)} bytes)', flush=True)
 
 
-def load_image(rom, cached_address, data):
+def load_image(rom, cached_address, data, label, progress=None):
     address = cached_address + UNCACHED_ALIAS
     chunk_size = 64 * 1024
     for offset in range(0, len(data), chunk_size):
-        rom.send(address + offset, data[offset:offset + chunk_size])
+        chunk = data[offset:offset + chunk_size]
+        rom.send(address + offset, chunk)
+        if progress:
+            progress(label + ' 上传', offset + len(chunk), len(data))
     for offset in range(0, len(data), chunk_size):
         chunk = data[offset:offset + chunk_size]
         if rom.receive(address + offset, len(chunk)) != chunk:
             raise RuntimeError(f'Image readback mismatch at {address + offset:#010x}')
-    print(f'Image readback matched at {address:#010x} ({len(data)} bytes)', flush=True)
+        if progress:
+            progress(label + ' 回读', offset + len(chunk), len(data))
+    if not progress:
+        print(f'Image readback matched at {address:#010x} ({len(data)} bytes)', flush=True)
 
 
-def boot_image(stage, shim, kernel):
+def boot_image(stage, shim, kernel, progress=None):
     if not 0 < len(kernel) <= MAX_RAM_IMAGE or kernel.startswith(bytes.fromhex('27051956')):
         raise ValueError('Use a raw kernel RAM payload of at most 16 MiB')
     with connect() as rom:
         initialize_ddr(rom, stage)
-        load_image(rom, KERNEL_ADDRESS, kernel)
-        load_image(rom, SHIM_ADDRESS, shim)
+        load_image(rom, KERNEL_ADDRESS, kernel, 'RAM 安装镜像', progress)
+        load_image(rom, SHIM_ADDRESS, shim, 'RAM 启动入口', progress)
         rom.request(FLUSH_CACHES)
         rom.request(START2, SHIM_ADDRESS)
 

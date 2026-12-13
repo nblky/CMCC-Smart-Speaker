@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"cmcc-sl1/webui/internal/s1upgrade"
@@ -60,8 +61,11 @@ func miniInstallerPartitions() (map[string]installerPartition, error) {
 		return nil, fmt.Errorf("unrecognized MINI-S1 factory bootloader: %w", err)
 	}
 	requested, err := s1upgrade.MiniS1RecoveryRequested()
-	if err != nil || requested {
-		return nil, errors.New("could not verify normal boot selection in nv")
+	if err != nil {
+		return nil, fmt.Errorf("could not read boot selection in nv: %w", err)
+	}
+	if requested {
+		return nil, errors.New("nv requests Recovery, expected normal boot")
 	}
 	return partitions, nil
 }
@@ -70,30 +74,34 @@ func serveMiniS1Installer() error {
 	if !s1upgrade.KernelOption(miniInstallerMode) || s1upgrade.Read("/proc/1/comm") != "init" {
 		return errors.New("first installation requires the separate MINI-S1 RAM installer")
 	}
-	key, err := os.ReadFile(s1upgrade.MiniS1PublicKey)
-	if err != nil {
-		return err
-	}
-	partitions, err := miniInstallerPartitions()
-	if err != nil {
-		return err
+	key, preflight := os.ReadFile(s1upgrade.MiniS1PublicKey)
+	var partitions map[string]installerPartition
+	if preflight == nil {
+		partitions, preflight = miniInstallerPartitions()
 	}
 	server := &http.Server{
 		Addr:              miniS1RecoveryAddress + ":80",
-		Handler:           miniS1InstallerHandler(partitions, key),
+		Handler:           miniS1InstallerHandler(partitions, key, preflight),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Minute,
 	}
 	return server.ListenAndServe()
 }
 
-func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte) http.Handler {
+func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte, preflight error) http.Handler {
 	var work sync.Mutex
+	var stage atomic.Value
+	stage.Store("idle")
+	report := func(next string) { stage.Store(next) }
 	backups := make(map[string]string)
 	version := ""
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /installer", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"model": "MINI-S1", "protocol": 1, "backups": backups, "installed": version})
+		status := map[string]any{"model": "MINI-S1", "protocol": 1, "backups": backups, "installed": version}
+		if preflight != nil {
+			status["preflightError"] = preflight.Error()
+		}
+		_ = json.NewEncoder(w).Encode(status)
 	})
 	mux.HandleFunc("GET /backup/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
@@ -133,13 +141,15 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 			http.Error(w, "Upload a signed MINI-S1 package of up to 48 MiB", http.StatusBadRequest)
 			return
 		}
-		installed, err := installMiniS1FromRAM(http.MaxBytesReader(w, r.Body, s1upgrade.MiniS1RAMUploadLimit), partitions, key)
+		installed, err := installMiniS1FromRAM(http.MaxBytesReader(w, r.Body, s1upgrade.MiniS1RAMUploadLimit), partitions, key, report)
 		if err != nil {
+			report("idle")
 			fmt.Fprintln(os.Stderr, err)
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		version = installed
+		report("complete")
 		fmt.Fprintln(w, version)
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -149,12 +159,21 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 			http.Error(w, "Use the MINI-S1 USB installer", http.StatusForbidden)
 			return
 		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method == http.MethodGet && r.URL.Path == "/progress" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"stage": stage.Load()})
+			return
+		}
+		if preflight != nil && (r.Method != http.MethodGet || r.URL.Path != "/installer") {
+			http.Error(w, preflight.Error(), http.StatusServiceUnavailable)
+			return
+		}
 		if !work.TryLock() {
 			http.Error(w, "Another installer operation is running", http.StatusConflict)
 			return
 		}
 		defer work.Unlock()
-		w.Header().Set("Cache-Control", "no-store")
 		mux.ServeHTTP(w, r)
 	})
 }
@@ -197,7 +216,8 @@ func backupMiniVolume(w http.ResponseWriter, part installerPartition) (string, e
 	return hex.EncodeToString(digest.Sum(nil)), nil
 }
 
-func installMiniS1FromRAM(r io.Reader, parts map[string]installerPartition, key []byte) (string, error) {
+func installMiniS1FromRAM(r io.Reader, parts map[string]installerPartition, key []byte, report func(string)) (string, error) {
+	report("verify_package")
 	file, err := os.CreateTemp("/tmp", "minis1-install-*.tar.gz")
 	if err != nil {
 		return "", err
@@ -238,32 +258,36 @@ func installMiniS1FromRAM(r io.Reader, parts map[string]installerPartition, key 
 	if err != nil {
 		return "", err
 	}
-	if err := writeMiniInstallerRecovery(parts["recovery"].path, recovery); err != nil {
+	if err := writeMiniInstallerRecovery(parts["recovery"].path, recovery, report); err != nil {
 		return "", err
 	}
-	if err := writeFirmware(p, volume, parts["kernel"].path, true); err != nil {
+	if err := writeFirmware(p, volume, parts["kernel"].path, true, report); err != nil {
 		return "", err
 	}
+	report("sync")
 	if err := s1upgrade.Run(nil, "sync"); err != nil {
 		return "", err
 	}
 	return m.Version, nil
 }
 
-func writeMiniInstallerRecovery(device string, data []byte) error {
+func writeMiniInstallerRecovery(device string, data []byte, report func(string)) error {
 	size := int64(len(data))
 	digest := sha256.Sum256(data)
 	// Permit another attempt after a completed Recovery write.
 	image := s1upgrade.Image{Bytes: size, SHA256: hex.EncodeToString(digest[:])}
+	report("verify_recovery")
 	if verifyBoot(device, image) == nil {
 		return nil
 	}
 	fmt.Println("Writing MINI-S1 Recovery")
+	report("write_recovery")
 	if err := s1upgrade.Run(nil, "flash_erase", "-q", device, "0", "0"); err != nil {
 		return err
 	}
 	if err := s1upgrade.Run(bytes.NewReader(data), "nandwrite", "-q", "-p", "--input-size="+strconv.FormatInt(size, 10), device, "-"); err != nil {
 		return err
 	}
+	report("verify_recovery")
 	return verifyBoot(device, image)
 }

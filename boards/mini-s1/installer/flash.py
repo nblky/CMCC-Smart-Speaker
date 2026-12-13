@@ -11,6 +11,9 @@ import json
 import os
 from pathlib import Path
 import runpy
+import socket
+import sys
+from threading import Event, Thread
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -23,14 +26,55 @@ PARTS = {
     "recovery": ("recovery.bin", 16 << 20),
     "system": ("system.ubifs", 581 * 126976),
 }
+INSTALL_STAGES = {
+    "verify_package": "音箱正在验签并检查可写容量",
+    "write_recovery": "正在写入 Recovery",
+    "verify_recovery": "正在校验 Recovery",
+    "write_system": "正在写入 system",
+    "verify_system": "正在回读 system",
+    "write_kernel": "正在写入 kernel",
+    "verify_kernel": "正在回读 kernel",
+    "sync": "正在同步写入结果",
+}
+
+
+class Progress:
+    def __init__(self):
+        self.label = None
+        self.percent = -1
+        self.last = 0
+        self.interactive = sys.stdout.isatty()
+
+    def update(self, label, done, total):
+        now = time.monotonic()
+        percent = done * 100 // total
+        if label == self.label and done < total:
+            if (self.interactive and now - self.last < 0.1) or (
+                not self.interactive and percent // 10 == self.percent // 10
+            ):
+                return
+        width = 20
+        fill = done * width // total
+        bar = "#" * fill + "-" * (width - fill)
+        end = "\r" if self.interactive and done != total else "\n"
+        print(f"{label} [{bar}] {percent:3d}%  {done:>{len(str(total))},}/{total:,} B",
+              end=end, flush=True)
+        self.label, self.percent, self.last = label, percent, now
+
+    def finish_line(self):
+        if self.interactive and 0 <= self.percent < 100:
+            print(flush=True)
+            self.percent = -1
 
 
 @contextmanager
-def request(path, *, body=None, headers=None, timeout=8, address=DEVICE):
+def request(path, *, body=None, headers=None, timeout=8, address=DEVICE, sent=None):
     source = (HOST, 0) if address == DEVICE else None
     conn = http.client.HTTPConnection(address, timeout=timeout, source_address=source)
     try:
         conn.request("GET" if body is None else "POST", path, body, headers or {})
+        if sent is not None:
+            sent.set()
         response = conn.getresponse()
         if response.status != 200:
             raise RuntimeError(f"USB HTTP {response.status} {response.read(2048).decode(errors='replace').strip()}")
@@ -39,8 +83,8 @@ def request(path, *, body=None, headers=None, timeout=8, address=DEVICE):
         conn.close()
 
 
-def installer_status():
-    with request("/installer", headers=USB_HEADER) as response:
+def installer_status(timeout=8):
+    with request("/installer", headers=USB_HEADER, timeout=timeout) as response:
         status = json.load(response)
     if status.get("model") != "MINI-S1" or status.get("protocol") != 1:
         raise RuntimeError("USB 设备未运行配套的 MINI-S1 首刷环境")
@@ -49,6 +93,7 @@ def installer_status():
 
 def wait_for(get, seconds):
     deadline = time.monotonic() + seconds
+    last = None
     while time.monotonic() < deadline:
         try:
             return get()
@@ -56,6 +101,49 @@ def wait_for(get, seconds):
             last = error
             time.sleep(1)
     raise RuntimeError(f"等待 USB 设备超时。{last}")
+
+
+def wait_for_installer():
+    try:
+        return wait_for(lambda: installer_status(timeout=2), 100)
+    except RuntimeError as error:
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind((HOST, 0))
+        except OSError:
+            mask = "255.255.255.252"
+            if os.name == "nt":
+                adapter = "在设备管理器检查 USB NCM 网卡（硬件 ID 含 VID_1D6B&PID_0105）。"
+            else:
+                adapter = "请在系统网络设置中检查 MINI-S1 的 USB 网卡。"
+            detail = f"电脑未取得 USB 地址 {HOST}。{adapter} 可将该网卡 IPv4 手动设为 {HOST}，掩码 {mask}。"
+        else:
+            detail = f"电脑已持有 {HOST}，但 {DEVICE} 的 RAM 安装服务未响应。请确认 USB 网卡仍连接到当前电脑。"
+        raise RuntimeError(
+            f"RAM 安装镜像已上传并回读。{detail}\n"
+            f"{error}\n本次尚未开始写入 NAND。可先运行 --check 重试。"
+        ) from error
+
+
+def boot_installer(progress):
+    print("请将 MINI-S1 完全断电，等待 5 秒，再用 Micro-USB 的 ID 接 GND 接法接回数据线并上电，进入 BootROM。", flush=True)
+    print("如果设备已在 BootROM，保持供电和 USB 连接即可。", flush=True)
+    if os.name == "nt":
+        print("首次使用时，在 Zadig 中为 USB ID A108:C309 安装 WinUSB，再返回本窗口。", flush=True)
+    else:
+        print("BootROM 的 USB ID 是 A108:C309。", flush=True)
+    if sys.stdin.isatty():
+        input("进入 BootROM 后按 Enter 继续。")
+    print("正在连接 BootROM 并初始化 DDR…", flush=True)
+    boot = runpy.run_path(str(HERE / "ram-boot.py"))["boot_image"]
+    try:
+        boot((HERE / "ddr.bin").read_bytes(), (HERE / "entry.bin").read_bytes(),
+             (HERE / "minis1-installer.bin").read_bytes(), progress.update)
+    except (OSError, RuntimeError, ValueError):
+        progress.finish_line()
+        raise
+    print("正在等待音箱从 RAM 启动并切换到 USB 网卡，请保持连接…", flush=True)
+    return wait_for_installer()
 
 
 def check_bundle():
@@ -72,11 +160,12 @@ def check_bundle():
             raise RuntimeError(f"{name} 校验失败，请重新解压刷机包")
 
 
-def backup(destination):
+def backup(destination, progress):
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     checksums = {}
-    for part, (filename, maximum) in PARTS.items():
-        print(f"正在备份 {part}…", flush=True)
+    for index, (part, (filename, maximum)) in enumerate(PARTS.items(), 1):
+        label = f"原厂备份 {index}/{len(PARTS)} · {part}"
+        print(f"{label} · 等待音箱读取…", flush=True)
         target = destination / filename
         digest = hashlib.sha256()
         with request("/backup/" + part, headers=USB_HEADER, timeout=60) as response:
@@ -85,6 +174,7 @@ def backup(destination):
                 raise RuntimeError(f"{part} 备份长度异常")
             with target.open("xb") as data:
                 remaining = length
+                progress.update(label, 0, length)
                 while remaining:
                     chunk = response.read(min(remaining, 1 << 20))
                     if not chunk:
@@ -92,17 +182,66 @@ def backup(destination):
                     data.write(chunk)
                     digest.update(chunk)
                     remaining -= len(chunk)
+                    progress.update(label, length - remaining, length)
                 data.flush()
                 os.fsync(data.fileno())
         checksums[part] = digest.hexdigest()
         if wait_for(installer_status, 8)["backups"].get(part) != checksums[part]:
             raise RuntimeError(f"{part} 在电脑和音箱上的 SHA-256 校验不同")
+        print(f"{part} 的 SHA-256 校验通过。", flush=True)
     with (destination / "SHA256SUMS").open("x") as manifest:
         for part, checksum in checksums.items():
             manifest.write(f"{checksum}  {PARTS[part][0]}\n")
         manifest.flush()
         os.fsync(manifest.fileno())
     return checksums
+
+
+def upload_chunks(data, length, progress):
+    label = "签名固件上传"
+    sent = 0
+    progress.update(label, sent, length)
+    for chunk in iter(lambda: data.read(1 << 16), b""):
+        yield chunk
+        sent += len(chunk)
+        progress.update(label, sent, length)
+
+
+def show_install_stages(sent, stop):
+    while not sent.wait(0.2):
+        if stop.is_set():
+            return
+    print("等待音箱验签、写入并回读。请保持供电与 USB 连接。", flush=True)
+    previous = None
+    while not stop.is_set():
+        try:
+            with request("/progress", headers=USB_HEADER, timeout=2) as response:
+                stage = json.load(response).get("stage")
+        except (OSError, http.client.HTTPException, ValueError, RuntimeError):
+            return
+        if stage != previous and stage in INSTALL_STAGES:
+            print(f"{INSTALL_STAGES[stage]}…", flush=True)
+        previous = stage
+        stop.wait(0.5)
+
+
+def install(package, checksums, progress):
+    length = package.stat().st_size
+    headers = {
+        **USB_HEADER, **{f"X-Backup-{name}": sha for name, sha in checksums.items()},
+        "Content-Type": "application/octet-stream", "Content-Length": str(length),
+    }
+    sent, stop = Event(), Event()
+    monitor = Thread(target=show_install_stages, args=(sent, stop), daemon=True)
+    monitor.start()
+    try:
+        with package.open("rb") as data:
+            with request("/install", body=upload_chunks(data, length, progress), headers=headers,
+                         timeout=420, sent=sent) as response:
+                return response.read().decode().strip()
+    finally:
+        stop.set()
+        monitor.join()
 
 
 def firmware_status(address):
@@ -133,14 +272,13 @@ def main():
         return
 
     check_bundle()
+    progress = Progress()
     try:
-        first = installer_status()
+        first = installer_status(timeout=2)
     except (OSError, ValueError, RuntimeError, http.client.HTTPException):
-        print("正在连接 BootROM 并校验内存镜像…", flush=True)
-        boot = runpy.run_path(str(HERE / "ram-boot.py"))["boot_image"]
-        boot((HERE / "ddr.bin").read_bytes(), (HERE / "entry.bin").read_bytes(),
-             (HERE / "minis1-installer.bin").read_bytes())
-        first = wait_for(installer_status, 100)
+        first = boot_installer(progress)
+    if first.get("preflightError"):
+        raise RuntimeError(f"已连接 RAM 安装服务，设备预检失败。{first['preflightError']}\n本次尚未开始写入 NAND。")
     print("已核对 MINI-S1 主板、原厂引导和 NAND 分区。", flush=True)
     if args.check:
         return
@@ -150,20 +288,24 @@ def main():
 
     os.umask(0o077)
     destination = args.backup_dir or (Path.home() / "CMCC-MINI-S1-Backups" / datetime.now().strftime("%Y%m%d-%H%M%S"))
-    checksums = backup(destination)
+    try:
+        checksums = backup(destination, progress)
+    except (OSError, RuntimeError, ValueError, http.client.HTTPException):
+        progress.finish_line()
+        raise
     print(f"备份及校验清单已保存到 {destination}", flush=True)
     approved = input(f"即将写入 {version} 的 kernel、system 和 Recovery。输入 FLASH 确认。 ")
     if approved != "FLASH":
         print("已取消。")
         return
-    print("正在上传、验签、写入和回读。请保持供电与 USB 连接。", flush=True)
-    headers = {**USB_HEADER, **{f"X-Backup-{name}": sha for name, sha in checksums.items()}}
-    package = HERE / "firmware.tar.gz"
-    with package.open("rb") as data:
-        with request("/install", body=data, headers={
-            **headers, "Content-Type": "application/octet-stream", "Content-Length": str(package.stat().st_size),
-        }, timeout=420) as response:
-            installed = response.read().decode().strip()
+    print("正在上传签名固件。请保持供电与 USB 连接。", flush=True)
+    try:
+        installed = install(HERE / "firmware.tar.gz", checksums, progress)
+    except (OSError, http.client.HTTPException) as error:
+        progress.finish_line()
+        raise RuntimeError(f"安装连接中断。请保持供电，等待音箱完成正在进行的操作后再检查。{error}") from error
+    finally:
+        progress.finish_line()
     if installed != version:
         raise RuntimeError(f"设备返回的安装版本不匹配 {installed}")
     print(f"{installed} 已写入并通过回读。请断电，解除 ID 与 GND 的短接，再正常接回上电。")
