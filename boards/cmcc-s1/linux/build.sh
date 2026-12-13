@@ -13,6 +13,7 @@ patch -p1 < "$board/linux/meson-nand-cmcc-s1.patch"
 patch -p1 < "$board/linux/cmcc-s1-audio-wifi.patch"
 patch -p1 < "$board/linux/cmcc-s1-adc-keys.patch"
 patch -p1 < "$board/linux/scpi-cpufreq-opp.patch"
+patch -F0 -p1 < /project/boards/common/rtl8723ds-address.patch
 cp "$board"/linux/*.dts arch/arm64/boot/dts/amlogic/
 cp "$board/linux/cmcc_s1_audio_defconfig" arch/arm64/configs/
 mkdir -p cmcc-s1-firmware/rtw88 cmcc-s1-firmware/rtl_bt

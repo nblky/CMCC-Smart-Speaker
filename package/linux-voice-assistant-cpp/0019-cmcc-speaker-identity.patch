@@ -1,0 +1,55 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+@@ -29,2 +29,3 @@
+     std::string friendly_name;   // human-readable fallback to name
++    std::string model = "Smart Speaker";
+     std::string mac_address;     // colon-separated, lowercase
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+@@ -6,2 +6,3 @@
+ #include <cctype>
++#include <cstdlib>
+ #include <exception>
+@@ -194,4 +195,9 @@
+-    if (cli.capture_alsa_device == "cmcc_mic" || cli.capture_alsa_device == "cmcc_array") {
++    if (const char* model = std::getenv("CMCC_MODEL"); model && *model) {
++        state.model = model;
++    }
++    if (const char* wifi_mac = std::getenv("CMCC_WIFI_MAC"); wifi_mac && *wifi_mac) {
++        state.mac_address = wifi_mac;
++    } else if (cli.capture_alsa_device == "cmcc_mic" || cli.capture_alsa_device == "cmcc_array") {
+         std::ifstream mac("/sys/class/net/wlan0/address");
+         std::getline(mac, state.mac_address);
+     }
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
+@@ -16,5 +16,5 @@
+             .name = state.friendly_name,
+-            .product_name = "Voice & Music Assistant",
+-            .manufacturer = "ThirdReality",
++            .product_name = state.model,
++            .manufacturer = "CMCC",
+             .software_version = state.version,
+             .mac_address = state.mac_address,
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+@@ -248,6 +248,5 @@
+-            resp.set_project_name("ThirdReality.Linux Voice Assistant (C++)");
++            resp.set_project_name("CMCC.Smart-Speaker");
+             resp.set_project_version(state_.version);
+             resp.set_esphome_version(state_.esphome_version);
+-            resp.set_manufacturer("ThirdReality");
+-            const char* model = std::getenv("CMCC_MODEL");
+-            resp.set_model(model && *model ? model : "Linux Voice Assistant");
++            resp.set_manufacturer("CMCC");
++            resp.set_model(state_.model);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
+@@ -67,4 +67,7 @@
+     opts.mac = state.mac_address;
+     opts.version = state.esphome_version;
++    opts.txt = {"mac=" + opts.mac, "version=" + opts.version,
++                "board=" + state.model, "platform=CMCC", "network=wifi",
++                "project_name=CMCC.Smart-Speaker", "project_version=" + state.version};
+     if (!mdns.Start(opts)) {
+         LVA_LOGW(kTag, "ESPHome mDNS registration failed");

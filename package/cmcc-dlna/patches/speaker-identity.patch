@@ -1,0 +1,24 @@
+--- a/src/upnp_renderer.c
++++ b/src/upnp_renderer.c
+@@ -89 +89 @@
+-        .serial_number          = "1",
++        .serial_number          = NULL,
+@@ -136 +136,11 @@
+-	render_device.friendly_name = friendly_name;
++	const char *model = getenv("CMCC_MODEL");
++	if (model && *model) {
++		render_device.manufacturer = "CMCC";
++		render_device.manufacturer_url = "";
++		render_device.model_name = model;
++		render_device.model_description = "Smart Speaker";
++		render_device.model_url = "";
++		/* The service uses the same WLAN address in the existing UDN. */
++		render_device.serial_number = getenv("CMCC_SERIAL");
++	}
++	render_device.friendly_name = friendly_name;
+--- a/src/upnp_device.c
++++ b/src/upnp_device.c
+@@ -639 +639,2 @@
+-	//add_value_element(doc,parent,"serialNumber", device_def->serial_number);
++	if (device_def->serial_number && *device_def->serial_number)
++		add_value_element(doc,parent,"serialNumber", device_def->serial_number);

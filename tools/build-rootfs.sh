@@ -6,6 +6,8 @@ board=${1:-cmcc-s1}
 case "$board" in cmcc-s1|cmcc-sl1|mini-s1) ;; *) exit 2 ;; esac
 config=$(echo "$board" | tr - _)_defconfig
 out=/build/$board
+# Buildroot passes BR2_JLEVEL separately to CMake sub-builds.
+export MAKEFLAGS="${MAKEFLAGS:-} BR2_JLEVEL=${JOBS:-8}"
 images=${CMCC_ROOTFS_IMAGES:-/project/out/$board/rootfs}
 mkdir -p /build "$images"
 if [ ! -d "$src" ]; then
@@ -24,6 +26,11 @@ if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.in
     cp /project/configs/$config "$out/$config.input"
 fi
 # Reapply downstream patches when reusing a Docker build volume.
+dlna_input=$(cat /project/package/cmcc-dlna/patches/series /project/package/cmcc-dlna/patches/*.patch | sha256sum)
+if [ "$dlna_input" != "$(cat "$out/dlna.input" 2>/dev/null || :)" ]; then
+    make -C "$out" cmcc-dlna-dirclean
+    printf '%s\n' "$dlna_input" > "$out/dlna.input"
+fi
 if [ "$board" != mini-s1 ]; then
     voice_input=$(cat /project/package/linux-voice-assistant-cpp/*.patch | sha256sum)
     if [ -d "$(echo "$out"/build/linux-voice-assistant-cpp-*)" ] && [ "$voice_input" != "$(cat "$out/voice.input" 2>/dev/null || :)" ]; then

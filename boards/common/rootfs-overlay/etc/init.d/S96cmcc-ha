@@ -29,6 +29,8 @@ start() {
         fi
     fi
     device_name=$(/opt/sl1-web/default-receiver-name)
+    CMCC_WIFI_MAC=$(/opt/sl1-web/default-receiver-name --mac || :)
+    export CMCC_WIFI_MAC
     prefs=/data/conf/preferences.json
     start-stop-daemon -S -q -b -m -p "$run/pulse.pid" -x "$pulse" \
         -O "$run/pulse.log" -- --system --daemonize=no --disable-shm \

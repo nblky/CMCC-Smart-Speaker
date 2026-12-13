@@ -15,3 +15,4 @@ speaker-handoff.patch
 preroll-seek.patch
 navigation-position.patch
 queue-owner.patch
+speaker-identity.patch

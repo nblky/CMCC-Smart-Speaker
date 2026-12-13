@@ -1,0 +1,90 @@
+--- a/drivers/bluetooth/btrtl.c
++++ b/drivers/bluetooth/btrtl.c
+@@ -8,2 +8,3 @@
+ #include <linux/module.h>
++#include <linux/etherdevice.h>
+ #include <linux/firmware.h>
+@@ -906,2 +907,74 @@
+
++/* RTL8723DS uses little-endian BD_ADDR in its volatile UART config. */
++static int cmcc_rtl8723ds_address(struct hci_dev *hdev,
++				 struct btrtl_device_info *rtl)
++{
++	static const u8 placeholder[] = { 0x87, 0x99, 0x23, 0x4c, 0xe0, 0x00 };
++	struct rtl_vendor_config *cfg = (void *)rtl->cfg_data;
++	struct rtl_vendor_config_entry *entry;
++	u8 *slot = NULL, addr[ETH_ALEN] = {};
++	int pos = sizeof(*cfg), attempt, i;
++	int extra = sizeof(*entry) + ETH_ALEN;
++
++	if (rtl->cfg_len < pos || le32_to_cpu(cfg->signature) != RTL_CONFIG_MAGIC ||
++	    le16_to_cpu(cfg->total_len) != rtl->cfg_len - pos)
++		return -EINVAL;
++	while (pos < rtl->cfg_len) {
++		if (rtl->cfg_len - pos < sizeof(*entry))
++			return -EINVAL;
++		entry = (void *)(rtl->cfg_data + pos);
++		pos += sizeof(*entry);
++		if (entry->len > rtl->cfg_len - pos)
++			return -EINVAL;
++		if (le16_to_cpu(entry->offset) == 0x44) {
++			if (slot || entry->len != ETH_ALEN)
++				return -EINVAL;
++			slot = entry->data;
++		}
++		pos += entry->len;
++	}
++	if (slot && memcmp(slot, placeholder, ETH_ALEN) &&
++	    memchr_inv(slot, 0, ETH_ALEN) && memchr_inv(slot, 0xff, ETH_ALEN))
++		return 0;
++
++	/* SDIO and UART probe independently. Use the permanent address even
++	 * if userspace later changes the interface address for provisioning.
++	 */
++	for (attempt = 0; attempt < 100; attempt++) {
++		struct net_device *wlan = dev_get_by_name(&init_net, "wlan0");
++
++		if (wlan) {
++			if (wlan->addr_len == ETH_ALEN)
++				memcpy(addr, wlan->perm_addr, ETH_ALEN);
++			dev_put(wlan);
++			if (is_valid_ether_addr(addr))
++				break;
++		}
++		msleep(20);
++	}
++	if (!is_valid_ether_addr(addr)) {
++		rtl_dev_err(hdev, "no permanent WLAN address for Bluetooth");
++		return -EADDRNOTAVAIL;
++	}
++	/* Locally assigned fallback. Do not assume the next factory MAC is ours. */
++	addr[0] ^= is_local_ether_addr(addr) ? 0x04 : 0x02;
++	if (!slot) {
++		if (rtl->cfg_len - sizeof(*cfg) + extra > U16_MAX)
++			return -EOVERFLOW;
++		cfg = kvrealloc(rtl->cfg_data, rtl->cfg_len + extra, GFP_KERNEL);
++		if (!cfg)
++			return -ENOMEM;
++		rtl->cfg_data = (u8 *)cfg;
++		entry = (void *)(rtl->cfg_data + rtl->cfg_len);
++		entry->offset = cpu_to_le16(0x44);
++		entry->len = ETH_ALEN;
++		slot = entry->data;
++		rtl->cfg_len += extra;
++		cfg->total_len = cpu_to_le16(rtl->cfg_len - sizeof(*cfg));
++	}
++	for (i = 0; i < ETH_ALEN; i++)
++		slot[i] = addr[ETH_ALEN - 1 - i];
++	return 0;
++}
++
+ static int btrtl_setup_rtl8723a(struct hci_dev *hdev,
+@@ -1238 +1311,7 @@
+-
++
++	if (hdev->bus == HCI_UART && !strcmp(btrtl_dev->ic_info->hw_info, "rtl8723ds")) {
++		ret = cmcc_rtl8723ds_address(hdev, btrtl_dev);
++		if (ret)
++			goto err_free;
++	}
++
