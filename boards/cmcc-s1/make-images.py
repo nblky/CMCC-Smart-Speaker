@@ -10,7 +10,9 @@ BOARD = Path(__file__).resolve().parent
 pack = runpy.run_path(str(BOARD / "post-image.py"))
 COMMON_CMDLINE = "console=ttyAML0,115200 earlycon panic=5"
 NAND_CMDLINE = COMMON_CMDLINE + " ubi.mtd=system,2048 root=ubi0:rootfs rootfstype=ubifs ro init=/sbin/init"
-RAM_CMDLINE = COMMON_CMDLINE + " rdinit=/init"
+# While the compressed archive is reserved, the default tmpfs limit on this
+# 256 MiB board is smaller than the full Buildroot filesystem.
+RAM_CMDLINE = COMMON_CMDLINE + " rdinit=/init rootfstype=ramfs"
 # Use a RAM window above the reserved secure-monitor area at 0x05000000.
 RAM_BOOT_ADDRESS = 0x06000000
 RAM_BOOT_LIMIT = 0x09000000

@@ -13,11 +13,15 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', type=Path)
 parser.add_argument('--thermal-test', action='store_true', help='Thermal trips and watchdog reset at up to 1200 MHz')
 parser.add_argument('--bl301-top', type=int, choices=BL301_TOPS, help='Match a compiled BL301 RAM profile')
-parser.add_argument('--audio-rootfs', type=Path, help='S1 Buildroot cpio for silent duplex and ADC checks')
+rootfs = parser.add_mutually_exclusive_group()
+rootfs.add_argument('--audio-rootfs', type=Path, help='S1 Buildroot cpio for silent duplex and ADC checks')
+rootfs.add_argument('--system-rootfs', type=Path, help='Boot the full S1 Buildroot cpio.xz with schedutil')
 parser.add_argument('--mhu-cpu', type=int, choices=range(4), help='Route both SCPI mailbox IRQs to this CPU')
 args = parser.parse_args()
-if args.audio_rootfs and (args.thermal_test or not args.bl301_top):
-    parser.error('Audio requires a BL301 profile without fault injection')
+if (args.audio_rootfs or args.system_rootfs) and (args.thermal_test or not args.bl301_top):
+    parser.error('Buildroot requires a BL301 profile without fault injection')
+if args.system_rootfs and args.mhu_cpu is not None:
+    parser.error('Buildroot uses the default mailbox IRQ affinity')
 here = args.output
 config = set((here / 'kernel/.config').read_text().splitlines())
 required = {
@@ -29,18 +33,22 @@ required = {
 if args.thermal_test:
     required.update({'CONFIG_THERMAL_EMULATION=y', 'CONFIG_CPU_FREQ_THERMAL=y',
                      'CONFIG_MESON_GXBB_WATCHDOG=y'})
+if args.system_rootfs:
+    required.update({'CONFIG_RD_XZ=y', 'CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y', 'CONFIG_CPU_FREQ_STAT=y',
+                     'CONFIG_CPU_FREQ_THERMAL=y', 'CONFIG_RTW88_8723DS=y', 'CONFIG_BT_HCIUART_RTL=y'})
 if required - config:
     parser.error(f'Missing RAM diagnostic kernel settings: {sorted(required - config)}')
 board = Path(__file__).resolve().parents[1]
-pack = runpy.run_path(str(board / 'post-image.py'))['android_boot_image']
-dtb = here / 'diag.dtb'
+images = runpy.run_path(str(board / 'make-images.py'))
+stem = 'buildroot' if args.system_rootfs else 'diag'
+dtb = here / f'{stem}.dtb'
 shutil.copyfile(here / 'kernel/meson-axg-cmcc-s1.dtb', dtb)
 # AXG shares the PMU overflow line across the cluster. The upstream per-core
 # IRQ map storms CPU0 when another core overflows. Use counting-only perf.
 for prop in ('interrupts', 'interrupt-affinity'):
     subprocess.run(['fdtput', '-d', dtb, '/arm-pmu', prop], check=True)
 # Reserve the shared ADC for SCP temperature sampling during the stress test.
-if not args.audio_rootfs:
+if not (args.audio_rootfs or args.system_rootfs):
     for node in ('/keys', '/soc/bus@ff800000/adc@9000'):
         subprocess.run(['fdtput', '-t', 's', dtb, node, 'status', 'disabled'], check=True)
 if args.bl301_top:
@@ -54,6 +62,39 @@ if args.bl301_top:
             parser.error('Unexpected S1 thermal cooling map')
         subprocess.run(['fdtput', '-t', 'u', dtb, node, 'cooling-device', cells[0],
                         str(low + extra), str(min(high + extra, 0xffffffff))], check=True)
+
+def pack(ramdisk, governor, name):
+    kernel = (here / 'kernel/Image.gz').read_bytes()
+    tree = dtb.read_bytes()
+    page = images['pack']['PAGE_SIZE']
+    size = page + sum((len(blob) + page - 1) // page * page for blob in (kernel, ramdisk, tree))
+    if size > images['RAM_BOOT_LIMIT'] - images['RAM_BOOT_ADDRESS']:
+        parser.error('RAM boot image exceeds its 48 MiB load window')
+    cmdline = images['RAM_CMDLINE'] + f' cpufreq.default_governor={governor}'
+    if args.mhu_cpu is not None:
+        cmdline += f' s1_mhu_cpu={args.mhu_cpu}'
+    if args.thermal_test:
+        cmdline += ' s1_thermal_test=1'
+    if args.bl301_top:
+        cmdline += f' s1_bl301_top={args.bl301_top}'
+    image = here / f'{stem}-ram.img'
+    images['pack']['android_boot_image'](image, kernel, ramdisk, tree, cmdline,
+                                        kernel_address=0x02000000, name=name)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    (here / f'{stem}-ram.sha256').write_text(digest + '\n')
+
+
+if args.system_rootfs:
+    ramdisk = args.system_rootfs.read_bytes()
+    if not ramdisk.startswith(b'\xfd7zXZ\0'):
+        parser.error('Expected a Buildroot cpio.xz archive')
+    files = subprocess.check_output(['bsdtar', '-tf', args.system_rootfs], text=True).splitlines()
+    for path in ('init', 'etc/init.d/S39cmcc-s1-usb', 'usr/bin/cmcc-web', 'usr/bin/linux-voice-assistant-cpp'):
+        if path not in files:
+            parser.error(f'S1 rootfs missing {path}')
+    pack(ramdisk, 'schedutil', b'S1-BUILDROOT')
+    raise SystemExit(0)
+
 archive = bytearray()
 
 
@@ -88,15 +129,4 @@ if args.audio_rootfs:
     archive.extend(subprocess.check_output([*command, '@' + str(args.audio_rootfs)]))
 ramdisk = gzip.compress(archive, mtime=0)
 (here / 'diag.cpio.gz').write_bytes(ramdisk)
-cmdline = 'console=ttyAML0,115200 earlycon panic=5 rdinit=/init cpufreq.default_governor=powersave'
-if args.mhu_cpu is not None:
-    cmdline += f' s1_mhu_cpu={args.mhu_cpu}'
-if args.thermal_test:
-    cmdline += ' s1_thermal_test=1'
-if args.bl301_top:
-    cmdline += f' s1_bl301_top={args.bl301_top}'
-pack(here / 'diag-ram.img', (here / 'kernel/Image.gz').read_bytes(), ramdisk,
-     dtb.read_bytes(), cmdline,
-     kernel_address=0x02000000, name=b'S1-DVFS-RAM')
-digest = hashlib.sha256((here / 'diag-ram.img').read_bytes()).hexdigest()
-(here / 'diag-ram.sha256').write_text(digest + '\n')
+pack(ramdisk, 'powersave', b'S1-DVFS-RAM')

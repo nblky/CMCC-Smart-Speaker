@@ -6,7 +6,7 @@ import re
 import sys
 import time
 
-from analyze import BL301_TOPS, POWER_CODES, PROFILES, check_stock, make_bl301, make_trial, trial_name
+from analyze import BL301_TOPS, POWER_CODES, PROFILES, bl301_profile, check_stock, make_bl301, make_trial, trial_name
 
 
 def checked(path, digest):
@@ -38,7 +38,29 @@ def wait_uart(s, marker, seconds, evidence=None):
     raise TimeoutError(f'UART waiting for {marker!r}, tail {pending[-80:]!r}')
 
 
-def enter_uboot(s):
+def shell(s, command, seconds=5):
+    s.write(command + b'\r')
+    end = time.monotonic() + seconds
+    response = bytearray()
+    while time.monotonic() < end:
+        response.extend(s.read(s.in_waiting or 1))
+        if response.endswith(b'# '):
+            return bytes(response).replace(b'\r', b'').splitlines()[1:-1]
+    raise TimeoutError(f'No shell prompt after {command!r}')
+
+
+def radio_addresses(s):
+    wifi = shell(s, b'cat /sys/class/net/wlan0/address')
+    if wifi != [args.mac.encode()]:
+        raise RuntimeError('Unexpected WLAN address')
+    output = shell(s, b'bluetoothctl show | head -1')
+    match = re.match(rb'Controller ((?:[0-9a-f]{2}:){5}[0-9a-f]{2})\b', b'\n'.join(output), re.I)
+    if not match or match[1].lower() == wifi[0]:
+        raise RuntimeError('Missing or duplicate Bluetooth address')
+    return wifi[0] + b',' + match[1].lower()
+
+
+def enter_uboot(s, image):
     s.write(b'\r')
     time.sleep(.5)
     prompt = s.read(s.in_waiting)
@@ -47,14 +69,49 @@ def enter_uboot(s):
         wait_uart(s, b'# ', 5)
     elif not prompt.rstrip().endswith(b'#'):
         raise RuntimeError('Linux serial prompt unavailable')
-    s.write(b'cat /sys/class/net/wlan0/address\r')
-    wait_uart(s, args.mac.encode(), 4)
+    if args.buildroot:
+        # The Android v0 payload checksum excludes this command-line field.
+        cmdline = image[64:576].rstrip(b'\0') + b' s1_ram_radio=' + radio_addresses(s)
+        if len(cmdline) >= 512:
+            raise ValueError('Boot arguments exceed the Android header')
+        image = image[:64] + cmdline.ljust(512, b'\0') + image[576:]
+    else:
+        s.write(b'cat /sys/class/net/wlan0/address\r')
+        wait_uart(s, args.mac.encode(), 4)
     s.write(b'sync\r')
     time.sleep(.5)
     s.write(b'reboot\r')
     wait_uart(s, b'stop autoboot', 40)
     s.write(b' ')
     wait_uart(s, b'axg_s420_v1#', 6)
+    return image
+
+
+def check_buildroot(s, image):
+    wait_uart(s, b'CMCC-S1 Buildroot', 60)
+    wait_uart(s, b' login:', 8)
+    s.write(b'root\r')
+    wait_uart(s, b'# ', 5)
+    if b' s1_ram_radio=' + radio_addresses(s) not in image[64:576]:
+        raise RuntimeError('Radio identity changed during RAM boot')
+    if shell(s, b'ls -d /sys/class/mtd/mtd[0-9]* 2>/dev/null'):
+        raise RuntimeError('Unexpected MTD device in RAM system')
+    shell(s, b'cd /sys/devices/system/cpu/cpufreq/policy0')
+    rates = [int(value) for value in b' '.join(shell(s, b'cat scaling_available_frequencies')).split()]
+    if sorted(rates) != [mhz * 1000 for mhz, _ in bl301_profile(args.mhz)]:
+        raise RuntimeError(f'Unexpected Buildroot clocks: {rates}')
+    if shell(s, b'cat scaling_governor') != [b'schedutil']:
+        raise RuntimeError('Expected schedutil governor')
+    temp = int(shell(s, b'cat /sys/class/thermal/thermal_zone0/temp')[0])
+    if not 0 < temp < 70000:
+        raise RuntimeError(f'Unexpected initial temperature: {temp}')
+    irqs = shell(s, b'grep platform_mhu_link /proc/interrupts')
+    if len(irqs) != 2 or any(line.split()[2:5] != [b'0'] * 3 for line in irqs):
+        raise RuntimeError(f'Unexpected mailbox delivery: {irqs}')
+    shell(s, b'cd /')
+    print('Buildroot RAM ready, schedutil kHz:', rates, 'temperature mC:', temp)
+    for line in irqs:
+        print(line.decode())
 
 
 def connect(seconds):
@@ -167,6 +224,9 @@ def upload(s, image, dtb, early):
         print('USB bootm:', error)
     finally:
         soc.disposeDevice()
+    if args.buildroot:
+        check_buildroot(s, image)
+        return
     expected = 1200 if args.action == 'baseline' else args.mhz
     evidence = []
     banner = wait_uart(s, b'DVFS RAM ONLY', 25)
@@ -211,6 +271,7 @@ if __name__ == '__main__':
     parser.add_argument('action', choices=['baseline', 'trial', 'check'])
     parser.add_argument('--mhz', type=int, default=1296, choices=[1200, *PROFILES])
     parser.add_argument('--bl301', action='store_true', help='Load the matched compiled BL301 RAM profile')
+    parser.add_argument('--buildroot', action='store_true', help='Boot the full RAM system and leave it running')
     parser.add_argument('--mv', type=int, default=1050, choices=POWER_CODES)
     parser.add_argument('--stock-dir', type=Path, required=True)
     parser.add_argument('--hostlib', type=Path, required=True, help='AXG BL2 parameters and Python USB modules')
@@ -219,6 +280,8 @@ if __name__ == '__main__':
     parser.add_argument('--mac', type=str.lower, help='expected wlan0 MAC address')
     parser.add_argument('--usb', help='USB bus and physical path, e.g. 2:1.2')
     args = parser.parse_args()
+    if args.buildroot and not args.bl301:
+        parser.error('Buildroot requires --bl301')
     out = args.output
     bl2 = checked(args.stock_dir / 'u-boot.bin.usb.bl2', '251c0f9b0212c5acc07b7d2700dc14ed0e6a6a3e910cce491cb065f96dfc0bf1')
     ddr_init = checked(args.hostlib / 'usbbl2runpara_ddrinit.bin', '683421dc5900f8b6b10105f2a6d541fa35eab1d58555b7478ebadbec0948e850')
@@ -237,9 +300,10 @@ if __name__ == '__main__':
         else:
             tpl = make_trial(stock, args.mhz, args.mv)
         checked(out / trial_name(args.mhz, args.mv, args.bl301), sha256(tpl).hexdigest())
-    image = checked(out / 'diag-ram.img', (out / 'diag-ram.sha256').read_text().strip())
-    dtb = (out / 'diag.dtb').read_bytes()
-    if not 0 < len(image) <= 0x3000000 or not image.startswith(b'ANDROID!') or image[48:59] != b'S1-DVFS-RAM':
+    stem, name = ('buildroot', b'S1-BUILDROOT') if args.buildroot else ('diag', b'S1-DVFS-RAM')
+    image = checked(out / f'{stem}-ram.img', (out / f'{stem}-ram.sha256').read_text().strip())
+    dtb = (out / f'{stem}.dtb').read_bytes()
+    if not 0 < len(image) <= 0x3000000 or not image.startswith(b'ANDROID!') or image[48:64].rstrip(b'\0') != name:
         parser.error('Invalid diagnostic image')
     if not 0 < len(dtb) <= 0x40000 or b'cmcc,cmcc-s1\0' not in dtb or dtb not in image:
         parser.error('Expected the S1 device tree embedded in the diagnostic image')
@@ -277,7 +341,7 @@ if __name__ == '__main__':
     if usb.core.find(backend=backend, idVendor=0x1b8e, idProduct=0xc003) is not None:
         parser.error('Another Amlogic USB boot session is active')
     with serial.Serial(args.port, 115200, timeout=.1, exclusive=True) as s:
-        enter_uboot(s)
+        image = enter_uboot(s, image)
         if args.action == 'baseline':
             s.write(b'update 30000 30000\r')
             wait_uart(s, b'InUsbBurn', 8)

@@ -27,6 +27,7 @@ tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
 if [ "${1:-}" = dvfs-ram ]; then
     release=/diag/kernel
+    cp "$board/dvfs/ram-radio.c" drivers/firmware/cmcc-factory.c
     patch -p1 < "$board/dvfs/scpi-trace.patch"
     patch -p1 < "$board/dvfs/thermal-test.patch"
     cp "$board/dvfs/pwm.c" drivers/cpufreq/s1-pwm.c
