@@ -7,15 +7,14 @@
 +#include <linux/cpufreq.h>
  #include <linux/hwmon.h>
 +#include <linux/jiffies.h>
-+#include <linux/mutex.h>
++#include <linux/cmcc-s1-saradc.h>
  #include <linux/module.h>
  #include <linux/of.h>
  #include <linux/platform_device.h>
-@@ -30,6 +33,12 @@
+@@ -30,6 +33,11 @@
  };
  
  struct scpi_sensors {
-+	struct mutex read_lock;
 +	struct cpufreq_policy *policy;
 +	struct freq_qos_request fault_cap;
 +	unsigned long next_sample;
@@ -24,7 +23,7 @@
  	struct scpi_ops *scpi_ops;
  	struct sensor_data *data;
  	struct list_head thermal_zones;
-@@ -62,6 +71,45 @@
+@@ -62,6 +70,45 @@
  	}
  }
  
@@ -70,11 +69,11 @@
  static int scpi_read_temp(struct thermal_zone_device *tz, int *temp)
  {
  	struct scpi_thermal_zone *zone = thermal_zone_device_priv(tz);
-@@ -71,7 +119,12 @@
+@@ -71,7 +118,12 @@
  	u64 value;
  	int ret;
  
-+	guard(mutex)(&scpi_sensors->read_lock);
++	guard(mutex)(&cmcc_s1_saradc_lock);
  	ret = scpi_ops->sensor_get_value(sensor->info.sensor_id, &value);
 +	if (scpi_sensors->policy)
 +		/* Validate the raw reading before converting to millidegrees. */
@@ -83,20 +82,25 @@
  	if (ret)
  		return ret;
  
-@@ -93,6 +146,8 @@
+@@ -93,9 +145,14 @@
  
  	sensor = container_of(attr, struct sensor_data, dev_attr_input);
  
-+	/* hwmon and thermal readers share the same legacy SCPI mailbox. */
-+	guard(mutex)(&scpi_sensors->read_lock);
++	guard(mutex)(&cmcc_s1_saradc_lock);
  	ret = scpi_ops->sensor_get_value(sensor->info.sensor_id, &value);
  	if (ret)
  		return ret;
-@@ -169,6 +224,22 @@
++	/* Never expose the firmware error sentinel as a temperature. */
++	if (scpi_sensors->policy && sensor->info.class == TEMPERATURE &&
++	    (!value || value > 150 * sensor->scale))
++		return -EIO;
+ 
+ 	scpi_scale_reading(&value, sensor);
+ 
+@@ -169,6 +226,21 @@
  		return -ENOMEM;
  
  	scpi_sensors->scpi_ops = scpi_ops;
-+	mutex_init(&scpi_sensors->read_lock);
 +	if (of_machine_is_compatible("cmcc,cmcc-s1")) {
 +		scpi_sensors->policy = cpufreq_cpu_get(0);
 +		if (!scpi_sensors->policy)
@@ -115,7 +119,7 @@
  
  	scale = of_device_get_match_data(&pdev->dev);
  	if (!scale) {
-@@ -285,6 +356,9 @@
+@@ -285,6 +357,9 @@
  		 * any thermal zones or if the thermal subsystem is
  		 * not configured.
  		 */
@@ -125,3 +129,45 @@
  		if (IS_ERR(z))
  			devm_kfree(dev, zone);
  	}
+--- /dev/null
++++ b/include/linux/cmcc-s1-saradc.h
+@@ -0,0 +1,12 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef _LINUX_CMCC_S1_SARADC_H
++#define _LINUX_CMCC_S1_SARADC_H
++#include <linux/mutex.h>
++
++/* Both drivers are built in on S1. BL30 can return U32_MAX when a
++ * temperature request overlaps the kernel's SAR ADC busy window.
++ * Serialize the entire firmware round trip with Linux ADC conversions.
++ */
++extern struct mutex cmcc_s1_saradc_lock;
++
++#endif
+--- a/drivers/iio/adc/meson_saradc.c
++++ b/drivers/iio/adc/meson_saradc.c
+@@ -8,6 +8,7 @@
+ #include <linux/bitfield.h>
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
++#include <linux/cmcc-s1-saradc.h>
+ #include <linux/delay.h>
+ #include <linux/io.h>
+ #include <linux/iio/iio.h>
+@@ -635,6 +636,8 @@
+ 	}
+ }
+ 
++DEFINE_MUTEX(cmcc_s1_saradc_lock);
++
+ static int meson_sar_adc_get_sample(struct iio_dev *indio_dev,
+ 				    const struct iio_chan_spec *chan,
+ 				    enum meson_sar_adc_avg_mode avg_mode,
+@@ -648,6 +651,7 @@
+ 	if (chan->type == IIO_TEMP && !priv->temperature_sensor_calibrated)
+ 		return -ENOTSUPP;
+ 
++	guard(mutex)(&cmcc_s1_saradc_lock);
+ 	ret = meson_sar_adc_lock(indio_dev);
+ 	if (ret)
+ 		return ret;
