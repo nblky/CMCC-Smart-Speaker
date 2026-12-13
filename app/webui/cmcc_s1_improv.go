@@ -30,7 +30,6 @@ const (
 	improvWiFiCommand  byte = 1
 	improvCapabilities byte = 0
 	improvMaxPacket         = 3 + 2 + 32 + 64
-	improvWindow            = 2 * time.Minute
 )
 
 var s1Improv struct {
@@ -50,8 +49,6 @@ type improvSession struct {
 	objects    improvObjects
 	state      byte
 	closed     bool
-	timeout    *time.Timer
-	deadline   time.Time
 	packet     improvPacket
 	appReady   bool
 	advertised bool
@@ -217,9 +214,6 @@ func startS1Improv() error {
 	}
 	s1Improv.active = s
 	s1Improv.advertising.Store(true)
-	s.Lock()
-	s.armTimeout()
-	s.Unlock()
 	log.Printf("%s Improv BLE authorization window opened", model)
 	return nil
 }
@@ -319,9 +313,6 @@ func (s *improvSession) close() {
 	s.Lock()
 	s.closed = true
 	s.packet.clear()
-	if s.timeout != nil {
-		s.timeout.Stop()
-	}
 	s.Unlock()
 	s.unregister()
 	s1Improv.active = nil
@@ -335,24 +326,6 @@ func stopS1Improv() {
 	if active != nil {
 		active.close()
 	}
-}
-
-func (s *improvSession) armTimeout() {
-	if s.timeout != nil {
-		s.timeout.Stop()
-	}
-	s.deadline = time.Now().Add(improvWindow)
-	s.timeout = time.AfterFunc(improvWindow, func() {
-		s.Lock()
-		expired := !s.closed && s.state == improvAuthorized && !time.Now().Before(s.deadline)
-		if expired {
-			s.closed = true
-		}
-		s.Unlock()
-		if expired {
-			s.close()
-		}
-	})
 }
 
 func (s *improvSession) setProperty(path dbus.ObjectPath, iface, name string, data any) {
@@ -394,9 +367,6 @@ func (s *improvSession) receive(peer dbus.ObjectPath, offset int, data []byte) {
 				s.setValue(2, []byte{3})
 				return
 			}
-			if s.timeout != nil {
-				s.timeout.Stop()
-			}
 			s.setState(improvProvisioning)
 			go s.provision(ssid, password)
 		default:
@@ -416,7 +386,6 @@ func (s *improvSession) provision(ssid, password string) {
 	if err != nil {
 		s.setValue(2, []byte{3})
 		s.setState(improvAuthorized)
-		s.armTimeout()
 		playS1Prompt("net_failed")
 		return
 	}

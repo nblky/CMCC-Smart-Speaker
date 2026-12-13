@@ -84,7 +84,7 @@ DLNA 版保存在 `out/cmcc-s1/dlna/`。通过 USB ECM 实测 SSDP 发现、WAV�
 
 ## CMCC-S1 手机配网
 
-开启音箱蓝牙，长按电话键 6 秒并松开。音箱会开启配网热点并广播 Improv via BLE，BLE 授权窗口为两分钟。在 Home Assistant 手机 App 中允许蓝牙权限，打开「设置 → 设备与服务」，在发现列表中选择对应的 Improv via BLE 设备并提交 2.4 GHz Wi-Fi 名称和密码。配网成功后，在同一页面添加 ESPHome 语音设备。 [Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
+长按电话键 6 秒并松开。音箱会开启配网热点并广播 Improv via BLE，两者共用 10 分钟配网窗口。再次长按电话键可重新计时。在 Home Assistant 手机 App 中允许蓝牙权限，打开「设置 → 设备与服务」，在发现列表中选择对应的 Improv via BLE 设备并提交 2.4 GHz Wi-Fi 名称和密码。配网成功后，在同一页面添加 ESPHome 语音设备。 [Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
 
 也可连接 `S1-Souds-XXXX` 热点后打开 `http://192.168.76.1/`。两种入口使用同一套 Wi-Fi 配置和连接结果。
 

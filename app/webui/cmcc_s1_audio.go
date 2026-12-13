@@ -323,7 +323,7 @@ func startS1Audio() {
 	loadS1Ring()
 	loadS1SoundSettings()
 	startS1Prompts("/usr/share/cmcc-s1/sounds")
-	if !s1Ring.bootAt.IsZero() {
+	if !s1Ring.bootAt.IsZero() || exists(setupReady) {
 		go provisionS1AtBoot()
 	}
 	go listenS1Volume()

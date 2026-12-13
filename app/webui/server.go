@@ -890,6 +890,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 				time.Sleep(time.Second)
 				if err := switchWifi(in.Name, in.Password); err != nil {
 					log.Print("hotspot Wi-Fi join failed")
+				} else {
+					stopS1Improv()
 				}
 			}()
 			return

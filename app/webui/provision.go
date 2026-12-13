@@ -31,13 +31,22 @@ var s1Provision struct {
 }
 
 func provisionS1AtBoot() {
-	// hostapd survives a Web service restart. Keep its original deadline.
+	// hostapd survives a Web service restart, but the BlueZ registration
+	// belongs to the old D-Bus connection. Restore it only for the time left.
 	radioMu.Lock()
 	if info, err := os.Stat(setupReady); err == nil {
-		if s1Provision.deadline == nil {
-			armProvisionTimeout(min(setupWindow, time.Until(info.ModTime().Add(setupWindow))))
+		defer radioMu.Unlock()
+		if s1Provision.deadline != nil || s1Provision.manual {
+			return
 		}
-		radioMu.Unlock()
+		remaining := min(setupWindow, time.Until(info.ModTime().Add(setupWindow)))
+		armProvisionTimeout(remaining)
+		if remaining <= 0 {
+			return
+		}
+		if err := startS1Improv(); err != nil {
+			log.Printf("restore Improv BLE: %v", err)
+		}
 		return
 	}
 	radioMu.Unlock()
@@ -140,6 +149,11 @@ func stopProvisioning() error {
 
 func openProvisioning() error {
 	if exists(setupReady) {
+		now := time.Now()
+		if err := os.Chtimes(setupReady, now, now); err != nil {
+			return err
+		}
+		armProvisionTimeout(setupWindow)
 		return startS1Improv()
 	}
 	if wlanSwitchPath() != "" {
@@ -150,10 +164,12 @@ func openProvisioning() error {
 	networks, _ := scanWifi()
 	_, apErr := command(15, boardSetupProgram(), "start")
 	bleErr := startS1Improv()
+	if apErr != nil && bleErr != nil {
+		return errors.Join(apErr, bleErr)
+	}
+	// One deadline owns both transports, including BLE-only fallback.
+	armProvisionTimeout(setupWindow)
 	if apErr != nil {
-		if bleErr != nil {
-			return errors.Join(apErr, bleErr)
-		}
 		log.Printf("S1 setup AP: %v", apErr)
 		playS1Prompt("net_config_mode")
 		return nil
@@ -165,7 +181,6 @@ func openProvisioning() error {
 	s1Provision.networks = networks
 	s1Provision.result = ""
 	s1Provision.Unlock()
-	armProvisionTimeout(setupWindow)
 	playS1Prompt("net_config_mode")
 	return nil
 }
