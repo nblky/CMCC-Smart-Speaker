@@ -25,7 +25,11 @@ import (
 
 const miniInstallerMode = "cmcc_mini_s1_installer=1"
 const miniStockLoaderSize = 1 << 20
-const miniStockLoader = "b9259db7cf38ac26d88f95c67d285a73c14e626e48dfabcba2fb2498c1a5d709"
+const miniStockLoaderMarch2019 = "b9259db7cf38ac26d88f95c67d285a73c14e626e48dfabcba2fb2498c1a5d709"
+
+// The May build uses the same partition offsets and SPL boot selection.
+// Its "recoverry" partition name matches the SPL's four-byte "reco" lookup.
+const miniStockLoaderMay2019 = "06fd66e80644ce2665126e2af87b78e3a58e7ffb3f59273c7af6a985653362b5"
 const miniInstallerRecovery = "/etc/minis1-recovery.uImage"
 
 type installerPartition struct {
@@ -74,8 +78,13 @@ func readMiniInstallerBootloader(part installerPartition) ([]byte, error) {
 	return data, nil
 }
 
+func supportedMiniInstallerBootloader(uboot installerPartition, hash string) bool {
+	return uboot.usable == miniStockLoaderSize &&
+		(hash == miniStockLoaderMarch2019 || hash == miniStockLoaderMay2019)
+}
+
 func miniInstallerBootSelection(uboot installerPartition, bootloaderHash string) error {
-	if uboot.usable != miniStockLoaderSize || bootloaderHash != miniStockLoader {
+	if !supportedMiniInstallerBootloader(uboot, bootloaderHash) {
 		return errors.New("unrecognized MINI-S1 factory bootloader")
 	}
 	requested, err := s1upgrade.MiniS1RecoveryRequested()

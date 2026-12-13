@@ -2,6 +2,8 @@
 
 适用于 Windows 11 x64 或 ARM64，及使用 X1830、`miniS1-box-v2` 主板和已知原厂 U‑Boot 的 MINI‑S1。ZIP 内含签名固件、配套 Recovery、Python 和 libusb。
 
+支持已核对的 U‑Boot 2013.07 原厂构建，日期分别为 2019 年 3 月 5 日和 2019 年 5 月 9 日。两份构建共用首刷包，通过完整分区的 SHA‑256 识别。
+
 1. 解压整个 ZIP，双击 `Flash.cmd`。首次连接时，按窗口提示完全断电，用已验证的 Micro‑USB ID 接 GND 接法重新上电，进入 BootROM。
 2. 首次使用时，用 Zadig 的「Options → List All Devices」找到 USB ID 为 `A108:C309` 的设备，选择 `WinUSB` 并安装。驱动安装需要管理员权限。返回刷机窗口按 Enter，工具会显示 RAM 镜像上传和回读的进度。 [Zadig 官网](https://zadig.akeo.ie/)
 3. 音箱进入 RAM 安装环境后，Windows 会识别 USB NCM 网卡。虚拟机弹出 USB 设备选择时，把重新枚举的 MINI‑S1 接到运行刷机工具的同一台 Windows 虚拟机。想先核对型号和 NAND，可在命令行运行 `Flash.cmd --check`。
@@ -16,7 +18,7 @@ RAM 安装环境与配套 Recovery 通过 USB DHCP 分配 `192.168.78.2`。若 W
 
 ## 构建
 
-先构建签名固件，然后在仓库根目录运行下列命令。打包机使用 Python 3、LLVM 和可读取 7z 的 bsdtar。
+先构建签名固件，然后在仓库根目录运行下列命令。打包机使用 Python 3、LLVM 和可读取 7z 的 bsdtar。DDR 加载器从 2019 年 3 月 5 日的原厂备份生成，已在两份构建对应的设备上启动 RAM 环境。
 
 ```sh
 make BOARD=mini-s1 web-upgrade

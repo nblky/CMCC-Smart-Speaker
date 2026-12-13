@@ -11,6 +11,17 @@ import (
 	"testing"
 )
 
+func TestMiniS1SupportedFactoryBootloaders(t *testing.T) {
+	for _, hash := range []string{miniStockLoaderMarch2019, miniStockLoaderMay2019} {
+		if !supportedMiniInstallerBootloader(installerPartition{usable: miniStockLoaderSize}, hash) {
+			t.Fatalf("rejected known U-Boot %s", hash)
+		}
+		if supportedMiniInstallerBootloader(installerPartition{usable: miniStockLoaderSize - 131072}, hash) {
+			t.Fatalf("accepted U-Boot %s with a bad eraseblock", hash)
+		}
+	}
+}
+
 func TestMiniS1UnknownBootloaderDiagnostic(t *testing.T) {
 	data := bytes.Repeat([]byte{0xff}, miniStockLoaderSize)
 	sum := sha256.Sum256(data)
@@ -19,9 +30,6 @@ func TestMiniS1UnknownBootloaderDiagnostic(t *testing.T) {
 	preflight := miniInstallerBootSelection(installerPartition{usable: miniStockLoaderSize}, digest)
 	if preflight == nil || preflight.Error() != "unrecognized MINI-S1 factory bootloader" {
 		t.Fatal("unrecognized U-Boot passed preflight")
-	}
-	if err := miniInstallerBootSelection(parts["uboot"], miniStockLoader); err == nil || err.Error() != preflight.Error() {
-		t.Fatal("U-Boot with a bad eraseblock passed preflight")
 	}
 	handler := miniS1InstallerHandler(parts, nil, preflight, data)
 	call := func(method, path, peer string) *httptest.ResponseRecorder {
