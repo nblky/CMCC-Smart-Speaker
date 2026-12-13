@@ -214,7 +214,7 @@ func state() map[string]any {
 		s1Array.Unlock()
 	}
 	return map[string]any{"model": model, "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
-		"setupAP": read(setupReady), "setupBLE": s1Improv.advertising.Load(),
+		"setupAP": read(setupReady), "setupBLE": s1Improv.advertising.Load(), "music": currentMusic(),
 		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/sl1-bt/ready"),
 		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": aec, "calibrated": calibrated,
 		"ringLights": ringLights, "songs": tracks, "used": used, "quota": quota, "settingsPersistent": configDir != runtimeDir, "ringRGB": rgb, "audio": audio, "speakerEQ": speakerEQ, "userEQ": currentUserEQ()}
@@ -551,6 +551,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if action != "login" && !session(r) {
 		fail(w, 401, "login required")
+		return
+	}
+	if name, ok := strings.CutPrefix(action, "music/"); ok {
+		serveMusic(w, r, name)
 		return
 	}
 	if action == "security" && sharedSecurityBoard() {

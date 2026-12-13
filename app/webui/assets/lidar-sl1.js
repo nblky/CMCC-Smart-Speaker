@@ -33,6 +33,7 @@ function snapshot() {
   return cachedState;
 }
 function playerState(s) {
+  if (s.music?.source) return { duration: 0, ...s.music };
   const p = s.panel,
     song = s.songs.find((song) => song.ID === p?.track);
   return {
@@ -297,6 +298,9 @@ api = async function (query, post) {
   const params = new URLSearchParams(query),
     [key, value] = params.entries().next().value;
   if (post) expires = 0;
+  if (player.source && ["prev", "next", "pause", "resume", "stop", "seek"].includes(key)) {
+    return boardRequest("music/control", {action: key, offset: Math.floor(Number(value))});
+  }
   switch (key) {
     case "setup":
       return boardRequest("session");
@@ -2410,7 +2414,7 @@ renderTransport = function() {
   const dlna = boardRemote?.[0] === "dlna" ? boardRemote[1] : null;
   for (const [id, available] of [["prev", dlna?.canPrevious], ["next", dlna?.canNext]]) {
     const button = $("np-" + id);
-    const canSkip = dlna ? !!available : !!boardRemote || songs.length > 1;
+    const canSkip = dlna ? !!available : !!boardRemote || (player.source ? player.count > 1 : songs.length > 1);
     button.disabled = locked || !canSkip;
     button.title = dlna && !canSkip ? t("sl1.no-" + id) : t("pl." + id);
   }
@@ -2460,4 +2464,5 @@ overviewControls.addEventListener("click", async (event) => {
   }
 }, true);
 
+initNetworkMusic();
 start();

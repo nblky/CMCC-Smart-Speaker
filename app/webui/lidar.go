@@ -30,6 +30,12 @@ var speakerEQStyle string
 //go:embed assets/overview-player.css
 var overviewPlayerStyle string
 
+//go:embed assets/music.css
+var musicStyle string
+
+//go:embed assets/music.js
+var musicScript string
+
 var lidarPages = func() map[string]string {
 	scripts := regexp.MustCompile("(?s)<script>(.*?)</script>")
 	s := scripts.FindAllStringSubmatch(lidarSource, -1)
@@ -37,8 +43,8 @@ var lidarPages = func() map[string]string {
 		panic("unexpected lidar frontend")
 	}
 	page := strings.Replace(lidarSource, s[0][0], `<script src="/lidar-head.js"></script>`, 1)
-	page = strings.Replace(page, s[1][0], `<script src="/lidar.js"></script><script src="/lidar-sl1.js"></script>`, 1)
-	page = strings.Replace(page, "</style>", speakerEQStyle+"\n"+overviewPlayerStyle+"\n</style>", 1)
+	page = strings.Replace(page, s[1][0], `<script src="/lidar.js"></script><script src="/music.js"></script><script src="/lidar-sl1.js"></script>`, 1)
+	page = strings.Replace(page, "</style>", speakerEQStyle+"\n"+overviewPlayerStyle+"\n"+musicStyle+"\n</style>", 1)
 	page = strings.ReplaceAll(page, `<title>Echo Plus</title>`, `<title>`+model+`</title>`)
 	page = strings.ReplaceAll(page, `<h2 class="grad">lidar</h2>`, `<h2 class="grad">`+model+`</h2>`)
 	page = strings.ReplaceAll(page, "169.254.7.2", usbAddress)
@@ -72,7 +78,7 @@ var lidarPages = func() map[string]string {
 		// The six-microphone array uses the calibrated front as zero.
 		js = strings.Replace(js, "const a = (deg - 210) * Math.PI / 180;", "const a = deg * Math.PI / 180;", 1)
 	}
-	return map[string]string{"/": page, "/lidar-head.js": head, "/lidar.js": js}
+	return map[string]string{"/": page, "/lidar-head.js": head, "/lidar.js": js, "/music.js": musicScript}
 }()
 
 func serveLidar(w http.ResponseWriter, r *http.Request) bool {

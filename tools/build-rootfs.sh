@@ -46,6 +46,12 @@ fi
 if [ -d "$out/build/cmcc-factory-wake-1" ] && ! cmp -s /project/app/factory-wake/listen.c "$out/build/cmcc-factory-wake-1/listen.c"; then
     make -C "$out" cmcc-factory-wake-dirclean
 fi
+# Buildroot keeps the previous FFmpeg configuration across defconfig changes.
+codec_input=$(grep '^BR2_PACKAGE_FFMPEG_' "$out/.config" | sha256sum)
+if [ "$codec_input" != "$(cat "$out/ffmpeg.input" 2>/dev/null || :)" ]; then
+    make -C "$out" ffmpeg-dirclean
+    printf '%s\n' "$codec_input" > "$out/ffmpeg.input"
+fi
 if [ -d "$out/build/cmcc-web-1" ]; then
     make -C "$out" -j "${JOBS:-9}" BR2_DL_DIR=/downloads cmcc-web-rebuild
 fi

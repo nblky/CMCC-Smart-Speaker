@@ -464,8 +464,17 @@ func followSpeakerLights() {
 }
 
 func toggleReceiverPlayback() {
+	local := currentMusic()
+	if local.State == "playing" || local.State == "loading" {
+		_ = controlMusic("pause", 0)
+		return
+	}
 	states := mediaStatus()
 	for _, status := range []struct{ state, action string }{{"playing", "Pause"}, {"paused", "Play"}} {
+		if status.state == "paused" && local.State == "paused" {
+			_ = controlMusic("resume", 0)
+			return
+		}
 		for _, name := range []string{"airplay", "dlna", "bluetooth"} {
 			if states[name].State == status.state {
 				if err := remotePlayback(name, status.action); err != nil {

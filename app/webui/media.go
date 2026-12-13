@@ -28,6 +28,7 @@ func followS1ReceiverPlayback() {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for range ticker.C {
+		sampled := time.Now()
 		dlna := make(chan bool, 1)
 		go func() {
 			state, err := transportCall("GetTransportInfo")
@@ -48,6 +49,7 @@ func followS1ReceiverPlayback() {
 			cancel()
 		}
 		active := <-dlna || airplay || bluetooth
+		active = followMusicFocus(sampled, active) || active
 		if !active && model == "CMCC-SL1" {
 			raw, err := panel("state")
 			var local struct {
