@@ -13,8 +13,11 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', type=Path)
 parser.add_argument('--thermal-test', action='store_true', help='Thermal trips and watchdog reset at up to 1200 MHz')
 parser.add_argument('--bl301-top', type=int, choices=BL301_TOPS, help='Match a compiled BL301 RAM profile')
+parser.add_argument('--audio-rootfs', type=Path, help='S1 Buildroot cpio for silent duplex and ADC checks')
 parser.add_argument('--mhu-cpu', type=int, choices=range(4), help='Route both SCPI mailbox IRQs to this CPU')
 args = parser.parse_args()
+if args.audio_rootfs and (args.thermal_test or not args.bl301_top):
+    parser.error('Audio requires a BL301 profile without fault injection')
 here = args.output
 config = set((here / 'kernel/.config').read_text().splitlines())
 required = {
@@ -33,8 +36,9 @@ pack = runpy.run_path(str(board / 'post-image.py'))['android_boot_image']
 dtb = here / 'diag.dtb'
 shutil.copyfile(here / 'kernel/meson-axg-cmcc-s1.dtb', dtb)
 # Reserve the shared ADC for SCP temperature sampling during the stress test.
-for node in ('/keys', '/soc/bus@ff800000/adc@9000'):
-    subprocess.run(['fdtput', '-t', 's', dtb, node, 'status', 'disabled'], check=True)
+if not args.audio_rootfs:
+    for node in ('/keys', '/soc/bus@ff800000/adc@9000'):
+        subprocess.run(['fdtput', '-t', 's', dtb, node, 'status', 'disabled'], check=True)
 if args.bl301_top:
     # Cooling state zero denotes the highest OPP. Keep the stock 1000/500 MHz
     # trip targets when appending faster rates, including during fault tests.
@@ -61,8 +65,23 @@ def entry(name, mode, data=b'', major=0, minor=0):
 entry('dev', 0o040755)
 entry('dev/console', 0o020600, major=5, minor=1)
 entry('init', 0o100755, (here / 'init').read_bytes())
+if args.audio_rootfs:
+    for directory in ['bin', 'lib', 'etc', 'etc/init.d', 'usr', 'usr/bin', 'usr/lib',
+                      'usr/lib/alsa-lib', 'usr/share', 'usr/share/alsa', 'tmp', 'run']:
+        entry(directory, 0o040755)
+    entry('audio.sh', 0o100755, (board / 'dvfs/audio.sh').read_bytes())
 entry('TRAILER!!!', 0)
 archive.extend(bytes(-len(archive) % 512))
+if args.audio_rootfs:
+    files = ['bin/sh', 'bin/busybox', 'etc/group', 'etc/asound.conf', 'etc/init.d/S40cmcc-s1-audio',
+             'lib/ld-linux-aarch64.so.1', 'lib/libc.so.6', 'lib/libm.so.6', 'lib/libresolv.so.2',
+             'lib64', 'usr/lib64', 'usr/lib/libasound.so.2*',
+             'usr/lib/alsa-lib/libasound_module_pcm_cmccusereq.so', 'usr/share/alsa/alsa.conf',
+             'usr/bin/amixer', 'usr/bin/aplay', 'usr/bin/arecord']
+    command = ['bsdtar', '-cf', '-', '--format', 'newc']
+    for name in files:
+        command.extend(['--include', name])
+    archive.extend(subprocess.check_output([*command, '@' + str(args.audio_rootfs)]))
 ramdisk = gzip.compress(archive, mtime=0)
 (here / 'diag.cpio.gz').write_bytes(ramdisk)
 cmdline = 'console=ttyAML0,115200 earlycon panic=5 rdinit=/init cpufreq.default_governor=powersave'

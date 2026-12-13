@@ -320,6 +320,12 @@ int main(void) {
         if (get_temp() >= 50000) finish("preflight");
         usleep(200000);
     }
+    if (access("/audio.sh", X_OK) == 0) {
+        if (mount("devtmpfs", "/dev", "devtmpfs", 0, NULL)) finish("devtmpfs unavailable");
+        if (system("/audio.sh")) finish("audio test failed");
+        mailbox_irqs(NULL);
+        finish("OK");
+    }
     struct perf_event_attr attr = {
         .type = PERF_TYPE_HARDWARE, .size = sizeof(attr),
         .config = PERF_COUNT_HW_CPU_CYCLES, .pinned = 1,
