@@ -1,0 +1,60 @@
+--- a/drivers/bluetooth/hci_h5.c
++++ b/drivers/bluetooth/hci_h5.c
+@@ -970,2 +970,4 @@
+-	serdev_device_set_baudrate(h5->hu->serdev, controller_baudrate);
+-	serdev_device_set_flow_control(h5->hu->serdev, flow_control);
++	serdev_device_set_baudrate(h5->hu->serdev, controller_baudrate);
++	serdev_device_set_flow_control(h5->hu->serdev, flow_control);
++	rtl_dev_info(h5->hu->hdev, "H5 requested baud=%u rtscts=%d",
++		     controller_baudrate, flow_control);
+--- a/drivers/net/wireless/realtek/rtw88/fw.c
++++ b/drivers/net/wireless/realtek/rtw88/fw.c
+@@ -395,1 +395,19 @@
+-static void rtw_fw_send_h2c_command_register(struct rtw_dev *rtwdev,
++static int rtw_fw_wait_h2c_box(struct rtw_dev *rtwdev, u8 box, u8 cmd)
++{
++	ktime_t start = ktime_get();
++	u8 state;
++	int ret;
++
++	ret = read_poll_timeout_atomic(rtw_read8, state, !(state & BIT(box)),
++				       100, 3000, false, rtwdev, REG_HMETFR);
++	if (ret)
++		dev_err_ratelimited(rtwdev->dev,
++			"failed to send h2c command id=0x%02x box=%u hmetfr=0x%02x wait_us=%lld ps=%d lps=%d wd=%u\n",
++			cmd, box, state, ktime_us_delta(ktime_get(), start),
++			rtwdev->ps_enabled,
++			test_bit(RTW_FLAG_LEISURE_PS, rtwdev->flags),
++			rtwdev->watch_dog_cnt);
++	return ret;
++}
++
++static void rtw_fw_send_h2c_command_register(struct rtw_dev *rtwdev,
+@@ -399,2 +417,1 @@
+-	u8 box_state, box;
+-	int ret;
++	u8 box;
+@@ -430,6 +447,1 @@
+-	ret = read_poll_timeout_atomic(rtw_read8, box_state,
+-				       !((box_state >> box) & 0x1), 100, 3000,
+-				       false, rtwdev, REG_HMETFR);
+-
+-	if (ret) {
+-		rtw_err(rtwdev, "failed to send h2c command\n");
++	if (rtw_fw_wait_h2c_box(rtwdev, box, h2c->w0 & 0xff)) {
+@@ -452,3 +464,1 @@
+-	u8 box_state;
+-	u32 box_reg, box_ex_reg;
+-	int ret;
++	u32 box_reg, box_ex_reg;
+@@ -486,8 +496,2 @@
+-	ret = read_poll_timeout_atomic(rtw_read8, box_state,
+-				       !((box_state >> box) & 0x1), 100, 3000,
+-				       false, rtwdev, REG_HMETFR);
+-
+-	if (ret) {
+-		rtw_err(rtwdev, "failed to send h2c command\n");
+-		return;
+-	}
++	if (rtw_fw_wait_h2c_box(rtwdev, box, h2c[0]))
++		return;

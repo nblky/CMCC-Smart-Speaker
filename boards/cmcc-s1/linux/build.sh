@@ -26,7 +26,15 @@ for file in regulatory.db regulatory.db.p7s; do
     tar -xOJf "$sources/wireless-regdb-2026.05.30.tar.xz" "wireless-regdb-2026.05.30/$file" > "cmcc-s1-firmware/$file"
 done
 tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision/8723D/rtl8723d_fw" > cmcc-s1-firmware/rtl_bt/rtl8723ds_fw.bin
-tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision/8723D/rtl8723d_config_1000000_noflow" > cmcc-s1-firmware/rtl_bt/rtl8723ds_config.bin
+bt_config=cmcc-s1-firmware/rtl_bt/rtl8723ds_config.bin
+if [ "${1:-}" = radio-ram ]; then
+    release=/diag/kernel
+    # Both S1 factory configs use 0x5002 (2 Mbaud) and RTS/CTS on UART A.
+    cp "$board/linux/rtl8723ds-2m-rtscts.bin" "$bt_config"
+    patch -F0 -p1 < "$board/linux/radio-diagnostics.patch"
+else
+    tar -xOzf "$sources/rtl8723ds-bt-$revision.tar.gz" "RTL8723DS_BT_Linux-$revision/8723D/rtl8723d_config_1000000_noflow" > "$bt_config"
+fi
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
 if [ "${1:-}" = dvfs-ram ]; then
     release=/diag/kernel

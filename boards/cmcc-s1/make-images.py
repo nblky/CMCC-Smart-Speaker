@@ -21,24 +21,30 @@ RAM_BOOT_LIMIT = 0x09000000
 def main():
     parser = argparse.ArgumentParser(description="Build S1 Android boot images and Amlogic payloads")
     parser.add_argument("output", type=Path)
-    parser.add_argument("--stock-dir", type=Path)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stock-dir", type=Path)
+    mode.add_argument("--ram-rootfs", type=Path, help="Build only boot-ram.img using this initramfs")
     args = parser.parse_args()
     out = args.output
     kernel = (out / "kernel/Image.gz").read_bytes()
     dtb = (out / "kernel/meson-axg-cmcc-s1.dtb").read_bytes()
     rootfs = out / "rootfs/rootfs.ubi"
-    if not 0 < rootfs.stat().st_size <= pack["SYSTEM_PARTITION_SIZE"]:
+    if args.ram_rootfs is None and not 0 < rootfs.stat().st_size <= pack["SYSTEM_PARTITION_SIZE"]:
         parser.error("rootfs.ubi exceeds the CMCC-S1 system partition")
     images = out / "images"
     images.mkdir(exist_ok=True)
 
-    ramdisk = (out / "rootfs/rootfs.cpio.xz").read_bytes()
+    ramdisk = (args.ram_rootfs or out / "rootfs/rootfs.cpio.xz").read_bytes()
+    if args.ram_rootfs is not None and not ramdisk.startswith(b"\xfd7zXZ\x00"):
+        parser.error("Expected an XZ-compressed S1 initramfs")
     page = pack["PAGE_SIZE"]
     payload_size = page + sum((len(blob) + page - 1) // page * page for blob in (kernel, ramdisk, dtb))
     if payload_size > RAM_BOOT_LIMIT - RAM_BOOT_ADDRESS:
         parser.error("RAM boot image exceeds its 48 MiB load window")
     pack["android_boot_image"](images / "boot-ram.img", kernel, ramdisk, dtb,
                                RAM_CMDLINE, kernel_address=0x02000000)
+    if args.ram_rootfs is not None:
+        return
     pack["android_boot_image"](images / "boot.img", kernel, b"", dtb,
                                NAND_CMDLINE, kernel_address=0x02000000)
     shutil.copyfile(rootfs, images / "system.ubi")

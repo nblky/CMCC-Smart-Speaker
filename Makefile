@@ -42,6 +42,17 @@ kernel: sources kernel-builder
 	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
 		-v "$(CURDIR):/project" $(KBUILDER) /project/boards/cmcc-s1/linux/build.sh
 
+RADIO_OUTPUT := $(OUTPUT)/radio-ram
+RADIO_ROOTFS ?= $(OUTPUT)/rootfs/rootfs.cpio.xz
+.PHONY: radio-ram
+radio-ram: sources kernel-builder
+	test -s "$(RADIO_ROOTFS)"
+	mkdir -p "$(RADIO_OUTPUT)"
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
+		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(RADIO_OUTPUT):/diag" \
+		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh radio-ram
+	python3 boards/cmcc-s1/make-images.py "$(RADIO_OUTPUT)" --ram-rootfs "$(RADIO_ROOTFS)"
+
 DVFS_OUTPUT := $(OUTPUT)/dvfs-ram
 DVFS_MHZ ?= 1296
 DVFS_MV ?= 1050
