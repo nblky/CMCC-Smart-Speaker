@@ -115,7 +115,7 @@ fi
 cd /work/kernel
 patch -p1 < "$board/x1830-audio.patch"
 patch -p1 < "$board/x1830-mxu2.patch"
-patch -F0 -p1 < /project/boards/common/rtl8723ds-address.patch
+sh /project/boards/common/install-rtl8723ds.sh "$board"
 cp "$board/x1830-mxu2.c" "$board/x1830-mxu2-regs.S" arch/mips/kernel/
 printf '\nobj-$(CONFIG_X1830_MXU2) += x1830-mxu2.o x1830-mxu2-regs.o\n' >> arch/mips/kernel/Makefile
 cp "$board/minis1-cpufreq.c" drivers/cpufreq/
