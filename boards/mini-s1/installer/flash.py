@@ -160,6 +160,27 @@ def check_bundle():
             raise RuntimeError(f"{name} 校验失败，请重新解压刷机包")
 
 
+def dump_uboot(destination, status):
+    expected = status.get("ubootSHA256")
+    if not expected:
+        error = status.get("preflightError", "当前 RAM 安装环境没有提供 U-Boot 读数")
+        raise RuntimeError(f"{error}\n若仍在使用旧版 RAM 环境，请断电重进 BootROM 后运行新版工具。")
+    _, length = PARTS["uboot"]
+    with request("/diagnostic/uboot", headers=USB_HEADER, timeout=30) as response:
+        if response.getheader("Content-Length") != str(length):
+            raise RuntimeError("U-Boot 备份长度异常")
+        payload = response.read(length)
+    checksum = hashlib.sha256(payload).hexdigest()
+    if len(payload) != length or checksum != expected:
+        raise RuntimeError("U-Boot 备份校验失败")
+    with destination.open("xb") as output:
+        output.write(payload)
+        output.flush()
+        os.fsync(output.fileno())
+    print(f"U-Boot 已只读导出到 {destination.resolve()}", flush=True)
+    print(f"SHA-256 {checksum}，坏块 {status.get('ubootBadBlocks', '未知')}。本次未写入 NAND。", flush=True)
+
+
 def backup(destination, progress):
     destination.mkdir(mode=0o700, parents=True, exist_ok=False)
     checksums = {}
@@ -254,6 +275,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="启动 RAM 环境并核对设备")
     modes.add_argument("--verify-boot", action="store_true", help="在正常接法上电后验证 NAND 固件版本")
+    modes.add_argument("--dump-uboot", type=Path, metavar="FILE", help="只读导出 U-Boot 到指定的新文件")
     parser.add_argument("--backup-dir", type=Path, help="将原机数据备份到指定的新目录")
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="用音箱的 Wi-Fi IPv4 地址检查 NAND 启动")
     args = parser.parse_args()
@@ -277,7 +299,14 @@ def main():
         first = installer_status(timeout=2)
     except (OSError, ValueError, RuntimeError, http.client.HTTPException):
         first = boot_installer(progress)
+    if args.dump_uboot:
+        dump_uboot(args.dump_uboot, first)
+        return
     if first.get("preflightError"):
+        if first.get("ubootSHA256"):
+            launcher = "Flash.cmd" if os.name == "nt" else "python3 flash.py"
+            print(f"设备 U-Boot SHA-256 {first['ubootSHA256']}，坏块 {first['ubootBadBlocks']}。", flush=True)
+            print(f"可运行 {launcher} --dump-uboot mini-s1-uboot.bin 只读导出。", flush=True)
         raise RuntimeError(f"已连接 RAM 安装服务，设备预检失败。{first['preflightError']}\n本次尚未开始写入 NAND。")
     print("已核对 MINI-S1 主板、原厂引导和 NAND 分区。", flush=True)
     if args.check:

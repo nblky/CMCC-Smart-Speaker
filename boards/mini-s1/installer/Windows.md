@@ -12,6 +12,8 @@ RAM 安装环境与配套 Recovery 通过 USB DHCP 分配 `192.168.78.2`。若 W
 
 备份也可用 `Flash.cmd --backup-dir "D:\MINI-S1-Backup"` 保存到指定的新目录。首次安装保留 U‑Boot、NV 和 userdata。请保存好首次备份及其校验清单。
 
+如果预检报告 `unrecognized MINI-S1 factory bootloader`，可在刷机工具目录运行 `Flash.cmd --dump-uboot mini-s1-uboot.bin`，只读导出 1 MiB 的 U‑Boot 数据和 SHA‑256，用于与支持的原厂版本比对。若上一轮加载的是旧版工具的 RAM 环境，先断电重进 BootROM，再运行新版命令。
+
 ## 构建
 
 先构建签名固件，然后在仓库根目录运行下列命令。打包机使用 Python 3、LLVM 和可读取 7z 的 bsdtar。

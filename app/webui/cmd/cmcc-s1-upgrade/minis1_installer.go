@@ -24,6 +24,7 @@ import (
 )
 
 const miniInstallerMode = "cmcc_mini_s1_installer=1"
+const miniStockLoaderSize = 1 << 20
 const miniStockLoader = "b9259db7cf38ac26d88f95c67d285a73c14e626e48dfabcba2fb2498c1a5d709"
 const miniInstallerRecovery = "/etc/minis1-recovery.uImage"
 
@@ -56,50 +57,83 @@ func miniInstallerPartitions() (map[string]installerPartition, error) {
 		}
 		partitions[spec.name] = installerPartition{path, size - bad*131072}
 	}
-	loader := s1upgrade.Image{Bytes: 1 << 20, SHA256: miniStockLoader}
-	if err := verifyBoot(partitions["uboot"].path, loader); err != nil {
-		return nil, fmt.Errorf("unrecognized MINI-S1 factory bootloader: %w", err)
+	return partitions, nil
+}
+
+func readMiniInstallerBootloader(part installerPartition) ([]byte, error) {
+	cmd := exec.Command("nanddump", "--bb=padbad", "-q", "-l", strconv.Itoa(miniStockLoaderSize), part.path)
+	cmd.Stderr = os.Stderr
+	data, err := cmd.Output()
+	if err != nil {
+		return nil, fmt.Errorf("read MINI-S1 factory bootloader: %w", err)
+	}
+	if len(data) != miniStockLoaderSize ||
+		s1upgrade.Read(filepath.Join("/sys/class/mtd", filepath.Base(part.path), "ecc_failures")) != "0" {
+		return nil, errors.New("incomplete or uncorrectable MINI-S1 factory bootloader read")
+	}
+	return data, nil
+}
+
+func miniInstallerBootSelection(uboot installerPartition, bootloaderHash string) error {
+	if uboot.usable != miniStockLoaderSize || bootloaderHash != miniStockLoader {
+		return errors.New("unrecognized MINI-S1 factory bootloader")
 	}
 	requested, err := s1upgrade.MiniS1RecoveryRequested()
 	if err != nil {
-		return nil, fmt.Errorf("could not read boot selection in nv: %w", err)
+		return fmt.Errorf("could not read boot selection in nv: %w", err)
 	}
 	if requested {
-		return nil, errors.New("nv requests Recovery, expected normal boot")
+		return errors.New("nv requests Recovery, expected normal boot")
 	}
-	return partitions, nil
+	return nil
 }
 
 func serveMiniS1Installer() error {
 	if !s1upgrade.KernelOption(miniInstallerMode) || s1upgrade.Read("/proc/1/comm") != "init" {
 		return errors.New("first installation requires the separate MINI-S1 RAM installer")
 	}
-	key, preflight := os.ReadFile(s1upgrade.MiniS1PublicKey)
-	var partitions map[string]installerPartition
+	partitions, preflight := miniInstallerPartitions()
+	var bootloader, key []byte
 	if preflight == nil {
-		partitions, preflight = miniInstallerPartitions()
+		bootloader, preflight = readMiniInstallerBootloader(partitions["uboot"])
+	}
+	if preflight == nil {
+		hash := sha256.Sum256(bootloader)
+		preflight = miniInstallerBootSelection(partitions["uboot"], hex.EncodeToString(hash[:]))
+	}
+	if preflight == nil {
+		key, preflight = os.ReadFile(s1upgrade.MiniS1PublicKey)
 	}
 	server := &http.Server{
 		Addr:              miniS1RecoveryAddress + ":80",
-		Handler:           miniS1InstallerHandler(partitions, key, preflight),
+		Handler:           miniS1InstallerHandler(partitions, key, preflight, bootloader),
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Minute,
 	}
 	return server.ListenAndServe()
 }
 
-func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte, preflight error) http.Handler {
+func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte, preflight error, bootloader []byte) http.Handler {
 	var work sync.Mutex
 	var stage atomic.Value
 	stage.Store("idle")
 	report := func(next string) { stage.Store(next) }
 	backups := make(map[string]string)
 	version := ""
+	bootloaderHash := ""
+	if len(bootloader) != 0 {
+		hash := sha256.Sum256(bootloader)
+		bootloaderHash = hex.EncodeToString(hash[:])
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /installer", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		status := map[string]any{"model": "MINI-S1", "protocol": 1, "backups": backups, "installed": version}
 		if preflight != nil {
 			status["preflightError"] = preflight.Error()
+		}
+		if bootloaderHash != "" {
+			status["ubootSHA256"] = bootloaderHash
+			status["ubootBadBlocks"] = (miniStockLoaderSize - partitions["uboot"].usable) / 131072
 		}
 		_ = json.NewEncoder(w).Encode(status)
 	})
@@ -163,6 +197,12 @@ func miniS1InstallerHandler(partitions map[string]installerPartition, key []byte
 		if r.Method == http.MethodGet && r.URL.Path == "/progress" {
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"stage": stage.Load()})
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/diagnostic/uboot" && bootloaderHash != "" {
+			w.Header().Set("Content-Length", strconv.Itoa(len(bootloader)))
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(bootloader)
 			return
 		}
 		if preflight != nil && (r.Method != http.MethodGet || r.URL.Path != "/installer") {
