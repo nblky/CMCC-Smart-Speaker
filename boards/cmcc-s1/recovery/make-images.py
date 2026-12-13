@@ -47,8 +47,15 @@ def main():
     kernel = (args.kernel / "Image.gz").read_bytes()
     ramdisk = (args.release / "recovery.cpio.gz").read_bytes()
     args_common = "console=ttyAML0,115200 earlycon panic=5"
+    # Older installs boot with a separate _aml_dtb. Use a named reservation
+    # so ramoops can only map memory that Linux successfully set aside.
+    # Disable both 4 KiB defaults so the two 128 KiB regions fit exactly.
+    # The stock loader prepends quiet. Keep informational shutdown markers.
+    logs = (" loglevel=7 reserve_mem=256K:64M:s1log ramoops.mem_name=s1log"
+            " ramoops.record_size=131072 ramoops.console_size=131072"
+            " ramoops.ftrace_size=0 ramoops.pmsg_size=0")
     pack(args.release / "boot.img", kernel, b"", dtb,
-         args_common + " ubi.mtd=system,2048 root=ubi0:rootfs rootfstype=ubifs ro init=/sbin/init",
+         args_common + " ubi.mtd=system,2048 root=ubi0:rootfs rootfstype=ubifs ro init=/sbin/init" + logs,
          kernel_address=0x02000000)
     label = ("S1R-" + hashlib.sha256(key).hexdigest()[:12]).encode("ascii")
     for name, options in (("recovery.img", ""), ("recovery-ram-test.img", " cmcc_s1_recovery_test=1")):

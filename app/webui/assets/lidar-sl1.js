@@ -201,6 +201,13 @@ async function boardStats() {
   if (miniS1Speaker) {
     $("mini-temp-unavailable").hidden = metrics.temps.length > 0;
   }
+  if (s1Speaker) {
+    const cpu = metrics.cpu;
+    setText("s1-clock-max", cpu.hardware_max_khz == null ? DASH : cpu.hardware_max_khz / 1000 + " MHz");
+    setText("s1-clock-rate", cpu.rate_limit_us == null ? DASH : cpu.rate_limit_us / 1000 + " ms");
+    setText("s1-clock-count", cpu.transitions?.toLocaleString() ?? DASH);
+    setText("s1-reset", metrics.reset_reason || DASH);
+  }
   if (sharedRing) {
     $("temps").closest(".card").hidden = !miniS1Speaker && !metrics.temps.length;
     $("rails").closest(".card").hidden = !metrics.rails?.some(rail => rail.source !== "nominal");
@@ -468,6 +475,10 @@ api = async function (query, post) {
     case "procs":
     case "system":
     case "log":
+      if (s1Speaker && key === "log" && value === "previous") {
+        const text = await boardRequest("diag", {name: "previous"}, 15000);
+        return {text: text || null};
+      }
       if (key === "log" && value && value !== "current")
         throw new ApiError(unsupported());
       return {
@@ -1636,6 +1647,46 @@ if (sharedRing) {
   STRINGS.en["lr.red"] = "Orange segments show the volume step. Cyan segments point toward the voice during wake-up.";
   STRINGS.zh["lr.red"] = "橘色灯段显示音量档位。唤醒时，青色灯段指示识别到的方向。";
   STRINGS.de["lr.red"] = "Orange Segmente zeigen die Lautstärkestufe. Türkise Segmente zeigen beim Aufwecken die erkannte Richtung.";
+}
+if (s1Speaker) {
+  // A pending live refresh must not replace a newly selected boot log.
+  let logRequest = 0;
+  refreshLog = async function () {
+    const request = ++logRequest;
+    const source = $("log-src").value;
+    try {
+      const data = await api("log=" + source, null, 15000);
+      if (request !== logRequest) return;
+      logText = data.text ?? t("dbg.noPrevious");
+      renderLog();
+    } catch (err) {
+      if (request === logRequest) $("log").textContent = describe(err);
+    }
+  };
+  Object.assign(STRINGS.zh, {
+    "dbg.hw": "硬件", "dbg.previous": "上次启动（pstore）", "dbg.current": "本次启动",
+    "dbg.noPrevious": "暂无上次启动日志。断电后内存中的日志会丢失。",
+    "s1.limit": "当前调频上限",
+  });
+  STRINGS.en["s1.limit"] = "Frequency limit";
+  STRINGS.de["s1.limit"] = "Taktgrenze";
+  $("cpu-max").previousElementSibling.dataset.i18n = "s1.limit";
+  let anchor = $("cpu-gov");
+  for (const [id, zh, en, de] of [
+    ["s1-clock-max", "固件最高频率", "Firmware maximum", "Firmware-Höchsttakt"],
+    ["s1-clock-rate", "最短调频间隔", "Minimum update interval", "Mindestintervall"],
+    ["s1-clock-count", "累计切频次数", "Frequency changes", "Taktwechsel"],
+    ["s1-reset", "本次启动复位码", "Boot reset code", "Reset-Code"],
+  ]) {
+    STRINGS.zh[id] = zh;
+    STRINGS.en[id] = en;
+    STRINGS.de[id] = de;
+    const term = el("dt"), value = el("dd");
+    term.dataset.i18n = id;
+    value.id = id;
+    anchor.after(term, value);
+    anchor = value;
+  }
 }
 if (miniS1Speaker) {
   const ratedTitle = el("dt"), ratedValue = el("dd");

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"golang.org/x/crypto/pbkdf2"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -77,8 +78,37 @@ func radioState() map[string]string {
 	}
 	return m
 }
+func previousBootLog() (string, error) {
+	var log strings.Builder
+	// Read the crash record first in case the console is flooded with warnings.
+	for _, pattern := range []string{"dmesg-ramoops-*", "console-ramoops-*"} {
+		paths, _ := filepath.Glob("/sys/fs/pstore/" + pattern)
+		for _, path := range paths {
+			if log.Len() >= 256<<10 {
+				return log.String(), nil
+			}
+			file, err := os.Open(path)
+			if err != nil {
+				return "", err
+			}
+			log.WriteString("[" + filepath.Base(path) + "]\n")
+			_, err = io.Copy(&log, io.LimitReader(file, 256<<10-int64(log.Len())))
+			file.Close()
+			if err != nil {
+				return "", err
+			}
+			log.WriteByte('\n')
+		}
+	}
+	return log.String(), nil
+}
+
 func diagnostics(which string) (string, error) {
 	switch which {
+	case "previous":
+		if model == "CMCC-S1" {
+			return previousBootLog()
+		}
 	case "log":
 		s, e := command(3, "dmesg")
 		lines := strings.Split(s, "\n")

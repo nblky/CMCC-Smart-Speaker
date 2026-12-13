@@ -16,6 +16,8 @@ patch -p1 < "$board/linux/scpi-cpufreq-opp.patch"
 patch -p1 < "$board/linux/scpi-thermal.patch"
 patch -p1 < "$board/linux/scpi-s1-cooling.patch"
 sh /project/boards/common/install-rtl8723ds.sh "$board/linux"
+cp "$board/linux/cmcc-s1-reset.c" drivers/firmware/
+printf '\nobj-y += cmcc-s1-reset.o\n' >> drivers/firmware/Makefile
 cp "$board"/linux/*.dts arch/arm64/boot/dts/amlogic/
 cp "$board/linux/cmcc_s1_audio_defconfig" arch/arm64/configs/
 mkdir -p cmcc-s1-firmware/rtw88 cmcc-s1-firmware/rtl_bt

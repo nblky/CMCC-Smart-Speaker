@@ -184,7 +184,7 @@ func telemetry() map[string]any {
 	}
 	policy := "/sys/devices/system/cpu/cpu0/cpufreq/"
 	maxFile := "cpuinfo_max_freq"
-	if model == "MINI-S1" {
+	if model == "MINI-S1" || model == "CMCC-S1" {
 		maxFile = "scaling_max_freq"
 	}
 	load := []float64{}
@@ -256,9 +256,17 @@ func telemetry() map[string]any {
 			}
 		}
 	}
-	return map[string]any{"time": time.Now().Unix(), "load": load, "cpu": map[string]any{"jiffies": ticks, "freq_khz": freq, "max_khz": readNumber(policy + maxFile), "governor": read(policy + "scaling_governor")},
+	processor := map[string]any{"jiffies": ticks, "freq_khz": freq, "max_khz": readNumber(policy + maxFile), "governor": read(policy + "scaling_governor")}
+	metrics := map[string]any{"time": time.Now().Unix(), "load": load, "cpu": processor,
 		"mem": map[string]any{"total_kb": mem["MemTotal:"], "available_kb": mem["MemAvailable:"]}, "temps": temps, "rails": rails,
 		"net": map[string]any{"rx_bytes": readNumber("/sys/class/net/usb0/statistics/rx_bytes"), "tx_bytes": readNumber("/sys/class/net/usb0/statistics/tx_bytes")}}
+	if model == "CMCC-S1" {
+		processor["hardware_max_khz"] = readNumber(policy + "cpuinfo_max_freq")
+		processor["rate_limit_us"] = readNumber(policy + "schedutil/rate_limit_us")
+		processor["transitions"] = readNumber(policy + "stats/total_trans")
+		metrics["reset_reason"] = read("/sys/firmware/cmcc_reset_reason")
+	}
+	return metrics
 }
 
 func diagnosticDirectory(dir string) []map[string]any {
