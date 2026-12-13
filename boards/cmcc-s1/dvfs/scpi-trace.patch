@@ -1,0 +1,112 @@
+--- a/drivers/firmware/arm_scpi.c
++++ b/drivers/firmware/arm_scpi.c
+@@ -24,6 +24,7 @@
+ #include <linux/export.h>
+ #include <linux/io.h>
+ #include <linux/kernel.h>
++#include <linux/ktime.h>
+ #include <linux/list.h>
+ #include <linux/mailbox_client.h>
+ #include <linux/module.h>
+@@ -234,6 +235,8 @@
+ };
+ 
+ struct scpi_chan {
++	atomic_t rx_count;
++	ktime_t last_request;
+ 	struct mbox_client cl;
+ 	struct mbox_chan *chan;
+ 	void __iomem *tx_payload;
+@@ -361,7 +364,13 @@
+ 
+ 	spin_lock_irqsave(&ch->rx_lock, flags);
+ 	if (list_empty(&ch->rx_pending)) {
++		ktime_t request = ch->last_request;
++
+ 		spin_unlock_irqrestore(&ch->rx_lock, flags);
++		/* Only real legacy mailbox callbacks have cmd == 0. */
++		if (scpi_info->is_legacy && !cmd)
++			pr_warn("S1-SCPI unmatched IRQ ch=%td since_request_us=%lld\n",
++				ch - scpi_info->channels, ktime_us_delta(ktime_get(), request));
+ 		return;
+ 	}
+ 
+@@ -419,6 +428,7 @@
+ 	if (!scpi_info->is_legacy)
+ 		cmd = ioread32(&mem->command);
+ 
++	atomic_inc(&ch->rx_count);
+ 	scpi_process_cmd(ch, cmd);
+ }
+ 
+@@ -441,6 +451,7 @@
+ 			++ch->token;
+ 		t->cmd |= FIELD_PREP(CMD_TOKEN_ID_MASK, ch->token);
+ 		spin_lock_irqsave(&ch->rx_lock, flags);
++		ch->last_request = ktime_get();
+ 		list_add_tail(&t->node, &ch->rx_pending);
+ 		spin_unlock_irqrestore(&ch->rx_lock, flags);
+ 	}
+@@ -474,6 +485,8 @@
+ static int scpi_send_message(u8 idx, void *tx_buf, unsigned int tx_len,
+ 			     void *rx_buf, unsigned int rx_len)
+ {
++	ktime_t start, sent, end;
++	int before, tx;
+ 	int ret;
+ 	u8 chan;
+ 	u8 cmd;
+@@ -509,7 +522,10 @@
+ 	msg->rx_len = rx_len;
+ 	reinit_completion(&msg->done);
+ 
+-	ret = mbox_send_message(scpi_chan->chan, msg);
++	before = atomic_read(&scpi_chan->rx_count);
++	start = ktime_get();
++	tx = ret = mbox_send_message(scpi_chan->chan, msg);
++	sent = ktime_get();
+ 	if (ret < 0 || !rx_buf)
+ 		goto out;
+ 
+@@ -519,6 +535,16 @@
+ 		/* first status word */
+ 		ret = msg->status;
+ out:
++	end = ktime_get();
++	if (rx_buf && (ret || ktime_ms_delta(end, start) >= 15)) {
++		int callbacks = atomic_read(&scpi_chan->rx_count) - before;
++		bool pending = mbox_client_peek_data(scpi_chan->chan);
++
++		pr_warn("S1-SCPI cmd=%#x ch=%u stage=%s ret=%d tx_us=%lld wait_us=%lld callbacks=%d pending=%d\n",
++			cmd, chan, tx < 0 ? "tx" : ret < 0 ? "rx" : "firmware",
++			ret, ktime_us_delta(sent, start), ktime_us_delta(end, sent),
++			callbacks, pending);
++	}
+ 	if (ret < 0 && rx_buf) /* remove entry from the list if timed-out */
+ 		scpi_process_cmd(scpi_chan, msg->cmd);
+ 
+--- a/drivers/mailbox/platform_mhu.c
++++ b/drivers/mailbox/platform_mhu.c
+@@ -60,6 +60,14 @@
+ 	return IRQ_HANDLED;
+ }
+ 
++/* Read pending RX bits without acknowledging them or dispatching a callback. */
++static bool platform_mhu_peek_data(struct mbox_chan *chan)
++{
++	struct platform_mhu_link *mlink = chan->con_priv;
++
++	return readl_relaxed(mlink->rx_reg + INTR_STAT_OFS) != 0;
++}
++
+ static bool platform_mhu_last_tx_done(struct mbox_chan *chan)
+ {
+ 	struct platform_mhu_link *mlink = chan->con_priv;
+@@ -106,6 +114,7 @@
+ }
+ 
+ static const struct mbox_chan_ops platform_mhu_ops = {
++	.peek_data = platform_mhu_peek_data,
+ 	.send_data = platform_mhu_send_data,
+ 	.startup = platform_mhu_startup,
+ 	.shutdown = platform_mhu_shutdown,

@@ -9,13 +9,15 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', type=Path)
-here = parser.parse_args().output
+parser.add_argument('--mhu-cpu', type=int, choices=range(4), help='Route both SCPI mailbox IRQs to this CPU')
+args = parser.parse_args()
+here = args.output
 config = set((here / 'kernel/.config').read_text().splitlines())
 required = {
     '# CONFIG_MTD_NAND_MESON is not set', 'CONFIG_CPU_FREQ_DEFAULT_GOV_POWERSAVE=y',
     'CONFIG_CPU_FREQ_GOV_PERFORMANCE=y', 'CONFIG_ARM_SCPI_CPUFREQ=y',
     'CONFIG_SENSORS_ARM_SCPI=y', 'CONFIG_ARM_PMU=y', 'CONFIG_ARM_PMUV3=y',
-    'CONFIG_PERF_EVENTS=y', 'CONFIG_RD_GZIP=y',
+    'CONFIG_PERF_EVENTS=y', 'CONFIG_RD_GZIP=y', 'CONFIG_GENERIC_IRQ_EFFECTIVE_AFF_MASK=y',
 }
 if required - config:
     parser.error(f'Missing RAM diagnostic kernel settings: {sorted(required - config)}')
@@ -45,9 +47,11 @@ entry('TRAILER!!!', 0)
 archive.extend(bytes(-len(archive) % 512))
 ramdisk = gzip.compress(archive, mtime=0)
 (here / 'diag.cpio.gz').write_bytes(ramdisk)
+cmdline = 'console=ttyAML0,115200 earlycon panic=5 rdinit=/init cpufreq.default_governor=powersave'
+if args.mhu_cpu is not None:
+    cmdline += f' s1_mhu_cpu={args.mhu_cpu}'
 pack(here / 'diag-ram.img', (here / 'kernel/Image.gz').read_bytes(), ramdisk,
-     dtb.read_bytes(),
-     'console=ttyAML0,115200 earlycon panic=5 rdinit=/init cpufreq.default_governor=powersave',
+     dtb.read_bytes(), cmdline,
      kernel_address=0x02000000, name=b'S1-DVFS-RAM')
 digest = hashlib.sha256((here / 'diag-ram.img').read_bytes()).hexdigest()
 (here / 'diag-ram.sha256').write_text(digest + '\n')

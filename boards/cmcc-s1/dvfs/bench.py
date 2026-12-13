@@ -23,9 +23,9 @@ def wait_uart(s, marker, seconds, evidence=None):
         pending += s.read(1)
         while b'\n' in pending:
             line, pending = pending.split(b'\n', 1)
-            if evidence is not None and line.startswith((b'DVFS PASS', b'DVFS PWM')):
+            if evidence is not None and (line.startswith((b'DVFS PASS', b'DVFS PWM')) or b'S1-SCPI' in line):
                 evidence.append(line.strip())
-            if re.search(rb'DVFS|BL2 USB|CPU clk|BL3x from|domain-0|Kernel panic|U-Boot 2015|'
+            if re.search(rb'DVFS|S1-SCPI|BL2 USB|CPU clk|BL3x from|domain-0|Kernel panic|U-Boot 2015|'
                          rb'Starting kernel|Buildroot|failed|error|Restarting|InUsbBurn|usb flag|'
                          rb'Booting Android|Oops:|rsvmem|Ramdisk|Device Tree', line, re.I):
                 print(line.strip().decode(errors='replace'))
@@ -174,6 +174,9 @@ def upload(s, image, dtb, early):
     wait_uart(s, b' login:', 45)
     if b'DVFS END OK final_khz=100000 errors=0' not in result:
         raise RuntimeError(f'Diagnostic halted: {result!r}')
+    for line in evidence:
+        if b'S1-SCPI' in line and b'stage=firmware ret=0 ' not in line:
+            raise RuntimeError(f'SCPI communication failed during the trial: {line!r}')
     stages = [1200] if expected == 1200 else [1200, expected, 1200]
     passed = [int(line.split()[2]) for line in evidence if line.startswith(b'DVFS PASS')]
     if passed != [mhz * 1000 for mhz in stages]:

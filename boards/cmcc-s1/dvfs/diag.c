@@ -117,6 +117,27 @@ static void check_pwm(int khz) {
     }
 }
 
+static void mailbox_irqs(const char *cpu) {
+    FILE *file = fopen("/proc/interrupts", "r");
+    if (!file) finish("interrupts unavailable");
+    char line[512];
+    int found = 0;
+    while (fgets(line, sizeof(line), file)) {
+        int irq;
+        if (!strstr(line, "platform_mhu_link") || sscanf(line, "%d:", &irq) != 1) continue;
+        char path[96];
+        snprintf(path, sizeof(path), "/proc/irq/%d/smp_affinity_list", irq);
+        if (cpu && set(path, cpu)) finish("cannot route mailbox IRQ");
+        snprintf(path, sizeof(path), "/proc/irq/%d/effective_affinity_list", irq);
+        int target = number(path);
+        printf("DVFS mailbox cpu=%d counts=%s", target, line);
+        if (cpu && target != atoi(cpu)) finish("mailbox IRQ routing mismatch");
+        found++;
+    }
+    fclose(file);
+    if (found != 2) finish("unexpected mailbox IRQ count");
+}
+
 static void load(int cpu) {
     cpu_set_t mask;
     CPU_ZERO(&mask);
@@ -216,6 +237,10 @@ int main(void) {
     if (max != 1200000 && (max < 1296000 || max > 1488000 || max % 24000))
         finish("unexpected maximum");
     sleep(10);
+    const char *cpu = getenv("s1_mhu_cpu");
+    if (cpu && (strlen(cpu) != 1 || *cpu < '0' || *cpu >= '0' + CORES))
+        finish("invalid mailbox CPU");
+    mailbox_irqs(cpu);
     if (number(POLICY "scaling_cur_freq") != 100000) finish("unexpected idle clock");
     check_pwm(100000);
     for (int i = 0; i < 5; i++) {
@@ -248,5 +273,6 @@ int main(void) {
         measure(ceiling, 3);
         measure("1200000", 1);
     }
+    mailbox_irqs(NULL);
     finish("OK");
 }
