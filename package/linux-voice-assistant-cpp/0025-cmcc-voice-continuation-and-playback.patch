@@ -1,0 +1,61 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+index 8f335e2..d758b03 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -312,6 +312,7 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+     LVA_LOGI(kTag, "starting voice pipeline (wake='%s')",
+              wake_word_phrase.c_str());
+     active_wake_phrase_ = wake_word_phrase;
++    conversation_id_.clear();
+     if (select_speech_beam_) select_speech_beam_(beam);
+ 
+     refractory_until_ns_.store(now_ns + 2'000'000'000LL,
+@@ -475,6 +476,7 @@ void Satellite::BeginListening() {
+     }
+     ::VoiceAssistantRequest req;
+     req.set_start(true);
++    req.set_conversation_id(conversation_id_);
+     req.mutable_audio_settings()->set_volume_multiplier(1.0f);
+     if (!active_wake_phrase_.empty()) {
+         req.set_wake_word_phrase(active_wake_phrase_);
+@@ -603,6 +605,7 @@ void Satellite::PlayAnnounce(const std::string& media_id,
+     DisarmHaWatchdog();
+     Duck();
+     active_wake_phrase_.clear();
++    conversation_id_.clear();
+     continue_conversation_ = start_conversation;
+ 
+     speech_active_ = true;
+@@ -836,8 +839,10 @@ void Satellite::OnVoiceEvent(
+ 
+         case kEvtIntentEnd:
+             for (const auto& [k, v] : data) {
+-                if (k == "continue_conversation" && v == "1") {
+-                    continue_conversation_ = true;
++                if (k == "conversation_id") {
++                    conversation_id_ = v;
++                } else if (k == "continue_conversation") {
++                    continue_conversation_ = v == "1";
+                 }
+             }
+             LVA_LOGD(kTag, "INTENT_END (continue=%d)",
+@@ -993,6 +998,8 @@ void Satellite::ResetHaPipeline(const char* reason) {
+ }
+ 
+ void Satellite::OnDisconnected() {
++    const bool stop_voice_playback = pipeline_active_ && !timer_ringing_;
++    conversation_id_.clear();
+     wake_configuration_cancel_ = true;
+     next_wake_configuration_.reset();
+     deferred_configuration_request_.reset();
+@@ -1009,8 +1016,8 @@ void Satellite::OnDisconnected() {
+     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
+     Unduck();
+     lva::tr::Show(lva::tr::LedState::Idle);
+-    if (announce_player_) announce_player_->Stop();
+-    if (music_player_) music_player_->Stop();
++    // Voice ownership does not extend to independent music or media announcements.
++    if (stop_voice_playback && announce_player_) announce_player_->Stop();
+     tts_url_.clear();
+     tts_played_ = false;
+ }

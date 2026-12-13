@@ -116,7 +116,39 @@ func setS1Sound(name string, enabled bool) error {
 	return nil
 }
 
+type wifiSignalSampler struct {
+	rssi atomic.Int32 // Zero means unavailable; valid dBm values are negative.
+}
+
+func (s *wifiSignalSampler) poll(query func(string) (string, error)) time.Duration {
+	data, err := query("SIGNAL_POLL")
+	value, parseErr := strconv.Atoi(fields(data)["RSSI"])
+	if err != nil || parseErr != nil || value < -127 || value >= 0 {
+		value = 0
+	}
+	s.rssi.Store(int32(value))
+	if value < -65 {
+		return 5 * time.Second
+	}
+	return time.Minute
+}
+
+func (s *wifiSignalSampler) addTo(state map[string]any) {
+	if value := s.rssi.Load(); value != 0 {
+		state["wifi_signal"] = int(value)
+	}
+}
+
 func publishS1HABoard() {
+	// Prime the first snapshot, then sample independently of the board loop.
+	var signal wifiSignalSampler
+	go func(delay time.Duration) {
+		for {
+			time.Sleep(delay)
+			delay = signal.poll(wpa)
+		}
+	}(signal.poll(wpa))
+
 	for {
 		stats := telemetry()
 		ring := s1RingPreferences()
@@ -139,11 +171,7 @@ func publishS1HABoard() {
 			state["memory_usage"] = float64(total-available) * 100 / float64(total)
 			state["memory_available"] = float64(available) / 1024
 		}
-		if data, err := wpa("SIGNAL_POLL"); err == nil {
-			if value, err := strconv.Atoi(fields(data)["RSSI"]); err == nil && value < 0 && value >= -127 {
-				state["wifi_signal"] = value
-			}
-		}
+		signal.addTo(state)
 		if data, err := command(2, "hciconfig", "hci0"); err == nil {
 			state["speaker_bluetooth"] = strings.Contains(data, "UP RUNNING")
 		}

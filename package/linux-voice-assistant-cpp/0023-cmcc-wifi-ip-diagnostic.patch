@@ -1,0 +1,438 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+index cf457a9..ae59997 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+@@ -156,6 +156,8 @@ void Application::Shutdown() {
+     satellite.reset();
+     // Entity destruction cancels OTA checks and detaches player state callbacks.
+     state.entities.clear();
++    wifi_ip = nullptr;
++    wifi_ssid = nullptr;
+     media_player_entity = nullptr;
+     mute_switch_entity = nullptr;
+     backend_select_ptr = nullptr;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
+index e7c0f4b..3643dec 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
+@@ -4,6 +4,7 @@
+ #include <memory>
+ 
+ #include "app/CliOptions.h"
++#include "app/CmccWifiStatus.h"
+ #include "protocol/MdnsPublisher.h"
+ #include "state/ServerState.h"
+ 
+@@ -34,6 +35,7 @@ class SupervisorHttpServer;
+ class ControlListener;
+ }  // namespace lva::tr
+ namespace lva::entities {
++class CmccWifiText;
+ class MediaPlayerEntity;
+ class MuteSwitchEntity;
+ class SelectEntity;
+@@ -109,7 +111,11 @@ class Application {
+     std::unique_ptr<lva::tr::SupervisorHttpServer> supervisor_http;
+     std::unique_ptr<lva::tr::ControlListener> control_listener;
+ 
++    WifiStatusReader wifi_status;
++
+     // Observers into state.entities; never used after the entity owners clear.
++    lva::entities::CmccWifiText* wifi_ip = nullptr;
++    lva::entities::CmccWifiText* wifi_ssid = nullptr;
+     lva::entities::MediaPlayerEntity* media_player_entity = nullptr;
+     lva::entities::MuteSwitchEntity* mute_switch_entity = nullptr;
+     lva::entities::SelectEntity* backend_select_ptr = nullptr;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+index 7ba90c9..9bcf87d 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+@@ -12,6 +12,7 @@
+ 
+ #include "api.pb.h"
+ #include "entities/ButtonEntity.h"
++#include "entities/CmccWifiText.h"
+ #include "entities/MediaPlayerEntity.h"
+ #include "entities/NumberEntity.h"
+ #include "protocol/MessageRegistry.h"
+@@ -52,7 +53,7 @@ public:
+         reply.set_entity_category(::ENTITY_CATEGORY_DIAGNOSTIC);
+         reply.set_accuracy_decimals(decimals_);
+         reply.set_state_class(::STATE_CLASS_MEASUREMENT);
+-        sink(16, reply);  // ESPHome ListEntitiesSensorResponse
++        sink(lva::proto::kIdListEntitiesSensorResponse, reply);
+     }
+ 
+     void OnSubscribeStates(const lva::entities::ResponseSink& sink) override {
+@@ -64,7 +65,7 @@ public:
+         } else {
+             reply.set_missing_state(true);
+         }
+-        sink(25, reply);  // ESPHome SensorStateResponse
++        sink(lva::proto::kIdSensorStateResponse, reply);
+     }
+ 
+ private:
+@@ -160,13 +161,16 @@ void Application::RegisterCmccBoardEntities(std::uint32_t& key) {
+             .on_click = [] { SendBoardCommand("bluetooth_pair"); },
+         }));
+     state.entities.push_back(std::make_unique<BoardSwitch>(key++, "startup_chime", "Startup Chime"));
+-    PublishCmccBoardState();
+ }
+ 
+ void Application::PublishCmccBoardState() {
+-    if (cli.capture_alsa_device != "cmcc_array") return;
+     static auto next_poll = std::chrono::steady_clock::time_point{};
+     const auto now = std::chrono::steady_clock::now();
++    if (auto wifi = wifi_status.Poll(now)) {
++        wifi_ip->Update(std::move(wifi->ip), state.broadcast);
++        wifi_ssid->Update(std::move(wifi->ssid), state.broadcast);
++    }
++    if (cli.capture_alsa_device != "cmcc_array") return;
+     if (now < next_poll) return;
+     next_poll = now + std::chrono::seconds(1);
+ 
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccWifiStatus.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccWifiStatus.h
+new file mode 100644
+index 0000000..5d71150
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccWifiStatus.h
+@@ -0,0 +1,115 @@
++#pragma once
++
++#include <arpa/inet.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include <utf8_range.h>
++
++#include <cerrno>
++#include <charconv>
++#include <chrono>
++#include <optional>
++#include <string>
++#include <string_view>
++#include <utility>
++
++namespace lva::app {
++
++// wpa_supplicant's printf_encode escapes non-ASCII octets, quotes and backslashes.
++// Leave binary SSIDs in their printable form rather than sending invalid protobuf.
++inline std::string DecodeSsid(std::string_view encoded) {
++    std::string text;
++    for (std::size_t i = 0; i < encoded.size(); ++i) {
++        char c = encoded[i];
++        if (c == '\\') {
++            if (++i == encoded.size()) return {};
++            c = encoded[i];
++            if (c == 'x') {
++                if (i + 2 >= encoded.size()) return {};
++                unsigned char byte{};
++                const char* start = encoded.data() + i + 1;
++                auto result = std::from_chars(start, start + 2, byte, 16);
++                if (result.ec != std::errc{} || result.ptr != start + 2) return {};
++                c = static_cast<char>(byte);
++                i += 2;
++            } else if (c != '\\' && c != '"') {
++                return std::string(encoded);
++            }
++        }
++        if (static_cast<unsigned char>(c) < 32 || c == 127) return std::string(encoded);
++        text += c;
++    }
++    return utf8_range_IsValid(text.data(), text.size()) ? text : std::string(encoded);
++}
++
++struct WifiStatus {
++    std::string ip, ssid;
++
++    static WifiStatus Parse(std::string_view status) {
++        WifiStatus wifi;
++        bool connected = false;
++        while (!status.empty()) {
++            const auto end = status.find('\n');
++            const auto line = status.substr(0, end);
++            if (line == "wpa_state=COMPLETED") connected = true;
++            if (line == "mode=AP") return {};
++            if (line.starts_with("ssid=")) wifi.ssid = DecodeSsid(line.substr(5));
++            if (line.starts_with("ip_address=")) wifi.ip = line.substr(11);
++            if (end == std::string_view::npos) break;
++            status.remove_prefix(end + 1);
++        }
++        if (!connected) return {};
++        in_addr addr{};
++        const bool valid = ::inet_pton(AF_INET, wifi.ip.c_str(), &addr) == 1;
++        const auto host = ntohl(addr.s_addr);
++        if (!valid || host == INADDR_ANY || (host >> 24) == 127 || (host >> 16) == 0xa9fe)
++            wifi.ip.clear();
++        return wifi;
++    }
++};
++
++// One local STATUS request for both sensors. Never block the audio/API loop
++// waiting for supplicant; collect the reply on a subsequent runtime tick.
++class WifiStatusReader {
++   public:
++    using Clock = std::chrono::steady_clock;
++    WifiStatusReader() = default;
++    WifiStatusReader(const WifiStatusReader&) = delete;
++    WifiStatusReader& operator=(const WifiStatusReader&) = delete;
++    ~WifiStatusReader() { Close(); }
++
++    void Refresh() { if (fd_ < 0) next_ = {}; }
++
++    std::optional<WifiStatus> Poll(Clock::time_point now) {
++        if (fd_ < 0) {
++            if (now < next_) return std::nullopt;
++            next_ = now + std::chrono::seconds(60);
++            fd_ = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++            // Linux autobind allocates a unique abstract reply address, no files.
++            const sockaddr_un local{AF_UNIX, {}};
++            const sockaddr_un peer{AF_UNIX, "/run/wpa_supplicant/wlan0"};
++            if (fd_ < 0 || ::bind(fd_, reinterpret_cast<const sockaddr*>(&local), sizeof(sa_family_t)) < 0 ||
++                ::connect(fd_, reinterpret_cast<const sockaddr*>(&peer), sizeof(peer)) < 0 ||
++                ::send(fd_, "STATUS", 6, MSG_NOSIGNAL) != 6) {
++                Close();
++                return WifiStatus{};
++            }
++            deadline_ = now + std::chrono::seconds(2);
++            return std::nullopt;
++        }
++        char reply[4096];
++        const auto n = ::recv(fd_, reply, sizeof(reply), MSG_TRUNC);
++        if (n < 0 && (errno == EAGAIN || errno == EINTR) && now < deadline_) return std::nullopt;
++        Close();
++        if (n <= 0 || static_cast<std::size_t>(n) > sizeof(reply)) return WifiStatus{};
++        return WifiStatus::Parse({reply, static_cast<std::size_t>(n)});
++    }
++
++   private:
++    void Close() { if (fd_ >= 0) ::close(std::exchange(fd_, -1)); }
++    int fd_ = -1;
++    Clock::time_point next_{}, deadline_{};
++};
++
++}  // namespace lva::app
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+index c2d2e39..5bc36db 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -5,6 +5,7 @@
+ #include "app/Application.h"
+ #include "audio/LibMpvPlayer.h"
+ #include "audio/WebRtcProcessor.h"
++#include "entities/CmccWifiText.h"
+ #include "entities/EventEntity.h"
+ #include "entities/MediaPlayerEntity.h"
+ #include "entities/MuteSwitchEntity.h"
+@@ -278,12 +279,19 @@ void Application::RegisterEntities() {
+     network_switch_ptr = RegisterEntity(state, std::move(network_switch));
+ 
+     RegisterCmccBoardEntities(next_key);
++    // Append to preserve existing keys, including boards without cmcc_array.
++    wifi_ip = RegisterEntity(state, std::make_unique<lva::entities::CmccWifiText>(
++        next_key++, "wifi_ip_address", "Wi-Fi IP Address", "mdi:ip-network"));
++    wifi_ssid = RegisterEntity(state, std::make_unique<lva::entities::CmccWifiText>(
++        next_key++, "wifi_ssid", "Wi-Fi SSID", "mdi:wifi"));
++    PublishCmccBoardState();
+ 
+     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
+ 
+-    if (update_entity_ptr != nullptr) {
+-        state.on_client_authenticated = [this] { update_entity_ptr->TriggerCheck(); };
+-    }
++    state.on_client_authenticated = [this] {
++        wifi_status.Refresh();
++        if (update_entity_ptr) update_entity_ptr->TriggerCheck();
++    };
+ }
+ 
+ }  // namespace lva::app
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/CmccWifiText.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/CmccWifiText.h
+new file mode 100644
+index 0000000..1c6b1d7
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/CmccWifiText.h
+@@ -0,0 +1,45 @@
++#pragma once
++
++#include <utility>
++
++#include "api.pb.h"
++#include "entities/Entity.h"
++#include "protocol/MessageRegistry.h"
++
++namespace lva::entities {
++
++class CmccWifiText final : public Entity {
++   public:
++    CmccWifiText(std::uint32_t key, const char* id, const char* label, const char* icon)
++        : Entity(key, id, label), icon_(icon) {}
++
++    void OnListEntities(const ResponseSink& sink) override {
++        ::ListEntitiesTextSensorResponse info;
++        info.set_key(key());
++        info.set_object_id(object_id());
++        info.set_name(name());
++        info.set_icon(icon_);
++        info.set_entity_category(::ENTITY_CATEGORY_DIAGNOSTIC);
++        sink(proto::MessageId<::ListEntitiesTextSensorResponse>(), info);
++    }
++
++    void OnSubscribeStates(const ResponseSink& sink) override {
++        ::TextSensorStateResponse reply;
++        reply.set_key(key());
++        reply.set_state(value_);
++        reply.set_missing_state(value_.empty());
++        sink(proto::MessageId<::TextSensorStateResponse>(), reply);
++    }
++
++    void Update(std::string value, const ResponseSink& sink) {
++        if (value == value_) return;
++        value_ = std::move(value);
++        if (sink) OnSubscribeStates(sink);
++    }
++
++   private:
++    const char* icon_;
++    std::string value_;
++};
++
++}  // namespace lva::entities
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
+index fc53a68..cdef8a6 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
+@@ -33,6 +33,22 @@ bool IsVoiceMessage(std::uint32_t msg_type_id) {
+            msg_type_id == kIdVoiceAssistantAnnounceFinished;
+ }
+ 
++bool IsEntityState(std::uint32_t id) {
++    switch (id) {
++        case kIdSensorStateResponse:
++        case kIdTextSensorStateResponse:
++        case kIdSwitchStateResponse:
++        case kIdNumberStateResponse:
++        case kIdSelectStateResponse:
++        case kIdMediaPlayerStateResponse:
++        case kIdEventResponse:
++        case kIdUpdateStateResponse:
++            return true;
++        default:
++            return false;
++    }
++}
++
+ bool SetNonBlocking(int fd) {
+     int flags = ::fcntl(fd, F_GETFL, 0);
+     if (flags < 0) return false;
+@@ -140,10 +156,12 @@ bool ApiServer::Start() {
+     state_.broadcast = [this](std::uint32_t msg_type_id,
+                               const ::google::protobuf::MessageLite& msg) {
+         const bool voice = IsVoiceMessage(msg_type_id);
++        const bool entity = IsEntityState(msg_type_id);
+         bool sent = false;
+         for (auto& [fd, conn] : connections_) {
+             (void)fd;
+             if (conn && !conn->closed() && conn->authenticated() &&
++                (!entity || conn->states_subscribed()) &&
+                 (!voice || conn->voice_subscribed())) {
+                 sent = conn->SendSerializedMessage(msg_type_id, msg) || sent;
+             }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+index 589b6a7..127bfb4 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+@@ -281,8 +281,12 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             return Send(done);
+         }
+ 
+-        case kIdSubscribeStatesRequest:
+-        case kIdSubscribeHomeAssistantStatesRequest: {
++        case kIdSubscribeHomeAssistantStatesRequest:
++            // HA asks which of its own states we need, not for a second snapshot.
++            return true;
++
++        case kIdSubscribeStatesRequest: {
++            states_subscribed_ = true;
+             const auto sink = MakeSink();
+             for (const auto& entity : state_.entities) {
+                 entity->OnSubscribeStates(sink);
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h
+index 696db9f..2bf97e4 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h
+@@ -37,6 +37,7 @@ class Connection {
+     bool closed() const noexcept { return closed_; }
+ 
+     bool authenticated() const noexcept { return authenticated_; }
++    bool states_subscribed() const noexcept { return states_subscribed_; }
+ 
+     // Set by SubscribeVoiceAssistantRequest; voice traffic goes only here.
+     bool voice_subscribed() const noexcept { return voice_subscribed_; }
+@@ -72,6 +73,7 @@ class Connection {
+     int epoll_fd_;  // Borrowed from ApiServer; all sends run on its loop thread.
+     bool closed_ = false;
+     bool authenticated_ = false;
++    bool states_subscribed_ = false;
+     bool voice_subscribed_ = false;
+     std::chrono::steady_clock::time_point next_time_request_{};
+     std::size_t time_retry_step_ = 0;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp
+index 58c4591..6afe27d 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp
+@@ -23,6 +23,10 @@ std::string_view MessageName(std::uint32_t id) noexcept {
+         case kIdListEntitiesDoneResponse:              return "ListEntitiesDoneResponse";
+         case kIdSubscribeStatesRequest:                return "SubscribeStatesRequest";
+         case kIdSubscribeHomeAssistantStatesRequest:   return "SubscribeHomeAssistantStatesRequest";
++        case kIdListEntitiesSensorResponse:            return "ListEntitiesSensorResponse";
++        case kIdSensorStateResponse:                   return "SensorStateResponse";
++        case kIdListEntitiesTextSensorResponse:        return "ListEntitiesTextSensorResponse";
++        case kIdTextSensorStateResponse:               return "TextSensorStateResponse";
+ 
+         case kIdListEntitiesSwitchResponse:            return "ListEntitiesSwitchResponse";
+         case kIdSwitchStateResponse:                   return "SwitchStateResponse";
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h
+index 53081ed..263dff7 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h
+@@ -24,6 +24,10 @@ class ListEntitiesRequest;
+ class ListEntitiesDoneResponse;
+ class SubscribeStatesRequest;
+ class SubscribeHomeAssistantStatesRequest;
++class ListEntitiesSensorResponse;
++class SensorStateResponse;
++class ListEntitiesTextSensorResponse;
++class TextSensorStateResponse;
+ class ListEntitiesSwitchResponse;
+ class SwitchStateResponse;
+ class SwitchCommandRequest;
+@@ -90,6 +94,11 @@ LVA_DECLARE_MESSAGE_ID(::SubscribeStatesRequest,                kIdSubscribeStat
+ LVA_DECLARE_MESSAGE_ID(::SubscribeHomeAssistantStatesRequest,
+                        kIdSubscribeHomeAssistantStatesRequest)
+ 
++LVA_DECLARE_MESSAGE_ID(::ListEntitiesSensorResponse, kIdListEntitiesSensorResponse)
++LVA_DECLARE_MESSAGE_ID(::SensorStateResponse, kIdSensorStateResponse)
++LVA_DECLARE_MESSAGE_ID(::ListEntitiesTextSensorResponse, kIdListEntitiesTextSensorResponse)
++LVA_DECLARE_MESSAGE_ID(::TextSensorStateResponse, kIdTextSensorStateResponse)
++
+ LVA_DECLARE_MESSAGE_ID(::ListEntitiesSwitchResponse, kIdListEntitiesSwitchResponse)
+ LVA_DECLARE_MESSAGE_ID(::SwitchStateResponse,        kIdSwitchStateResponse)
+ LVA_DECLARE_MESSAGE_ID(::SwitchCommandRequest,       kIdSwitchCommandRequest)
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
+index 018c3cf..53f051a 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
+@@ -30,6 +30,11 @@ inline constexpr std::uint32_t kIdListEntitiesDoneResponse              = 19;
+ inline constexpr std::uint32_t kIdSubscribeStatesRequest                = 20;
+ inline constexpr std::uint32_t kIdSubscribeHomeAssistantStatesRequest   = 38;
+ 
++inline constexpr std::uint32_t kIdListEntitiesSensorResponse            = 16;
++inline constexpr std::uint32_t kIdSensorStateResponse                   = 25;
++inline constexpr std::uint32_t kIdListEntitiesTextSensorResponse        = 18;
++inline constexpr std::uint32_t kIdTextSensorStateResponse               = 27;
++
+ inline constexpr std::uint32_t kIdListEntitiesSwitchResponse            = 17;
+ inline constexpr std::uint32_t kIdSwitchStateResponse                   = 26;
+ inline constexpr std::uint32_t kIdSwitchCommandRequest                  = 33;

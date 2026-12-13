@@ -385,6 +385,9 @@ func followSpeakerLights() {
 			rgb = thinkRGB
 		case "speaking":
 			rgb = speakRGB
+			if sharedVoiceBoard() && exists("/run/cmcc-ha/quiet") {
+				rgb = [3]int{0, 5, 10}
+			}
 		default:
 			phase = ""
 		}
@@ -438,6 +441,8 @@ func followSpeakerLights() {
 			}
 		case audio.MicMuted:
 			lights = s1VoiceLights(muteRGB, nil)
+		case !playing && sharedVoiceBoard() && exists("/run/cmcc-ha/night"):
+			lights = s1VoiceLights([3]int{32, 12, 3}, nil)
 		default:
 			lights = s1IdleOrMusicLights(now, prefs, playing, audio.MediaMuted)
 		}

@@ -1,0 +1,501 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+index afb08f3..23d59af 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -6,6 +6,8 @@
+ #include "audio/LibMpvPlayer.h"
+ #include "audio/WebRtcProcessor.h"
+ #include "entities/CmccWifiText.h"
++#include "entities/ButtonEntity.h"
++#include "satellite/Satellite.h"
+ #include "entities/EventEntity.h"
+ #include "entities/MediaPlayerEntity.h"
+ #include "entities/MuteSwitchEntity.h"
+@@ -298,6 +300,49 @@ void Application::RegisterRemainingEntities(std::uint32_t next_key) {
+         next_key++, "wifi_ssid", "Wi-Fi SSID", "mdi:wifi"));
+     if (state.HemiaoOnly()) {
+         using Select = lva::entities::SelectEntity;
++        using Button = lva::entities::ButtonEntity;
++        auto button = [&](const char* id, const char* label, const char* icon, std::string command) {
++            RegisterEntity(state, std::make_unique<Button>(next_key++, Button::Config{
++                .object_id=id, .display_name=label, .icon=icon, .device_class="", .entity_category=1,
++                .on_click=[this, command] { if (satellite) satellite->HouseholdCommand(command); }}));
++        };
++        static const std::vector<std::string> members{"成员1", "成员2", "成员3", "成员4", "成员5", "成员6", "成员7", "成员8"};
++        RegisterEntity(state, std::make_unique<Select>(next_key++, Select::Config{
++            .object_id="voice_member", .display_name="声纹成员", .icon="mdi:account-multiple", .options=members,
++            .getter=[this] { return members.at(state.voice_member); },
++            .setter=[this](const std::string& value) {
++                auto it = std::find(members.begin(), members.end(), value);
++                if (it != members.end()) state.voice_member = static_cast<int>(it-members.begin());
++            }}));
++        button("voice_enroll", "开始录入声纹", "mdi:microphone-plus", "enroll");
++        button("voice_cancel", "取消声纹操作", "mdi:close", "cancel");
++        button("voice_delete", "删除所选声纹", "mdi:account-remove", "delete");
++        button("room_calibrate", "房间声学校准", "mdi:waveform", "calibrate");
++        auto text = [&](const char* id, const char* label, const char* icon) {
++            return RegisterEntity(state, std::make_unique<lva::entities::CmccWifiText>(next_key++, id, label, icon));
++        };
++        auto* status = text("voice_progress", "声纹状态", "mdi:microphone-message");
++        auto* speaker = text("current_speaker", "当前说话人", "mdi:account-voice");
++        auto* calibration = text("room_calibration", "房间校准状态", "mdi:home-sound-in");
++        state.report_voice = [this, status, speaker, calibration](const std::string& field, const std::string& value) {
++            auto* target = field == "speaker" ? speaker : field == "status" ? status : calibration;
++            target->Update(value, state.broadcast);
++        };
++        speaker->Update("未知", {});
++        calibration->Update("待机", {});
++        auto mode = [&](const char* id, const char* label, const char* icon, bool lva::state::Preferences::*pref) {
++            RegisterEntity(state, std::make_unique<Select>(next_key++, Select::Config{
++                .object_id=id, .display_name=label, .icon=icon, .options={"关闭", "开启"},
++                .getter=[this, pref] { return state.preferences.*pref ? "开启" : "关闭"; },
++                .setter=[this, pref](const std::string& value) {
++                    if (value != "关闭" && value != "开启") return;
++                    state.preferences.*pref = value == "开启";
++                    state.SavePreferences();
++                    if (satellite) satellite->UpdateNightLight();
++                }}));
++        };
++        mode("night_light", "环形夜灯", "mdi:lightbulb-night", &lva::state::Preferences::night_light);
++        mode("fast_endpoint", "本地快速断句", "mdi:microphone-check", &lva::state::Preferences::fast_endpoint);
+         static const std::vector<std::string> modes{"正常", "自动轻声", "始终轻声"};
+         RegisterEntity(state, std::make_unique<Select>(next_key++, Select::Config{
+             .object_id = "reply_mode", .display_name = "耳语模式", .icon = "mdi:volume-low",
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Household.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Household.h
+new file mode 100644
+index 0000000..ba83c3c
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Household.h
+@@ -0,0 +1,169 @@
++#pragma once
++
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <array>
++#include <algorithm>
++#include <chrono>
++#include <cstring>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace lva::satellite {
++// Private, local link to cmcc-web. Only local factory detections may create
++// a pending request. Neither a network message nor a late reply opens the mic.
++class Household {
++    using Clock = std::chrono::steady_clock;
++    static constexpr char client[] = "/run/cmcc-ha/household.sock";
++    static constexpr char service[] = "/run/cmcc-household.sock";
++    int fd_ = -1;
++    std::vector<std::int16_t> history_;
++    size_t pos_ = 0, used_ = 0;
++    std::uint64_t seq_ = 0;
++    Clock::time_point pending_{}, confirm_{}, refresh_{}, clear_{}, limit_{};
++    int beam_ = -1;
++    bool grouped_ = false;
++    bool recognition_ = false;
++    bool active_ = false;
++    std::string key_;
++
++    bool Send(const std::string& data) {
++        sockaddr_un dst{};
++        dst.sun_family = AF_UNIX;
++        std::strcpy(dst.sun_path, service);
++        return fd_ >= 0 && sendto(fd_, data.data(), data.size(), MSG_DONTWAIT | MSG_NOSIGNAL,
++            reinterpret_cast<sockaddr*>(&dst), sizeof(dst)) == static_cast<ssize_t>(data.size());
++    }
++    void Report(const std::string& field, const std::string& value) {
++        if (report) report(field, value);
++    }
++   public:
++    std::function<void(const std::string&, const std::string&)> report;
++    ~Household() { if (fd_ >= 0) { close(fd_); unlink(client); } }
++    void Open() {
++        grouped_ = access("/run/sl1-config/voice-group.json", F_OK) == 0;
++        history_.resize(25600);
++        fd_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++        if (fd_ < 0) return;
++        sockaddr_un addr{};
++        addr.sun_family = AF_UNIX;
++        std::strcpy(addr.sun_path, client);
++        unlink(client);
++        if (bind(fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) || chmod(client, 0600)) {
++            close(fd_); fd_ = -1;
++        }
++    }
++    void Add(const std::int16_t* data, std::size_t count) {
++        if (history_.empty() || (!grouped_ && !recognition_ && !active_)) return;
++        for (size_t i = 0; i < count; ++i) {
++            history_[pos_++] = data[i];
++            if (pos_ == history_.size()) pos_ = 0;
++        }
++        used_ = std::min(history_.size(), used_ + count);
++    }
++    void Cancel() {
++        pending_ = confirm_ = clear_ = limit_ = {};
++        key_.clear();
++        Report("speaker", "未知");
++        if (active_) Send("cancel");
++        active_ = false;
++        std::fill(history_.begin(), history_.end(), 0);
++        used_ = pos_ = 0;
++    }
++    bool Confirm() {
++        if (!active_) return false;
++        if (Clock::now() < confirm_) {
++            confirm_ = {};
++            used_ = pos_ = 0;
++            limit_ = Clock::now() + std::chrono::seconds(92);
++            if (!Send("confirm")) Cancel();
++        }
++        return true;
++    }
++    bool Busy() const { return active_; }
++    void Command(const std::string& cmd) {
++        if (cmd == "cancel") { Cancel(); return; }
++        if (cmd.starts_with("enroll ") || cmd.starts_with("delete ")) {
++            Cancel();
++            active_ = true;
++            confirm_ = Clock::now() + std::chrono::seconds(30);
++            limit_ = confirm_ + std::chrono::seconds(2);
++        }
++        if (!Send(cmd)) { active_ = false; Report("status", "本机语音服务不可用"); }
++    }
++    // Return true to hold or suppress this wake. PCM never leaves this host.
++    bool Request(int beam, bool eligible) {
++        key_ = std::to_string(++seq_);
++        Report("speaker", "未知");
++        pending_ = {};
++        if (!active_ && !eligible) return true;
++        if (!active_ && !grouped_ && !recognition_) return false;
++        std::string data = (active_ ? "sample " : "wake ") + key_ + "\n";
++        if (used_) {
++            auto append = [&](size_t start, size_t n) {
++                data.append(reinterpret_cast<const char*>(history_.data()+start), n*2);
++            };
++            if (used_ == history_.size()) { append(pos_, used_-pos_); append(0, pos_); }
++            else append(0, used_);
++        }
++        if (active_) used_ = pos_ = 0;
++        if (!Send(data)) return active_ || grouped_;
++        if (active_) return true;
++        beam_ = beam;
++        pending_ = Clock::now() + std::chrono::milliseconds(700);
++        return true;
++    }
++    template<class F> void Poll(F accept) {
++        if (fd_ < 0) return;
++        const auto now = Clock::now();
++        if (active_ && now >= limit_) Cancel();
++        if (now >= refresh_) {
++            refresh_ = now + std::chrono::seconds(5);
++            if (!Send("status")) Report("status", "本机语音服务不可用");
++        }
++        if (clear_ != Clock::time_point{} && now >= clear_) {
++            clear_ = {}; Report("speaker", "未知");
++        }
++        if (pending_ != Clock::time_point{} && now >= pending_) {
++            pending_ = {};
++            key_.clear();
++            if (!grouped_ && !active_) accept(beam_);
++            else Report("status", "协调超时");
++        }
++        for (int i=0; i<12; ++i) {
++            sockaddr_un from{};
++            socklen_t len = sizeof(from);
++            char buf[512];
++            auto n = recvfrom(fd_, buf, sizeof(buf), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&from), &len);
++            if (n <= 0) break;
++            if (std::strncmp(from.sun_path, service, sizeof(from.sun_path)) != 0) continue;
++            std::string line(buf, n);
++            if (line == "profiles 1" || line == "profiles 0") {
++                recognition_ = line.back() == '1';
++                if (!recognition_ && !active_ && !grouped_ && used_) {
++                    pos_ = used_ = 0;
++                    std::fill(history_.begin(), history_.end(), 0);
++                }
++            } else if (line.starts_with("status ")) {
++                Report("status", line.substr(7));
++            } else if (line.starts_with("done ")) {
++                active_ = false; confirm_ = {}; Report("status", line.substr(5));
++                std::fill(history_.begin(), history_.end(), 0);
++                used_ = pos_ = 0;
++            } else if (line.starts_with("calibration ")) {
++                Report("calibration", line.substr(12));
++            } else if (line == "yes " + key_ && pending_ != Clock::time_point{} && !active_) {
++                pending_ = {}; accept(beam_);
++            } else if (line == "no " + key_) {
++                pending_ = {}; key_.clear();
++            } else if (!key_.empty() && line.starts_with("speaker " + key_ + " ")) {
++                Report("speaker", line.substr(9 + key_.size()));
++                clear_ = now + std::chrono::seconds(15);
++            }
++        }
++    }
++};
++}  // namespace lva::satellite
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h
+index 2824d94..7cf584a 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h
+@@ -13,12 +13,17 @@ class QuietSpeech {
+             if (++samples_ != 320) continue;
+             if (power_ >= 320LL * 600 * 600) ++loud_;
+             else if (power_ >= 320LL * 50 * 50) ++quiet_;
++            if (power_ >= 320LL * 100 * 100) { ++voice_; silence_ = 0; }
++            else if (power_ < 320LL * 40 * 40) ++silence_;
++            else silence_ = 0;
+             power_ = samples_ = 0;
+         }
+     }
+     bool Quiet() const { return quiet_ >= 12 && quiet_ >= 9ULL * loud_; }
++    bool Ended() const { return voice_ >= 12 && silence_ >= 32; }
+    private:
+     std::int64_t power_ = 0;
+     unsigned samples_ = 0, quiet_ = 0, loud_ = 0;
++    unsigned voice_ = 0, silence_ = 0;
+ };
+ }  // namespace lva::satellite
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+index 0384dfe..c35d156 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <filesystem>
++#include <fcntl.h>
+ 
+ #include <malloc.h>
+ #include <optional>
+@@ -95,7 +96,37 @@ Satellite::Satellite(lva::state::ServerState& state,
+                      std::function<void(bool)> duck_sendspin)
+     : music_player_(&music_player), duck_sendspin_(std::move(duck_sendspin)),
+       state_(state), mic_ring_(mic_ring), engine_(engine),
+-      announce_player_(announce_player) {}
++      announce_player_(announce_player) {
++    if (state.HemiaoOnly()) {
++        household_.report = state.report_voice;
++        household_.Open();
++        UpdateNightLight();
++        unlink("/run/cmcc-ha/quiet");
++    }
++}
++
++void Satellite::UpdateNightLight() {
++    const char* path = "/run/cmcc-ha/night";
++    if (!state_.preferences.night_light) unlink(path);
++    else if (int fd = creat(path, 0600); fd >= 0) close(fd);
++}
++
++void Satellite::HouseholdCommand(std::string command) {
++    if (command != "cancel") {
++        if (!IsIdle() || state_.mic_muted || household_.Busy() || !engine_.FactoryModelActive()) {
++            state_.report_voice(command == "calibrate" ? "calibration" : "status", "请检查唤醒引擎、麦克风和当前会话");
++            return;
++        }
++        if (command != "calibrate") command += " " + std::to_string(state_.voice_member + 1);
++    }
++    household_.Command(command);
++}
++
++void Satellite::StartListeningFromButton() {
++    if (state_.mic_muted || household_.Confirm()) return;
++    household_.Cancel();
++    StartPipeline({});
++}
+ 
+ Satellite::~Satellite() {
+     CancelLocalTts();
+@@ -389,6 +420,7 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+ }
+ 
+ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played) {
++    if (state_.mic_muted || household_.Busy()) { OnMicMuted(); return; }
+     if (!pipeline_active_) {
+         LVA_LOGD(kTag, "OpenStreamToHa: pipeline no longer active; skip");
+         return;
+@@ -446,7 +478,8 @@ void Satellite::PumpAudioToHa() {
+     // Drain while idle, so an overrun only means streaming fell behind.
+     if (!is_streaming_audio_ || !state_.broadcast ||
+         state_.mic_muted.load(std::memory_order_relaxed)) {
+-        while (mic_ring_.Read(chunk.data(), chunk.size()) > 0) {
++        while (const auto n = mic_ring_.Read(chunk.data(), chunk.size())) {
++            if (!state_.mic_muted) household_.Add(chunk.data(), n);
+         }
+         return;
+     }
+@@ -456,13 +489,22 @@ void Satellite::PumpAudioToHa() {
+             mic_ring_.Read(chunk.data(), chunk.size());
+         if (got == 0) break;
+ 
+-        if (ha_user_speaking_ && state_.preferences.reply_mode == 1)
++        household_.Add(chunk.data(), got);
++        if (ha_user_speaking_ && (state_.preferences.reply_mode == 1 || state_.preferences.fast_endpoint))
+             quiet_speech_.Add(chunk.data(), got);
+         ::VoiceAssistantAudio audio_msg;
+         audio_msg.set_data(reinterpret_cast<const char*>(chunk.data()),
+                            got * sizeof(std::int16_t));
+         if (state_.broadcast(lva::proto::kIdVoiceAssistantAudio, audio_msg)) {
+             ha_last_audio_at_ = std::chrono::steady_clock::now();
++            if (state_.HemiaoOnly() && state_.preferences.fast_endpoint && ha_user_speaking_ && quiet_speech_.Ended()) {
++                ::VoiceAssistantAudio end;
++                end.set_end(true);  // End input, not the HA intent or TTS.
++                if (state_.broadcast(lva::proto::kIdVoiceAssistantAudio, end)) {
++                    OnVoiceEvent(kEvtSttVadEnd, {});
++                    break;
++                }
++            }
+         }
+     }
+ }
+@@ -576,6 +618,7 @@ void Satellite::PlayTts() {
+     const auto mode = state_.preferences.reply_mode;
+     if (state_.HemiaoOnly() && (mode == 2 || (mode == 1 && quiet_speech_.Quiet()))) {
+         quiet_playback_ = true;
++        if (int fd = creat("/run/cmcc-ha/quiet", 0600); fd >= 0) close(fd);
+         announce_player_->SetGain(0.25);
+         LVA_LOGI(kTag, "quiet reply gain enabled");
+     }
+@@ -592,6 +635,7 @@ void Satellite::PlayTts() {
+ 
+ void Satellite::RestoreReplyGain() {
+     if (std::exchange(quiet_playback_, false) && announce_player_) {
++        unlink("/run/cmcc-ha/quiet");
+         announce_player_->SetGain(1.0);
+         LVA_LOGI(kTag, "quiet reply gain restored");
+     }
+@@ -974,7 +1018,17 @@ void Satellite::OnLoopTick() {
+         std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+         wake.swap(pending_wake_);
+     }
+-    if (wake) StartPipeline(WakeWordPhraseFor(wake->model_id), wake->beam);
++    if (wake && !state_.mic_muted) {
++        if (!state_.HemiaoOnly()) StartPipeline(WakeWordPhraseFor(wake->model_id), wake->beam);
++        else {
++            const bool eligible = LocalVoiceEnabled() || (state_.has_voice_client && state_.has_voice_client());
++            if (eligible && !household_.Busy()) InterruptTurn();
++            if (!household_.Request(wake->beam, eligible)) StartPipeline(lva::audio::WakeWordEngine::kFactoryWakeWord, wake->beam);
++        }
++    }
++    household_.Poll([this](int beam) {
++        if (!state_.mic_muted) StartPipeline(lva::audio::WakeWordEngine::kFactoryWakeWord, beam);
++    });
+ 
+     if (pending_stop_.exchange(false, std::memory_order_acq_rel)) {
+         ProcessStopDetected();
+@@ -1069,6 +1123,7 @@ void Satellite::ResetHaPipeline(const char* reason) {
+ }
+ 
+ void Satellite::OnDisconnected() {
++    household_.Cancel();
+     ha_run_ = HaRun::Idle;
+     RestoreReplyGain();
+     {
+@@ -1100,6 +1155,7 @@ void Satellite::OnDisconnected() {
+ }
+ 
+ void Satellite::OnMicMuted() {
++    household_.Cancel();
+     const bool was_streaming = is_streaming_audio_.load(std::memory_order_relaxed);
+     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
+     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+index 685a47b..273962f 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -16,6 +16,7 @@
+ 
+ #include "audio/ExternalWakeWord.h"
+ #include "satellite/QuietSpeech.h"
++#include "satellite/Household.h"
+ 
+ namespace lva::audio    { class WakeWordEngine; class PcmRingBuffer; class IAudioPlayer; class ITextToSpeech; class MicroWakeWord; class OpenWakeWord; }
+ namespace lva::state    { class ServerState; }
+@@ -53,7 +54,9 @@ class Satellite {
+     void OnStopDetected();
+ 
+     void OnTapPressed();
+-    void StartListeningFromButton() { StartPipeline({}); }
++    void StartListeningFromButton();
++    void HouseholdCommand(std::string command);
++    void UpdateNightLight();
+     bool AbortSpeechIfSpeaking();
+     void PrepareForMediaAnnouncement();
+     bool OwnsAnnouncePlayback() const;
+@@ -128,6 +131,7 @@ class Satellite {
+     enum class HaRun { Idle, Starting, Running };
+     HaRun ha_run_ = HaRun::Idle;
+     QuietSpeech quiet_speech_;
++    Household household_;
+     bool quiet_playback_ = false;
+     unsigned follow_ups_ = 0;
+     bool auto_follow_ = false;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
+index 69f4bf4..dd737d6 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
+@@ -188,6 +188,8 @@ void PopulateFromJson(Preferences& out,
+         if (mode >= 0 && mode <= 2) out.reply_mode = mode;
+     }
+     out.follow_up = obj.contains("follow_up") && obj.at("follow_up") == true;
++    out.night_light = obj.contains("night_light") && obj.at("night_light") == true;
++    out.fast_endpoint = obj.contains("fast_endpoint") && obj.at("fast_endpoint") == true;
+     out.mic_mute              = CoerceInt(obj.value("mic_mute", 1), 1) == 0 ? 0 : 1;
+     if (const auto it = obj.find("mic_noise_suppression"); it != obj.end()) {
+         out.mic_noise_suppression = CoerceInt(*it, out.mic_noise_suppression);
+@@ -238,6 +240,8 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
+     obj["thinking_sound"] = prefs.thinking_sound ? 1 : 0;
+     obj["reply_mode"] = prefs.reply_mode;
+     obj["follow_up"] = prefs.follow_up;
++    obj["night_light"] = prefs.night_light;
++    obj["fast_endpoint"] = prefs.fast_endpoint;
+ 
+     if (prefs.format() == Preferences::Format::kSound) {
+         const double v = prefs.volume.has_value() ? *prefs.volume : 1.0;
+@@ -363,7 +367,7 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
+ }
+ 
+ std::set<std::string> Preferences::AllFields() {
+-    return {"active_wake_words", "volume", "thinking_sound", "reply_mode", "follow_up", "mic_mute", "mic_noise_suppression",
++    return {"active_wake_words", "volume", "thinking_sound", "reply_mode", "follow_up", "night_light", "fast_endpoint", "mic_mute", "mic_noise_suppression",
+             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
+             "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled", "esphome_enabled"};
+ }
+@@ -378,6 +382,8 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
+     changed("thinking_sound", thinking_sound, previous.thinking_sound);
+     changed("reply_mode", reply_mode, previous.reply_mode);
+     changed("follow_up", follow_up, previous.follow_up);
++    changed("night_light", night_light, previous.night_light);
++    changed("fast_endpoint", fast_endpoint, previous.fast_endpoint);
+     changed("mic_mute", mic_mute, previous.mic_mute);
+     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
+     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
+index 861d5c3..0f9a257 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
+@@ -25,6 +25,8 @@ class Preferences {
+     int thinking_sound = 0;
+     int reply_mode = 0;  // normal, automatic, quiet
+     bool follow_up = false;
++    bool night_light = false;
++    bool fast_endpoint = false;
+ 
+     // Seconds; nullopt = CLI default.
+     std::optional<double> continue_conversation_delay;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+index db21db2..2ec90c6 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+@@ -38,6 +38,8 @@ class ServerState {
+     std::string sendspin_client_id; // Public ID, empty until the first successful start.
+ 
+     Preferences preferences;
++    int voice_member = 0;
++    std::function<void(const std::string&, const std::string&)> report_voice;
+     std::filesystem::path preferences_path;
+     std::filesystem::path wakeword_dir;
+ 

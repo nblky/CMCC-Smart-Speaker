@@ -1,0 +1,405 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+index 60c6d49..afb08f3 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -296,6 +296,28 @@ void Application::RegisterRemainingEntities(std::uint32_t next_key) {
+         next_key++, "wifi_ip_address", "Wi-Fi IP Address", "mdi:ip-network"));
+     wifi_ssid = RegisterEntity(state, std::make_unique<lva::entities::CmccWifiText>(
+         next_key++, "wifi_ssid", "Wi-Fi SSID", "mdi:wifi"));
++    if (state.HemiaoOnly()) {
++        using Select = lva::entities::SelectEntity;
++        static const std::vector<std::string> modes{"正常", "自动轻声", "始终轻声"};
++        RegisterEntity(state, std::make_unique<Select>(next_key++, Select::Config{
++            .object_id = "reply_mode", .display_name = "耳语模式", .icon = "mdi:volume-low",
++            .options = modes, .getter = [this] { return modes.at(state.preferences.reply_mode); },
++            .setter = [this](const std::string& value) {
++                auto pos = std::find(modes.begin(), modes.end(), value);
++                if (pos == modes.end()) return;
++                state.preferences.reply_mode = static_cast<int>(pos - modes.begin());
++                state.SavePreferences();
++            }}));
++        RegisterEntity(state, std::make_unique<Select>(next_key++, Select::Config{
++            .object_id = "follow_up", .display_name = "连续对话", .icon = "mdi:chat-processing",
++            .options = {"按 HA 请求", "自动追问 8 秒"},
++            .getter = [this] { return state.preferences.follow_up ? "自动追问 8 秒" : "按 HA 请求"; },
++            .setter = [this](const std::string& value) {
++                if (value != "按 HA 请求" && value != "自动追问 8 秒") return;
++                state.preferences.follow_up = value == "自动追问 8 秒";
++                state.SavePreferences();
++            }}));
++    }
+     PublishCmccBoardState();
+ 
+     LVA_LOGI(kTag, "registered %zu entities", state.entities.size());
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h
+new file mode 100644
+index 0000000..2824d94
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/QuietSpeech.h
+@@ -0,0 +1,24 @@
++#pragma once
++#include <cstddef>
++#include <cstdint>
++
++namespace lva::satellite {
++// Only feed HA VAD-confirmed 16 kHz speech. Exclude silent 20 ms windows;
++// require at least 240 ms of quiet speech and reject mixed/loud commands.
++class QuietSpeech {
++   public:
++    void Add(const std::int16_t* pcm, std::size_t count) {
++        for (std::size_t i = 0; i < count; ++i) {
++            power_ += static_cast<std::int64_t>(pcm[i]) * pcm[i];
++            if (++samples_ != 320) continue;
++            if (power_ >= 320LL * 600 * 600) ++loud_;
++            else if (power_ >= 320LL * 50 * 50) ++quiet_;
++            power_ = samples_ = 0;
++        }
++    }
++    bool Quiet() const { return quiet_ >= 12 && quiet_ >= 9ULL * loud_; }
++   private:
++    std::int64_t power_ = 0;
++    unsigned samples_ = 0, quiet_ = 0, loud_ = 0;
++};
++}  // namespace lva::satellite
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+index bd7b66f..0384dfe 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -114,7 +114,7 @@ void Satellite::OnWakeDetected(const std::string& model_id, float prob, int beam
+     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
+     const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+         std::chrono::steady_clock::now().time_since_epoch()).count();
+-    if (now_ns < refractory_until_ns_.load(std::memory_order_relaxed)) {
++    if (!state_.HemiaoOnly() && now_ns < refractory_until_ns_.load(std::memory_order_relaxed)) {
+         return;  // fast-path drop on ww-engine thread
+     }
+     std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+@@ -272,6 +272,23 @@ std::string Satellite::WakeWordPhraseFor(const std::string& model_id) const {
+     return model_id;
+ }
+ 
++void Satellite::InterruptTurn() {
++    if (!pipeline_active_) return;
++    continue_conversation_ = false;
++    continue_listen_at_ns_ = 0;
++    wake_sound_pending_ = false;
++    if (announce_player_ && !timer_ringing_) announce_player_->Stop();
++    if (speech_active_) FinishSpeech(false);
++    CancelLocalTurn();
++    if (ha_run_ != HaRun::Idle) ResetHaPipeline("new wake");
++    else {
++        StopAudioStreaming();
++        pipeline_active_ = false;
++        Unduck();
++        lva::tr::Show(lva::tr::LedState::Idle);
++    }
++}
++
+ void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
+     const auto now = std::chrono::steady_clock::now();
+@@ -279,7 +296,9 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+         now.time_since_epoch()).count();
+     const bool barge_in = pipeline_active_ && speech_active_ &&
+                           announce_player_ != nullptr;
+-    if (!barge_in &&
++    // Factory beam duplicates are already suppressed in WakeSetup.
++    if (state_.HemiaoOnly()) InterruptTurn();
++    if (!state_.HemiaoOnly() && !barge_in &&
+         now_ns < refractory_until_ns_.load(std::memory_order_relaxed)) {
+         const auto remaining_ms =
+             (refractory_until_ns_.load(std::memory_order_relaxed) - now_ns)
+@@ -313,6 +332,9 @@ void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+              wake_word_phrase.c_str());
+     active_wake_phrase_ = wake_word_phrase;
+     conversation_id_.clear();
++    follow_ups_ = 0;
++    auto_follow_ = false;
++    quiet_speech_ = {};
+     if (select_speech_beam_) select_speech_beam_(beam);
+ 
+     refractory_until_ns_.store(now_ns + 2'000'000'000LL,
+@@ -411,6 +433,7 @@ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_p
+         ResetHaPipeline("HA voice request not delivered");
+         return;
+     }
++    ha_run_ = HaRun::Starting;
+     ArmHaWatchdog(kHaStartTimeout);
+     ha_user_speaking_ = false;
+     ha_last_audio_at_ = std::chrono::steady_clock::now();
+@@ -433,6 +456,8 @@ void Satellite::PumpAudioToHa() {
+             mic_ring_.Read(chunk.data(), chunk.size());
+         if (got == 0) break;
+ 
++        if (ha_user_speaking_ && state_.preferences.reply_mode == 1)
++            quiet_speech_.Add(chunk.data(), got);
+         ::VoiceAssistantAudio audio_msg;
+         audio_msg.set_data(reinterpret_cast<const char*>(chunk.data()),
+                            got * sizeof(std::int16_t));
+@@ -451,6 +476,10 @@ void Satellite::StopAudioStreaming() {
+ }
+ 
+ void Satellite::BeginListening() {
++    tts_url_.clear();
++    tts_played_ = false;
++    quiet_speech_ = {};
++    continue_conversation_ = false;
+     if (state_.mic_muted.load(std::memory_order_relaxed)) {
+         OnMicMuted();
+         return;
+@@ -486,10 +515,12 @@ void Satellite::BeginListening() {
+         ResetHaPipeline("HA continued-listening request not delivered");
+         return;
+     }
++    ha_run_ = HaRun::Starting;
+     ArmHaWatchdog(kHaStartTimeout);
+     ha_user_speaking_ = false;
+     ha_last_audio_at_ = std::chrono::steady_clock::now();
+-    ha_wait_deadline_ = ha_last_audio_at_ + kHaSpeechStartTimeout;
++    ha_wait_deadline_ = ha_last_audio_at_ + (auto_follow_ ? std::chrono::seconds(8) : kHaSpeechStartTimeout);
++    auto_follow_ = false;
+ }
+ 
+ bool Satellite::ScheduleContinuedListening(const char* reason) {
+@@ -542,6 +573,12 @@ void Satellite::PlayTts() {
+     if (timer_ringing_) StopTimerRing();
+     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
+     speech_active_ = true;
++    const auto mode = state_.preferences.reply_mode;
++    if (state_.HemiaoOnly() && (mode == 2 || (mode == 1 && quiet_speech_.Quiet()))) {
++        quiet_playback_ = true;
++        announce_player_->SetGain(0.25);
++        LVA_LOGI(kTag, "quiet reply gain enabled");
++    }
+     if (!announce_player_->Play(tts_url_, [this](bool ok) {
+         if (!ok) LVA_LOGW(kTag, "TTS playback failed asynchronously");
+         FinishSpeech(ok);
+@@ -553,8 +590,16 @@ void Satellite::PlayTts() {
+     }
+ }
+ 
++void Satellite::RestoreReplyGain() {
++    if (std::exchange(quiet_playback_, false) && announce_player_) {
++        announce_player_->SetGain(1.0);
++        LVA_LOGI(kTag, "quiet reply gain restored");
++    }
++}
++
+ void Satellite::FinishSpeech(bool success) {
+     if (!speech_active_.exchange(false, std::memory_order_acq_rel)) return;
++    RestoreReplyGain();
+     CancelLocalTts();
+     if (!success) {
+         continue_conversation_ = false;
+@@ -567,6 +612,11 @@ void Satellite::FinishSpeech(bool success) {
+         done.set_success(success);
+         state_.broadcast(lva::proto::kIdVoiceAssistantAnnounceFinished, done);
+     }
++    if (success && ha_run_ == HaRun::Running && tts_played_) {
++        // Streaming speech may finish before HA supplies the final intent.
++        ArmHaWatchdog(kHaEventTimeout);
++        return;
++    }
+     if (continue_conversation_ && ScheduleContinuedListening("speech done")) return;
+     DisarmHaWatchdog();
+     pipeline_active_ = false;
+@@ -588,6 +638,8 @@ void Satellite::PlayAnnounce(const std::string& media_id,
+     if (!synthesize && media_id.empty()) return;
+ 
+     PrepareForMediaAnnouncement();
++    ha_run_ = HaRun::Idle;
++    auto_follow_ = false;
+     CancelLocalTurn();
+     announce_player_->Stop();
+     continue_listen_at_ns_.store(0, std::memory_order_relaxed);
+@@ -739,6 +791,9 @@ void Satellite::OnTimerSoundEof(bool success) {
+ void Satellite::OnVoiceEvent(
+     int event_type,
+     const std::vector<std::pair<std::string, std::string>>& data) {
++    if (!pipeline_active_ || ha_run_ == HaRun::Idle) return;
++    if (ha_run_ == HaRun::Starting && event_type != kEvtRunStart && event_type != kEvtError) return;
++    if (event_type == kEvtRunStart && ha_run_ != HaRun::Starting) return;
+     // An event (including RUN_START) may arrive after the settle path disarmed
+     // the previous deadline. Restore protection for an active HA turn, rather
+     // than requiring the old watchdog to still be armed. Local voice and
+@@ -749,6 +804,7 @@ void Satellite::OnVoiceEvent(
+     }
+     switch (event_type) {
+         case kEvtRunStart:
++            ha_run_ = HaRun::Running;
+             LVA_LOGD(kTag, "RUN_START");
+             // Some pipelines deliver a TTS URL here; capture if present.
+             for (const auto& [k, v] : data) {
+@@ -759,6 +815,9 @@ void Satellite::OnVoiceEvent(
+             break;
+ 
+         case kEvtError: {
++            ha_run_ = HaRun::Idle;
++            if (announce_player_ && !timer_ringing_) announce_player_->Stop();
++            if (speech_active_) FinishSpeech(false);
+             std::string code, message;
+             for (const auto& [k, v] : data) {
+                 if      (k == "code")    code    = v;
+@@ -838,6 +897,8 @@ void Satellite::OnVoiceEvent(
+             break;
+ 
+         case kEvtIntentEnd:
++            if (state_.HemiaoOnly() && state_.preferences.follow_up && follow_ups_ < 3)
++                auto_follow_ = true;
+             for (const auto& [k, v] : data) {
+                 if (k == "conversation_id") {
+                     conversation_id_ = v;
+@@ -867,6 +928,7 @@ void Satellite::OnVoiceEvent(
+             break;
+ 
+         case kEvtRunEnd:
++            ha_run_ = HaRun::Idle;
+             if (!pipeline_active_) {
+                 LVA_LOGD(kTag, "ignoring RUN_END for an inactive pipeline");
+                 break;
+@@ -876,13 +938,19 @@ void Satellite::OnVoiceEvent(
+                     continue_conversation_ = true;
+                 }
+             }
++            if (auto_follow_ && !continue_conversation_ && state_.preferences.follow_up) {
++                ++follow_ups_;
++                continue_conversation_ = true;
++            } else {
++                auto_follow_ = false;
++            }
+             LVA_LOGI(kTag, "RUN_END (continue=%d tts_played=%d)",
+                      continue_conversation_ ? 1 : 0,
+                      tts_played_ ? 1 : 0);
+             StopAudioStreaming();
+-            if (!tts_played_) {
++            if (!speech_active_) {
+                 if (continue_conversation_ && !state_.mic_muted.load(std::memory_order_relaxed)) {
+-                    ScheduleContinuedListening("RUN_END without TTS");
++                    ScheduleContinuedListening("RUN_END after output");
+                 } else {
+                     DisarmHaWatchdog();
+                     pipeline_active_ = false;
+@@ -920,7 +988,9 @@ void Satellite::OnLoopTick() {
+                 std::chrono::steady_clock::now().time_since_epoch()).count();
+         if (now_ns >= listen_at) {
+             continue_listen_at_ns_.store(0, std::memory_order_relaxed);
+-            if (!pipeline_active_ || !continue_conversation_ || speech_active_) {
++            if (auto_follow_ && !state_.preferences.follow_up) {
++                InterruptTurn();
++            } else if (!pipeline_active_ || !continue_conversation_ || speech_active_) {
+                 LVA_LOGD(kTag, "continued conversation skipped: turn ended or speech active");
+             } else if (state_.mic_muted.load(std::memory_order_relaxed)) {
+                 LVA_LOGD(kTag, "continued conversation skipped: muted");
+@@ -970,7 +1040,7 @@ void Satellite::CheckHaWatchdog() {
+     if (ha_wait_deadline_ != std::chrono::steady_clock::time_point{} &&
+         now >= ha_wait_deadline_) {
+         ResetHaPipeline(is_streaming_audio_
+-                            ? "no speech start from HA within 60 s"
++                            ? "speech start timed out"
+                             : "HA transcription exceeded 60 s");
+     } else if (ha_deadline_ != std::chrono::steady_clock::time_point{} &&
+                now >= ha_deadline_) {
+@@ -979,6 +1049,7 @@ void Satellite::CheckHaWatchdog() {
+ }
+ 
+ void Satellite::ResetHaPipeline(const char* reason) {
++    ha_run_ = HaRun::Idle;
+     LVA_LOGW(kTag, "resetting voice pipeline: %s", reason);
+     DisarmHaWatchdog();
+     StopAudioStreaming();
+@@ -998,6 +1069,12 @@ void Satellite::ResetHaPipeline(const char* reason) {
+ }
+ 
+ void Satellite::OnDisconnected() {
++    ha_run_ = HaRun::Idle;
++    RestoreReplyGain();
++    {
++        std::lock_guard<std::mutex> lock(pending_wake_mutex_);
++        pending_wake_.reset();
++    }
+     const bool stop_voice_playback = pipeline_active_ && !timer_ringing_;
+     conversation_id_.clear();
+     wake_configuration_cancel_ = true;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+index 92761f2..685a47b 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -15,6 +15,7 @@
+ #include <vector>
+ 
+ #include "audio/ExternalWakeWord.h"
++#include "satellite/QuietSpeech.h"
+ 
+ namespace lva::audio    { class WakeWordEngine; class PcmRingBuffer; class IAudioPlayer; class ITextToSpeech; class MicroWakeWord; class OpenWakeWord; }
+ namespace lva::state    { class ServerState; }
+@@ -122,6 +123,14 @@ class Satellite {
+     }
+     void CheckHaWatchdog();
+     void ResetHaPipeline(const char* reason);
++    void InterruptTurn();
++    void RestoreReplyGain();
++    enum class HaRun { Idle, Starting, Running };
++    HaRun ha_run_ = HaRun::Idle;
++    QuietSpeech quiet_speech_;
++    bool quiet_playback_ = false;
++    unsigned follow_ups_ = 0;
++    bool auto_follow_ = false;
+ 
+     void StartTimerRing();
+     void StopTimerRing();
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
+index dc57dec..69f4bf4 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
+@@ -183,6 +183,11 @@ void PopulateFromJson(Preferences& out,
+     }
+ 
+     out.thinking_sound        = CoerceInt(obj.value("thinking_sound", 0), 0) ? 1 : 0;
++    if (obj.contains("reply_mode") && obj.at("reply_mode").is_number_integer()) {
++        const int mode = obj.at("reply_mode").get<int>();
++        if (mode >= 0 && mode <= 2) out.reply_mode = mode;
++    }
++    out.follow_up = obj.contains("follow_up") && obj.at("follow_up") == true;
+     out.mic_mute              = CoerceInt(obj.value("mic_mute", 1), 1) == 0 ? 0 : 1;
+     if (const auto it = obj.find("mic_noise_suppression"); it != obj.end()) {
+         out.mic_noise_suppression = CoerceInt(*it, out.mic_noise_suppression);
+@@ -231,6 +236,8 @@ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
+     }
+ 
+     obj["thinking_sound"] = prefs.thinking_sound ? 1 : 0;
++    obj["reply_mode"] = prefs.reply_mode;
++    obj["follow_up"] = prefs.follow_up;
+ 
+     if (prefs.format() == Preferences::Format::kSound) {
+         const double v = prefs.volume.has_value() ? *prefs.volume : 1.0;
+@@ -356,7 +363,7 @@ bool Preferences::SaveFields(const std::filesystem::path& storage_path,
+ }
+ 
+ std::set<std::string> Preferences::AllFields() {
+-    return {"active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
++    return {"active_wake_words", "volume", "thinking_sound", "reply_mode", "follow_up", "mic_mute", "mic_noise_suppression",
+             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
+             "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled", "esphome_enabled"};
+ }
+@@ -369,6 +376,8 @@ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) co
+     changed("active_wake_words", active_wake_words, previous.active_wake_words);
+     changed("volume", volume, previous.volume);
+     changed("thinking_sound", thinking_sound, previous.thinking_sound);
++    changed("reply_mode", reply_mode, previous.reply_mode);
++    changed("follow_up", follow_up, previous.follow_up);
+     changed("mic_mute", mic_mute, previous.mic_mute);
+     changed("mic_noise_suppression", mic_noise_suppression, previous.mic_noise_suppression);
+     changed("wake_word_1_sensitivity", wake_word_1_sensitivity, previous.wake_word_1_sensitivity);
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
+index 7a0f46f..861d5c3 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
+@@ -23,6 +23,8 @@ class Preferences {
+ 
+     // 0 = disabled, 1 = enabled. Anything outside is treated as 0.
+     int thinking_sound = 0;
++    int reply_mode = 0;  // normal, automatic, quiet
++    bool follow_up = false;
+ 
+     // Seconds; nullopt = CLI default.
+     std::optional<double> continue_conversation_delay;

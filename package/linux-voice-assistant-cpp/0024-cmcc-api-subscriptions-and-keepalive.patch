@@ -1,0 +1,220 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+index 9525b93..df25003 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -39,7 +39,7 @@ void Application::OnPeriodicTick() {
+     music_player->PollDrain();
+     announce_player->PollDrain();
+     satellite->OnLoopTick();
+-    server->PollTimeSync();
++    server->PollConnections();
+     mic_mute_gpio->Poll();
+     if (sound_watcher) sound_watcher->Poll();
+     if (update_entity_ptr) update_entity_ptr->OnPeriodicTick();
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
+index cdef8a6..dc10bc0 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
+@@ -30,6 +30,7 @@ constexpr const char* kTag = "api";
+ bool IsVoiceMessage(std::uint32_t msg_type_id) {
+     return msg_type_id == kIdVoiceAssistantRequest ||
+            msg_type_id == kIdVoiceAssistantAudio ||
++           msg_type_id == kIdVoiceAssistantConfigurationResponse ||
+            msg_type_id == kIdVoiceAssistantAnnounceFinished;
+ }
+ 
+@@ -105,11 +106,11 @@ void ApiServer::Stop() noexcept {
+     }
+ }
+ 
+-void ApiServer::PollTimeSync() {
++void ApiServer::PollConnections() {
+     const auto now = std::chrono::steady_clock::now();
+     for (auto& [fd, connection] : connections_) {
+         (void)fd;
+-        connection->PollTimeSync(now);
++        connection->PollMaintenance(now);
+     }
+ }
+ 
+@@ -157,11 +158,13 @@ bool ApiServer::Start() {
+                               const ::google::protobuf::MessageLite& msg) {
+         const bool voice = IsVoiceMessage(msg_type_id);
+         const bool entity = IsEntityState(msg_type_id);
++        const bool action = msg_type_id == kIdHomeassistantActionRequest;
+         bool sent = false;
+         for (auto& [fd, conn] : connections_) {
+             (void)fd;
+             if (conn && !conn->closed() && conn->authenticated() &&
+                 (!entity || conn->states_subscribed()) &&
++                (!action || (conn->services_subscribed() && conn->voice_subscribed())) &&
+                 (!voice || conn->voice_subscribed())) {
+                 sent = conn->SendSerializedMessage(msg_type_id, msg) || sent;
+             }
+@@ -349,13 +352,14 @@ void ApiServer::EraseConnection(int fd) {
+     ::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
+     auto it = connections_.find(fd);
+     if (it != connections_.end()) {
++        const bool was_voice = it->second->voice_subscribed();
+         connections_.erase(it);
++        if (was_voice && !state_.has_voice_client() && state_.on_client_disconnected) {
++            state_.on_client_disconnected();
++        }
+     } else {
+         ::close(fd);
+     }
+-    if (connections_.empty() && state_.on_client_disconnected) {
+-        state_.on_client_disconnected();
+-    }
+ }
+ 
+ int ApiServer::Run() {
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.h
+index 8990e29..5a17e6d 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.h
+@@ -40,7 +40,7 @@ class ApiServer {
+ 
+     void AddAuxFd(int fd, std::function<void()> on_readable);
+ 
+-    void PollTimeSync();
++    void PollConnections();
+ 
+    private:
+     bool OpenListener();
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+index 127bfb4..ca67ff8 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+@@ -37,6 +37,9 @@ constexpr std::chrono::minutes kTimeRetryIntervals[] = {
+     std::chrono::minutes(1), std::chrono::minutes(5), std::chrono::minutes(15)};
+ constexpr auto kTimeRefreshInterval = std::chrono::hours(1);
+ constexpr auto kMaxTimeResponseAge = std::chrono::seconds(5);
++constexpr auto kHandshakeTimeout = std::chrono::seconds(60);
++constexpr auto kKeepalive = std::chrono::seconds(60);
++constexpr auto kPongGrace = std::chrono::seconds(90);
+ 
+ }  // namespace
+ 
+@@ -129,8 +132,21 @@ bool Connection::ProcessBuffer() {
+     return true;
+ }
+ 
+-void Connection::PollTimeSync(std::chrono::steady_clock::time_point now) {
+-    if (closed_ || !authenticated_ || now < next_time_request_) return;
++void Connection::PollMaintenance(std::chrono::steady_clock::time_point now) {
++    if (closed_) return;
++    const auto idle = now - last_activity_;
++    if ((!authenticated_ && idle >= kHandshakeTimeout) ||
++        (ping_pending_ && idle >= kKeepalive + kPongGrace)) {
++        // ApiServer owns the fd until the end of this epoll iteration.
++        closed_ = true;
++        return;
++    }
++    if (!authenticated_) return;
++    if (!ping_pending_ && idle >= kKeepalive) {
++        if (!Send(::PingRequest{})) return;
++        ping_pending_ = true;
++    }
++    if (now < next_time_request_) return;
+     next_time_request_ = now + kTimeRetryIntervals[time_retry_step_];
+     if (time_retry_step_ + 1 < std::size(kTimeRetryIntervals)) ++time_retry_step_;
+     time_request_started_.reset();
+@@ -149,6 +165,24 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+         frame.msg_type_id != kIdPingRequest && frame.msg_type_id != kIdDisconnectRequest) {
+         return false;
+     }
++    if (authenticated_) {
++        last_activity_ = std::chrono::steady_clock::now();
++        ping_pending_ = false;
++    }
++    // A second HA connection or an entity monitor must not drive an active turn.
++    switch (frame.msg_type_id) {
++        case kIdHomeassistantActionResponse:
++            if (!services_subscribed_) return true;
++            [[fallthrough]];
++        case kIdVoiceAssistantResponse:
++        case kIdVoiceAssistantConfigurationRequest:
++        case kIdVoiceAssistantSetConfiguration:
++        case kIdVoiceAssistantEventResponse:
++        case kIdVoiceAssistantTimerEventResponse:
++        case kIdVoiceAssistantAnnounceRequest:
++            if (!voice_subscribed_) return true;
++            break;
++    }
+     switch (frame.msg_type_id) {
+         case kIdHelloRequest: {
+             if (authenticated_) return false;
+@@ -168,7 +202,8 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             // On this passwordless transport Hello completes setup. Current
+             // clients need not send the legacy AuthenticationRequest at all.
+             authenticated_ = true;
+-            PollTimeSync();
++            last_activity_ = std::chrono::steady_clock::now();
++            PollMaintenance(last_activity_);
+             if (state_.on_client_authenticated) state_.on_client_authenticated();
+             return !closed_;
+         }
+@@ -281,6 +316,11 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             return Send(done);
+         }
+ 
++        case kIdSubscribeHomeassistantServicesRequest:
++            services_subscribed_ = true;
++            if (voice_subscribed_) state_.FlushPendingNotifications();
++            return true;
++
+         case kIdSubscribeHomeAssistantStatesRequest:
+             // HA asks which of its own states we need, not for a second snapshot.
+             return true;
+@@ -401,9 +441,14 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             LVA_LOGI(kTag, "[%s] VoiceAssistant subscribe=%d flags=%u",
+                      peer_label_.c_str(), m.subscribe() ? 1 : 0,
+                      m.flags());
+-            voice_subscribed_ = m.subscribe();
+-            if (voice_subscribed_) {
+-                state_.FlushPendingNotifications();
++            if (m.subscribe() == voice_subscribed_) return true;
++            if (m.subscribe()) {
++                if (state_.has_voice_client && state_.has_voice_client()) return true;
++                voice_subscribed_ = true;
++                if (services_subscribed_) state_.FlushPendingNotifications();
++            } else {
++                voice_subscribed_ = false;
++                if (state_.on_client_disconnected) state_.on_client_disconnected();
+             }
+             return true;
+         }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h
+index 2bf97e4..c570a19 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.h
+@@ -38,6 +38,7 @@ class Connection {
+ 
+     bool authenticated() const noexcept { return authenticated_; }
+     bool states_subscribed() const noexcept { return states_subscribed_; }
++    bool services_subscribed() const noexcept { return services_subscribed_; }
+ 
+     // Set by SubscribeVoiceAssistantRequest; voice traffic goes only here.
+     bool voice_subscribed() const noexcept { return voice_subscribed_; }
+@@ -46,8 +47,7 @@ class Connection {
+ 
+     bool OnWritable();
+ 
+-    void PollTimeSync(std::chrono::steady_clock::time_point now =
+-                          std::chrono::steady_clock::now());
++    void PollMaintenance(std::chrono::steady_clock::time_point now);
+ 
+     template <typename T>
+     bool Send(const T& message);
+@@ -74,7 +74,10 @@ class Connection {
+     bool closed_ = false;
+     bool authenticated_ = false;
+     bool states_subscribed_ = false;
++    bool services_subscribed_ = false;
+     bool voice_subscribed_ = false;
++    bool ping_pending_ = false;
++    std::chrono::steady_clock::time_point last_activity_ = std::chrono::steady_clock::now();
+     std::chrono::steady_clock::time_point next_time_request_{};
+     std::size_t time_retry_step_ = 0;
+     std::optional<std::chrono::steady_clock::time_point> time_request_started_;

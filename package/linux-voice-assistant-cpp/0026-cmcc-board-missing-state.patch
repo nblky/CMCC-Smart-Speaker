@@ -1,0 +1,118 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto b/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto
+index 4bba8ce..a24dd74 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto
+@@ -706,6 +706,7 @@ message SwitchStateResponse {
+   fixed32 key = 1;
+   bool state = 2;
+   uint32 device_id = 3 [(field_ifdef) = "USE_DEVICES"];
++  bool missing_state = 4;
+ }
+ message SwitchCommandRequest {
+   option (id) = 33;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+index 9bcf87d..d533e34 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccBoard.cpp
+@@ -9,6 +9,7 @@
+ #include <cstring>
+ #include <fstream>
+ #include <nlohmann/json.hpp>
++#include <optional>
+ 
+ #include "api.pb.h"
+ #include "entities/ButtonEntity.h"
+@@ -91,7 +92,12 @@ public:
+     void OnSubscribeStates(const lva::entities::ResponseSink& sink) override {
+         ::SwitchStateResponse reply;
+         reply.set_key(key());
+-        reply.set_state(board_status.value(object_id(), false));
++        const auto sample = board_status.find(object_id());
++        if (sample != board_status.end() && sample->is_boolean()) {
++            reply.set_state(sample->get<bool>());
++        } else {
++            reply.set_missing_state(true);
++        }
+         sink(lva::proto::kIdSwitchStateResponse, reply);
+     }
+ 
+@@ -145,7 +151,13 @@ void Application::RegisterCmccBoardEntities(std::uint32_t& key) {
+             .min_value = 0,
+             .max_value = 100,
+             .step = 1,
+-            .getter = [] { return board_status.value("ring_brightness", 100.0); },
++            .getter = []() -> std::optional<double> {
++                const auto sample = board_status.find("ring_brightness");
++                if (sample == board_status.end() || !sample->is_number()) return std::nullopt;
++                const double value = sample->get<double>();
++                if (value < 0 || value > 100) return std::nullopt;
++                return value;
++            },
+             .setter = [](double value) {
+                 if (std::isfinite(value) && value >= 0 && value <= 100) {
+                     SendBoardCommand("ring_brightness=" + std::to_string(std::lround(value)));
+@@ -180,9 +192,9 @@ void Application::PublishCmccBoardState() {
+     SendBoardCommand(playing ? "media_playing=on" : "media_playing=off");
+ 
+     std::ifstream input("/run/cmcc-ha-board.json");
+-    if (!input) return;
+-    auto latest = nlohmann::json::parse(input, nullptr, false);
+-    if (!latest.is_object() || latest == board_status) return;
++    auto latest = input ? nlohmann::json::parse(input, nullptr, false) : nlohmann::json::object();
++    if (!latest.is_object()) latest = nlohmann::json::object();
++    if (latest == board_status) return;
+     latest.swap(board_status);
+     if (!state.broadcast) return;
+     for (const auto& entity : state.entities) {
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.cpp
+index 512e3b0..ae718f4 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.cpp
+@@ -33,8 +33,11 @@ void NumberEntity::OnListEntities(const ResponseSink& sink) {
+ void NumberEntity::OnSubscribeStates(const ResponseSink& sink) {
+     ::NumberStateResponse resp;
+     resp.set_key(key());
+-    resp.set_state(static_cast<float>(cfg_.getter ? cfg_.getter()
+-                                                  : cfg_.min_value));
++    if (const auto value = cfg_.getter ? cfg_.getter() : std::nullopt) {
++        resp.set_state(static_cast<float>(*value));
++    } else {
++        resp.set_missing_state(true);
++    }
+     sink(lva::proto::kIdNumberStateResponse, resp);
+ }
+ 
+@@ -52,10 +55,10 @@ void NumberEntity::OnCommand(const ::google::protobuf::MessageLite& request,
+         cfg_.setter(new_value);
+     }
+ 
++    if (cfg_.getter) return OnSubscribeStates(sink);
+     ::NumberStateResponse resp;
+     resp.set_key(key());
+-    resp.set_state(static_cast<float>(cfg_.getter ? cfg_.getter()
+-                                                  : new_value));
++    resp.set_state(static_cast<float>(new_value));
+     sink(lva::proto::kIdNumberStateResponse, resp);
+ }
+ 
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.h
+index 3e9dc69..074d211 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/NumberEntity.h
+@@ -3,6 +3,7 @@
+ 
+ #include <cstdint>
+ #include <functional>
++#include <optional>
+ #include <string>
+ 
+ #include "entities/Entity.h"
+@@ -11,7 +12,7 @@ namespace lva::entities {
+ 
+ class NumberEntity final : public Entity {
+    public:
+-    using Getter = std::function<double()>;
++    using Getter = std::function<std::optional<double>()>;
+     using Setter = std::function<void(double)>;
+ 
+     struct Config {

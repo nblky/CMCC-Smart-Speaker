@@ -1,0 +1,293 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto b/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto
+index bca9339..4bba8ce 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/proto/api.proto
+@@ -19,6 +19,8 @@ service APIConnection {
+   rpc device_info (DeviceInfoRequest) returns (DeviceInfoResponse) {
+     option (needs_authentication) = false;
+   }
++  rpc device_capabilities (DeviceCapabilitiesRequest) returns (DeviceCapabilitiesResponse) {}
++  rpc sendspin_pairing_token (SendspinPairingTokenRequest) returns (SendspinPairingTokenResponse) {}
+   rpc list_entities (ListEntitiesRequest) returns (void) {}
+   rpc subscribe_states (SubscribeStatesRequest) returns (void) {}
+   rpc subscribe_logs (SubscribeLogsRequest) returns (void) {}
+@@ -262,6 +264,43 @@ message DeviceInfoResponse {
+   uint32 zwave_home_id = 24 [(field_ifdef) = "USE_ZWAVE_PROXY"];
+ }
+ 
++// CMCC subset of ESPHome 2026.12.0b3 (ab3a972e41). Unimplemented optional
++// features stay absent. Keep DeviceInfoResponse field 17 for older clients.
++message DeviceCapabilitiesRequest {
++  option (id) = 149;
++  option (source) = SOURCE_CLIENT;
++}
++message VoiceAssistantCapabilities {
++  uint32 feature_flags = 1;
++}
++message SendspinCapabilities {
++  uint32 feature_flags = 1;
++  string client_id = 2;
++}
++message DeviceCapabilitiesResponse {
++  option (id) = 150;
++  option (source) = SOURCE_SERVER;
++  VoiceAssistantCapabilities voice_assistant = 2;
++  SendspinCapabilities sendspin = 6;
++}
++enum SendspinPairingTokenStatus {
++  SENDSPIN_PAIRING_TOKEN_STATUS_NOT_READY = 0;
++  SENDSPIN_PAIRING_TOKEN_STATUS_OK = 1;
++  SENDSPIN_PAIRING_TOKEN_STATUS_ENCRYPTION_REQUIRED = 2;
++  SENDSPIN_PAIRING_TOKEN_STATUS_DISABLED = 3;
++  SENDSPIN_PAIRING_TOKEN_STATUS_FAILED = 4;
++}
++message SendspinPairingTokenRequest {
++  option (id) = 159;
++  option (source) = SOURCE_CLIENT;
++}
++message SendspinPairingTokenResponse {
++  option (id) = 160;
++  option (source) = SOURCE_SERVER;
++  SendspinPairingTokenStatus status = 1;
++  string token = 2;
++}
++
+ message ListEntitiesRequest {
+   option (id) = 11;
+   option (source) = SOURCE_CLIENT;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+index 091a214..b4d6394 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+@@ -11,6 +11,7 @@
+ #include <utility>
+ 
+ #include "app/Signals.h"
++#include "protocol/proto_ids.h"
+ #include "audio/AudioCapture.h"
+ #include "audio/LibMpvPlayer.h"
+ #include "audio/PcmRingBuffer.h"
+@@ -188,7 +189,7 @@ bool Application::InitializeState() {
+             state.mac_address = dev.mac_address;
+         }
+     }
+-    state.esphome_version = "2025.9.0";
++    state.esphome_version = lva::proto::kEspHomeVersion;
+     if (state.mac_address.empty()) {
+         state.mac_address = ReadMacFromDeviceJson("/data/conf/device.json");
+     }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
+index 3e817bc..0a2020c 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
+@@ -45,6 +45,7 @@ void Application::SetupSendspin() {
+ bool Application::SetSendspinRunning(bool run) {
+     if (run) {
+         if (!sendspin_hub->Start()) return false;
++        state.sendspin_client_id = sendspin_hub->ClientId();
+         sendspin_active = true;
+         media_player_entity->SetSendspin(sendspin_hub.get());
+         lva::proto::MdnsPublisher::Options opts;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+index 037158a..f81d54d 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+@@ -26,8 +26,8 @@ namespace {
+ 
+ constexpr const char* kTag = "conn";
+ 
+-constexpr std::uint32_t kApiVersionMajor = 1;
+-constexpr std::uint32_t kApiVersionMinor = 10;
++constexpr std::uint32_t kVoiceFeatureFlags =
++    (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5);
+ 
+ constexpr std::size_t kMaxReadBufferBytes = 1u * 1024u * 1024u;
+ constexpr std::size_t kMaxWriteBufferBytes = 512u * 1024u;
+@@ -145,8 +145,13 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+              MessageName(frame.msg_type_id).data(),
+              frame.payload.size());
+ 
++    if (!authenticated_ && frame.msg_type_id != kIdHelloRequest &&
++        frame.msg_type_id != kIdPingRequest && frame.msg_type_id != kIdDisconnectRequest) {
++        return false;
++    }
+     switch (frame.msg_type_id) {
+         case kIdHelloRequest: {
++            if (authenticated_) return false;
+             ::HelloRequest req;
+             if (!req.ParseFromArray(frame.payload.data(),
+                                     static_cast<int>(frame.payload.size()))) {
+@@ -157,26 +162,20 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             ::HelloResponse resp;
+             resp.set_api_version_major(kApiVersionMajor);
+             resp.set_api_version_minor(kApiVersionMinor);
++            resp.set_server_info(state_.esphome_version);
+             resp.set_name(state_.name);
+-            return Send(resp);
++            if (!Send(resp)) return false;
++            // On this passwordless transport Hello completes setup. Current
++            // clients need not send the legacy AuthenticationRequest at all.
++            authenticated_ = true;
++            PollTimeSync();
++            if (state_.on_client_authenticated) state_.on_client_authenticated();
++            return !closed_;
+         }
+ 
+         case kIdAuthenticationRequest: {
+-            ::AuthenticationResponse resp;
+-            const bool ok = Send(resp);
+-            if (ok) {
+-                authenticated_ = true;
+-                PollTimeSync();
+-
+-                const auto sink = MakeSink();
+-                for (const auto& entity : state_.entities) {
+-                    entity->OnSubscribeStates(sink);
+-                }
+-            }
+-            if (ok && state_.on_client_authenticated) {
+-                state_.on_client_authenticated();
+-            }
+-            return ok;
++            // Older clients still expect an acknowledgement. Never run setup twice.
++            return Send(::AuthenticationResponse{});
+         }
+ 
+         case kIdGetTimeResponse: {
+@@ -251,13 +250,27 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             resp.set_manufacturer("CMCC");
+             resp.set_model(state_.model);
+ 
+-            constexpr std::uint32_t kVoiceFeatureFlags =
+-                (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4) | (1u << 5);
+             resp.set_voice_assistant_feature_flags(kVoiceFeatureFlags);
+ 
+             return Send(resp);
+         }
+ 
++        case kIdDeviceCapabilitiesRequest: {
++            ::DeviceCapabilitiesResponse resp;
++            resp.mutable_voice_assistant()->set_feature_flags(kVoiceFeatureFlags);
++            if (!state_.sendspin_client_id.empty()) {
++                resp.mutable_sendspin()->set_client_id(state_.sendspin_client_id);
++            }
++            return Send(resp);
++        }
++
++        case kIdSendspinPairingTokenRequest: {
++            // No Noise transport: never advertise pairing or disclose a token.
++            ::SendspinPairingTokenResponse resp;
++            resp.set_status(::SENDSPIN_PAIRING_TOKEN_STATUS_ENCRYPTION_REQUIRED);
++            return Send(resp);
++        }
++
+         case kIdListEntitiesRequest: {
+             const auto sink = MakeSink();
+             for (const auto& entity : state_.entities) {
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp
+index fd2fe68..58c4591 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.cpp
+@@ -14,6 +14,10 @@ std::string_view MessageName(std::uint32_t id) noexcept {
+         case kIdPingResponse:                          return "PingResponse";
+         case kIdDeviceInfoRequest:                     return "DeviceInfoRequest";
+         case kIdDeviceInfoResponse:                    return "DeviceInfoResponse";
++        case kIdDeviceCapabilitiesRequest:             return "DeviceCapabilitiesRequest";
++        case kIdDeviceCapabilitiesResponse:            return "DeviceCapabilitiesResponse";
++        case kIdSendspinPairingTokenRequest:           return "SendspinPairingTokenRequest";
++        case kIdSendspinPairingTokenResponse:          return "SendspinPairingTokenResponse";
+ 
+         case kIdListEntitiesRequest:                   return "ListEntitiesRequest";
+         case kIdListEntitiesDoneResponse:              return "ListEntitiesDoneResponse";
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h
+index ec40e7f..53081ed 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/MessageRegistry.h
+@@ -16,6 +16,10 @@ class PingRequest;
+ class PingResponse;
+ class DeviceInfoRequest;
+ class DeviceInfoResponse;
++class DeviceCapabilitiesRequest;
++class DeviceCapabilitiesResponse;
++class SendspinPairingTokenRequest;
++class SendspinPairingTokenResponse;
+ class ListEntitiesRequest;
+ class ListEntitiesDoneResponse;
+ class SubscribeStatesRequest;
+@@ -75,6 +79,10 @@ LVA_DECLARE_MESSAGE_ID(::PingRequest,            kIdPingRequest)
+ LVA_DECLARE_MESSAGE_ID(::PingResponse,           kIdPingResponse)
+ LVA_DECLARE_MESSAGE_ID(::DeviceInfoRequest,      kIdDeviceInfoRequest)
+ LVA_DECLARE_MESSAGE_ID(::DeviceInfoResponse,     kIdDeviceInfoResponse)
++LVA_DECLARE_MESSAGE_ID(::DeviceCapabilitiesRequest,   kIdDeviceCapabilitiesRequest)
++LVA_DECLARE_MESSAGE_ID(::DeviceCapabilitiesResponse,  kIdDeviceCapabilitiesResponse)
++LVA_DECLARE_MESSAGE_ID(::SendspinPairingTokenRequest, kIdSendspinPairingTokenRequest)
++LVA_DECLARE_MESSAGE_ID(::SendspinPairingTokenResponse,kIdSendspinPairingTokenResponse)
+ 
+ LVA_DECLARE_MESSAGE_ID(::ListEntitiesRequest,                   kIdListEntitiesRequest)
+ LVA_DECLARE_MESSAGE_ID(::ListEntitiesDoneResponse,              kIdListEntitiesDoneResponse)
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
+index ad62e7d..018c3cf 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
+@@ -5,6 +5,11 @@
+ 
+ namespace lva::proto {
+ 
++// ESPHome wire compatibility, independent of the board's firmware version.
++inline constexpr char kEspHomeVersion[] = "2026.12.0b3";
++inline constexpr std::uint32_t kApiVersionMajor = 1;
++inline constexpr std::uint32_t kApiVersionMinor = 20;
++
+ inline constexpr std::uint32_t kIdHelloRequest                          = 1;
+ inline constexpr std::uint32_t kIdHelloResponse                         = 2;
+ inline constexpr std::uint32_t kIdAuthenticationRequest                 = 3;
+@@ -15,6 +20,10 @@ inline constexpr std::uint32_t kIdPingRequest                           = 7;
+ inline constexpr std::uint32_t kIdPingResponse                          = 8;
+ inline constexpr std::uint32_t kIdDeviceInfoRequest                     = 9;
+ inline constexpr std::uint32_t kIdDeviceInfoResponse                    = 10;
++inline constexpr std::uint32_t kIdDeviceCapabilitiesRequest             = 149;
++inline constexpr std::uint32_t kIdDeviceCapabilitiesResponse            = 150;
++inline constexpr std::uint32_t kIdSendspinPairingTokenRequest           = 159;
++inline constexpr std::uint32_t kIdSendspinPairingTokenResponse          = 160;
+ 
+ inline constexpr std::uint32_t kIdListEntitiesRequest                   = 11;
+ inline constexpr std::uint32_t kIdListEntitiesDoneResponse              = 19;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.cpp
+index 580d69f..0d14d1d 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.cpp
+@@ -1302,6 +1302,10 @@ bool SendspinHub::IsStarted() const {
+     return impl_->client && impl_->client->is_started();
+ }
+ 
++std::string SendspinHub::ClientId() const {
++    return impl_->client ? impl_->client->client_id() : std::string{};
++}
++
+ void SendspinHub::Loop() {
+     Impl& d = *impl_;
+     if (!d.client) return;
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.h
+index 414710c..20fdad9 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/sendspin/SendspinHub.h
+@@ -45,6 +45,7 @@ class SendspinHub {
+     bool Start();
+     void Stop();  // blocking; sends client/goodbye
+     bool IsStarted() const;
++    std::string ClientId() const;
+ 
+     // Call from the main loop every ~33 ms.
+     void Loop();
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+index e320e8d..def2b6e 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+@@ -31,6 +31,7 @@ class ServerState {
+     std::string mac_address;     // colon-separated, lowercase
+     std::string version;         // our project version
+     std::string esphome_version; // pinned to api.proto's contract
++    std::string sendspin_client_id; // Public ID, empty until the first successful start.
+ 
+     Preferences preferences;
+     std::filesystem::path preferences_path;

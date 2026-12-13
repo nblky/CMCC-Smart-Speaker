@@ -1,0 +1,130 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
+index 079fdf2..f4dca25 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
+@@ -68,7 +68,7 @@ bool Application::SetEsphomeRunning(bool enabled) {
+     opts.version = state.esphome_version;
+     opts.txt = {"mac=" + opts.mac, "version=" + opts.version,
+                 "board=" + state.model, "platform=CMCC", "network=wifi",
+-                "project_name=CMCC.Smart-Speaker", "project_version=" + state.version};
++                "project_name=" + state.ProjectName(), "project_version=" + state.version};
+     if (!mdns.Start(opts)) {
+         LVA_LOGW(kTag, "ESPHome mDNS registration failed");
+     }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+index b4d6394..cf457a9 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.cpp
+@@ -10,6 +10,7 @@
+ #include <nlohmann/json.hpp>
+ #include <utility>
+ 
++#include "app/CmccDeviceInfo.h"
+ #include "app/Signals.h"
+ #include "protocol/proto_ids.h"
+ #include "audio/AudioCapture.h"
+@@ -176,15 +177,8 @@ bool Application::InitializeState() {
+     state.friendly_name = cli.device_name;
+     {
+         const lva::tr::DeviceInfo dev = lva::tr::ReadDeviceInfo();
+-        if (!dev.firmware_version.empty()) {
+-            state.version = dev.firmware_version;
+-        } else {
+-            LVA_LOGW(kTag,
+-                     "device.firmwareVersion missing; "
+-                     "falling back to package version %s",
+-                     kVersion);
+-            state.version = kVersion;
+-        }
++        state.version = CmccFirmwareVersion(std::getenv("CMCC_RELEASE_FILE"), dev.firmware_version);
++        state.webserver_port = CmccWebPort(std::getenv("CMCC_WEB_ADDR"));
+         if (!dev.mac_address.empty()) {
+             state.mac_address = dev.mac_address;
+         }
+@@ -198,9 +192,10 @@ bool Application::InitializeState() {
+     }
+     if (const char* wifi_mac = std::getenv("CMCC_WIFI_MAC"); wifi_mac && *wifi_mac) {
+         state.mac_address = wifi_mac;
+-    } else if (cli.capture_alsa_device == "cmcc_mic" || cli.capture_alsa_device == "cmcc_array") {
++    } else {
+         std::ifstream mac("/sys/class/net/wlan0/address");
+-        std::getline(mac, state.mac_address);
++        std::string address;
++        if (std::getline(mac, address) && !address.empty()) state.mac_address = address;
+     }
+     std::transform(state.mac_address.begin(), state.mac_address.end(), state.mac_address.begin(),
+                    [](unsigned char c) { return std::tolower(c); });
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccDeviceInfo.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccDeviceInfo.h
+new file mode 100644
+index 0000000..a4c22e9
+--- /dev/null
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CmccDeviceInfo.h
+@@ -0,0 +1,38 @@
++#pragma once
++
++#include <charconv>
++#include <cstdint>
++#include <fstream>
++#include <string>
++#include <string_view>
++
++namespace lva::app {
++
++// Use the installed release, not a pending upload or the Linux kernel version.
++inline std::string CmccFirmwareVersion(const char* path, const std::string& legacy) {
++    if (path && *path) {
++        std::ifstream file(path);
++        std::string line;
++        if (std::getline(file, line)) {
++            const auto first = line.find_first_not_of(" \t\r");
++            if (first != std::string::npos) {
++                line = line.substr(first, line.find_last_not_of(" \t\r") - first + 1);
++                if (line.size() <= 127 && line.find('\0') == std::string::npos) return line;
++            }
++        }
++    }
++    return legacy.empty() ? "unknown" : legacy;
++}
++
++inline std::uint16_t CmccWebPort(const char* address) {
++    if (!address || !*address) return 80;  // cmcc-web default
++    std::string_view value(address);
++    const auto colon = value.rfind(':');
++    if (colon == std::string_view::npos) return 0;
++    value.remove_prefix(colon + 1);
++    std::uint16_t port = 0;
++    const auto result = std::from_chars(value.data(), value.data() + value.size(), port);
++    return result.ec == std::errc{} && result.ptr == value.data() + value.size() ? port : 0;
++}
++
++}  // namespace lva::app
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+index f81d54d..589b6a7 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/Connection.cpp
+@@ -244,7 +244,8 @@ bool Connection::DispatchFrame(const InboundFrame& frame) {
+             if (!state_.mac_address.empty()) {
+                 resp.set_mac_address(state_.mac_address);
+             }
+-            resp.set_project_name("CMCC.Smart-Speaker");
++            resp.set_project_name(state_.ProjectName());
++            resp.set_webserver_port(state_.webserver_port);
+             resp.set_project_version(state_.version);
+             resp.set_esphome_version(state_.esphome_version);
+             resp.set_manufacturer("CMCC");
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+index def2b6e..7caf1b7 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+@@ -27,7 +27,10 @@ class ServerState {
+     lva::tr::NetworkPolicy network_policy;
+     std::string name;            // e.g. "3RSPK-A8E291152F53"
+     std::string friendly_name;   // human-readable fallback to name
+-    std::string model = "Smart Speaker";
++    std::string model = "Smart-Speaker";
++    // HA uses project_name's first two components for manufacturer and model.
++    std::string ProjectName() const { return "CMCC." + model; }
++    std::uint16_t webserver_port = 0;
+     std::string mac_address;     // colon-separated, lowercase
+     std::string version;         // our project version
+     std::string esphome_version; // pinned to api.proto's contract

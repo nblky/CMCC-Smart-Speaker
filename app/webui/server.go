@@ -1005,6 +1005,7 @@ func main() {
 	}
 	if sharedVoiceBoard() {
 		loadUserEQ()
+		go serveHousehold()
 	}
 	if model == "CMCC-S1" {
 		loadS1EQ()

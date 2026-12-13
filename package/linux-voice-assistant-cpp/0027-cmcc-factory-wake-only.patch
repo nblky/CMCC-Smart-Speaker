@@ -1,0 +1,175 @@
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
+index 3643dec..45f51cc 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
+@@ -63,6 +63,8 @@ class Application {
+     bool SttModelReady() const;
+     std::string DownloadNotice() const;
+     void RegisterEntities();
++    void RegisterModelSensitivity(std::uint32_t& next_key);
++    void RegisterRemainingEntities(std::uint32_t next_key);
+     void RegisterCmccBoardEntities(std::uint32_t& key);
+     void PublishCmccBoardState();
+     void SetupSendspin();
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+index 5bc36db..60c6d49 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -69,6 +69,32 @@ void Application::RegisterEntities() {
+     state.entities.push_back(
+         std::make_unique<lva::entities::ThinkingSoundEntity>(next_key++, state));
+ 
++    if (state.HemiaoOnly()) {
++        next_key += 3;  // The factory detector has no configurable thresholds.
++    } else {
++        RegisterModelSensitivity(next_key);
++    }
++
++    state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
++        next_key++, lva::entities::NumberEntity::Config{
++                        .object_id = "continue_conversation_delay",
++                        .display_name = "Continue Conversation Delay",
++                        .icon = "mdi:timer-sand",
++                        .min_value = 0.0,
++                        .max_value = 10.0,
++                        .step = 0.1,
++                        .mode_enum = 1,
++                        .getter = [this] {
++                            return state.preferences.continue_conversation_delay.value_or(
++                                cli.continue_conversation_delay);
++                        },
++                        .setter = [this](double v) { state.PersistContinueConversationDelay(v); },
++                    }));
++
++    RegisterRemainingEntities(next_key);
++}
++
++void Application::RegisterModelSensitivity(std::uint32_t& next_key) {
+     state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
+         next_key++, lva::entities::NumberEntity::Config{
+                         .object_id = "wake_word_1_sensitivity",
+@@ -124,23 +150,9 @@ void Application::RegisterEntities() {
+                         .setter = [this](double v) { state.PersistStopWordSensitivity(v); },
+                     }));
+ 
+-    state.entities.push_back(std::make_unique<lva::entities::NumberEntity>(
+-        next_key++, lva::entities::NumberEntity::Config{
+-                        .object_id = "continue_conversation_delay",
+-                        .display_name = "Continue Conversation Delay",
+-                        .icon = "mdi:timer-sand",
+-                        .min_value = 0.0,
+-                        .max_value = 10.0,
+-                        .step = 0.1,
+-                        .mode_enum = 1,  // BOX
+-                        .getter =
+-                            [this, default_ccd = cli.continue_conversation_delay] {
+-                                return state.preferences.continue_conversation_delay.value_or(
+-                                    default_ccd);
+-                            },
+-                        .setter = [this](double v) { state.PersistContinueConversationDelay(v); },
+-                    }));
++}
+ 
++void Application::RegisterRemainingEntities(std::uint32_t next_key) {
+     ++next_key;  // Retired mic_gain key. Preserve keys for existing HA entities.
+ 
+     {
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+index 53f56b3..34efbbd 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+@@ -22,7 +22,21 @@ constexpr const char* kTag = "main";
+ void Application::LoadWakeModels() {
+     wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*wake_ring, true);
+ 
+-    {
++    // An old slot, a CLI default, or an HA download must never displace the
++    // factory detector on these two boards. Do not load a shadow/stop model.
++    if (state.HemiaoOnly()) {
++        using Engine = lva::audio::WakeWordEngine;
++        wakeword_engine->SetFactoryModelActive(true);
++        if (!wakeword_engine->FactoryModelActive())
++            LVA_LOGE(kTag, "factory wake unavailable, no substitute wake model");
++        auto& slots = state.preferences.active_wake_words;
++        if (slots.size() != 1 || slots.front() != Engine::kFactoryModelId) {
++            slots = {std::string(Engine::kFactoryModelId)};
++            prefs_dirty = true;
++        }
++    }
++
++    if (!state.HemiaoOnly()) {
+         std::vector<std::string> ids;
+         for (const auto& slot : state.preferences.active_wake_words) {
+             if (!slot.has_value() || slot->empty()) continue;
+@@ -75,7 +89,7 @@ void Application::LoadWakeModels() {
+         }
+     }
+ 
+-    if (use_openwakeword) {
++    if (!state.HemiaoOnly() && use_openwakeword) {
+         auto oww_feat = std::make_unique<lva::audio::OpenWakeWordFeatures>();
+         if (oww_feat->Load(wakeword_dir)) {
+             wakeword_engine->SetOpenFeatures(std::move(oww_feat));
+@@ -84,7 +98,7 @@ void Application::LoadWakeModels() {
+         }
+     }
+ 
+-    if (!use_openwakeword) {
++    if (!state.HemiaoOnly() && !use_openwakeword) {
+         // The stop model only exists for microWakeWord.
+         const std::filesystem::path micro_dir = "/usr/share/thirdreality/wakewords/microwakeword";
+         const auto stop_json = micro_dir / "stop.json";
+@@ -143,7 +157,7 @@ void Application::LoadWakeModels() {
+             state.preferences.wake_word_2_sensitivity = wake_default;
+             prefs_dirty = true;
+         }
+-        if (!use_openwakeword && !state.preferences.stop_word_sensitivity.has_value()) {
++        if (!state.HemiaoOnly() && !use_openwakeword && !state.preferences.stop_word_sensitivity.has_value()) {
+             state.preferences.stop_word_sensitivity = kDefaultStopSensitivity;
+             prefs_dirty = true;
+         }
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+index d758b03..bd7b66f 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -1463,6 +1463,20 @@ bool Satellite::HandleMessage(std::uint32_t msg_type_id,
+ 
+     switch (msg_type_id) {
+         case kIdVoiceAssistantConfigurationRequest: {
++            if (state_.HemiaoOnly()) {
++                using Engine = lva::audio::WakeWordEngine;
++                ::VoiceAssistantConfigurationResponse resp;
++                resp.set_max_active_wake_words(1);
++                if (engine_.FactoryModelActive()) {
++                    auto* word = resp.add_available_wake_words();
++                    word->set_id(Engine::kFactoryModelId);
++                    word->set_wake_word(Engine::kFactoryWakeWord);
++                    word->add_trained_languages("zh");
++                    resp.add_active_wake_words(Engine::kFactoryModelId);
++                }
++                if (state_.broadcast) state_.broadcast(kIdVoiceAssistantConfigurationResponse, resp);
++                return true;
++            }
+             // Answer after the pending async model change, so HA's read
+             // following SET does not immediately overwrite its new choice.
+             if (wake_configuration_.valid() || next_wake_configuration_) {
+@@ -1559,6 +1573,7 @@ bool Satellite::HandleMessage(std::uint32_t msg_type_id,
+         }
+ 
+         case kIdVoiceAssistantSetConfiguration: {
++            if (state_.HemiaoOnly()) return true;
+             const auto& req = static_cast<const ::VoiceAssistantSetConfiguration&>(msg);
+             next_wake_configuration_ = std::vector<std::string>(
+                 req.active_wake_words().begin(), req.active_wake_words().end());
+diff --git a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+index 7caf1b7..db21db2 100644
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+@@ -28,6 +28,7 @@ class ServerState {
+     std::string name;            // e.g. "3RSPK-A8E291152F53"
+     std::string friendly_name;   // human-readable fallback to name
+     std::string model = "Smart-Speaker";
++    bool HemiaoOnly() const { return model == "CMCC-S1" || model == "CMCC-SL1"; }
+     // HA uses project_name's first two components for manufacturer and model.
+     std::string ProjectName() const { return "CMCC." + model; }
+     std::uint16_t webserver_port = 0;
