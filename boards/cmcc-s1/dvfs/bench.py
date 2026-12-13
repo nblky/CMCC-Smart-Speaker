@@ -6,7 +6,7 @@ import re
 import sys
 import time
 
-from analyze import make_trial, trial_name, POWER_CODES, PROFILES
+from analyze import BL301_TOPS, POWER_CODES, PROFILES, check_stock, make_bl301, make_trial, trial_name
 
 
 def checked(path, digest):
@@ -31,7 +31,7 @@ def wait_uart(s, marker, seconds, evidence=None):
                 print(line.strip().decode(errors='replace'))
             if marker in line or (marker == b'watchdog armed 4s' and b'DVFS END' in line):
                 return line.strip()
-        if marker in pending and marker not in (b'DVFS END', b'watchdog armed 4s'):
+        if marker in pending and marker not in (b'DVFS RAM ONLY', b'DVFS END', b'watchdog armed 4s'):
             print(marker.decode())
             return
     raise TimeoutError(f'UART waiting for {marker!r}, tail {pending[-80:]!r}')
@@ -167,14 +167,16 @@ def upload(s, image, dtb, early):
     finally:
         soc.disposeDevice()
     expected = 1200 if args.action == 'baseline' else args.mhz
-    wait_uart(s, f'DVFS RAM ONLY max_khz={expected}000 '.encode(), 25)
     evidence = []
+    banner = wait_uart(s, b'DVFS RAM ONLY', 25)
     thermal = b's1_thermal_test=1' in image[64:576]
     result = wait_uart(s, b'watchdog armed 4s' if thermal else b'DVFS END', 25, evidence)
     start = time.monotonic()
     wait_uart(s, b'Load BL3x from NAND', 20)
     reset_time = time.monotonic() - start
     wait_uart(s, b' login:', 45)
+    if f'max_khz={expected}000 '.encode() not in banner:
+        raise RuntimeError(f'Unexpected maximum clock: {banner!r}')
     if thermal:
         if b'DVFS thermal PASS watchdog armed 4s' not in result:
             raise RuntimeError(f'Thermal diagnostic halted: {result!r}')
@@ -187,7 +189,11 @@ def upload(s, image, dtb, early):
     for line in evidence:
         if b'S1-SCPI' in line and b'stage=firmware ret=0 ' not in line:
             raise RuntimeError(f'SCPI communication failed during the trial: {line!r}')
-    stages = [1200] if expected == 1200 else [1200, expected, 1200]
+    stages = [1200]
+    if expected > 1200:
+        if args.bl301:
+            stages.extend(mhz for mhz in BL301_TOPS if 1200 < mhz < expected)
+        stages.extend([expected, 1200])
     passed = [int(line.split()[2]) for line in evidence if line.startswith(b'DVFS PASS')]
     if passed != [mhz * 1000 for mhz in stages]:
         raise RuntimeError('Incomplete diagnostic log')
@@ -202,7 +208,8 @@ def upload(s, image, dtb, early):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('action', choices=['baseline', 'trial', 'check'])
-    parser.add_argument('--mhz', type=int, default=1296, choices=PROFILES)
+    parser.add_argument('--mhz', type=int, default=1296, choices=[1200, *PROFILES])
+    parser.add_argument('--bl301', action='store_true', help='Load the matched compiled BL301 RAM profile')
     parser.add_argument('--mv', type=int, default=1050, choices=POWER_CODES)
     parser.add_argument('--stock-dir', type=Path, required=True)
     parser.add_argument('--hostlib', type=Path, required=True, help='AXG BL2 parameters and Python USB modules')
@@ -215,19 +222,34 @@ if __name__ == '__main__':
     bl2 = checked(args.stock_dir / 'u-boot.bin.usb.bl2', '251c0f9b0212c5acc07b7d2700dc14ed0e6a6a3e910cce491cb065f96dfc0bf1')
     ddr_init = checked(args.hostlib / 'usbbl2runpara_ddrinit.bin', '683421dc5900f8b6b10105f2a6d541fa35eab1d58555b7478ebadbec0948e850')
     run_fip = checked(args.hostlib / 'usbbl2runpara_runfipimg.bin', '39996bded3c2977384ae21cba323b4849d4b223f5ae0b2b3176d8e0c71198da1')
-    tpl = make_trial((args.stock_dir / 'u-boot.bin.usb.tpl').read_bytes(), args.mhz, args.mv)
-    checked(out / trial_name(args.mhz, args.mv), sha256(tpl).hexdigest())
+    stock = (args.stock_dir / 'u-boot.bin.usb.tpl').read_bytes()
+    if args.action == 'baseline':
+        if args.bl301:
+            parser.error('Baseline uses the original bootloader')
+        check_stock(stock)
+        tpl = stock
+    else:
+        if args.bl301:
+            if args.mv != 1050 or args.mhz not in BL301_TOPS:
+                parser.error('Invalid BL301 profile')
+            tpl = make_bl301(stock, args.mhz, (out / 'bl301/dvfs.bin').read_bytes())
+        else:
+            tpl = make_trial(stock, args.mhz, args.mv)
+        checked(out / trial_name(args.mhz, args.mv, args.bl301), sha256(tpl).hexdigest())
     image = checked(out / 'diag-ram.img', (out / 'diag-ram.sha256').read_text().strip())
     dtb = (out / 'diag.dtb').read_bytes()
     if not 0 < len(image) <= 0x3000000 or not image.startswith(b'ANDROID!') or image[48:59] != b'S1-DVFS-RAM':
         parser.error('Invalid diagnostic image')
     if not 0 < len(dtb) <= 0x40000 or b'cmcc,cmcc-s1\0' not in dtb or dtb not in image:
         parser.error('Expected the S1 device tree embedded in the diagnostic image')
+    tops = re.findall(rb'\bs1_bl301_top=(\d+)\b', image[64:576])
+    if tops != ([str(args.mhz).encode()] if args.bl301 else []):
+        parser.error('BL301 and diagnostic cooling profiles differ')
     if args.action == 'check':
         print('Inputs verified', len(bl2), len(tpl), len(image), len(dtb))
         sys.exit(0)
-    if args.action != 'baseline' and b's1_thermal_test=1' in image[64:576]:
-        parser.error('Thermal tests require the stock baseline')
+    if args.action != 'baseline' and not args.bl301 and b's1_thermal_test=1' in image[64:576]:
+        parser.error('Thermal tests require the stock baseline or matched BL301 cooling maps')
     if not args.port or not re.fullmatch(r'(?:[0-9a-f]{2}:){5}[0-9a-f]{2}', args.mac or ''):
         parser.error('Provide --port and --mac for a hardware run')
     if not re.fullmatch(r'\d+:\d+(?:\.\d+)*', args.usb or ''):

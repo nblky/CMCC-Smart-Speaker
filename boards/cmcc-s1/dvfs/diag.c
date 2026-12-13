@@ -136,7 +136,8 @@ static void check_limit(const char *stage, int low, int high, int attempts) {
 static void thermal_test(void) {
     int temp = number(ZONE "temp");
     printf("DVFS thermal zone=%d hwmon=%d\n", temp, get_temp());
-    if (temp <= 0 || temp >= 50000 || set(POLICY "scaling_governor", "performance"))
+    if (temp <= 0 || temp >= 50000 || set(POLICY "scaling_max_freq", "1200000") ||
+        set(POLICY "scaling_governor", "performance"))
         finish("thermal preflight");
     if (set(ZONE "emul_temp", "71000")) finish("cannot emulate warm trip");
     check_limit("71C", 667000, 1000000, 15);
@@ -266,6 +267,22 @@ static void measure(const char *cap, int seconds) {
            previous[0], previous[1], previous[2], previous[3]);
 }
 
+static void check_table(int maximum) {
+    static const int rates[] = {100000, 250000, 500000, 667000, 1000000, 1200000,
+                                1296000, 1416000, 1488000};
+    FILE *file = fopen(POLICY "scaling_available_frequencies", "r");
+    if (!file) finish("missing SCPI rates");
+    int actual;
+    for (unsigned i = 0; i < sizeof(rates) / sizeof(*rates); i++) {
+        if (fscanf(file, "%d", &actual) != 1 || actual != rates[i])
+            finish("unexpected SCPI frequency table");
+        printf("DVFS OPP %d kHz\n", actual);
+        if (actual == maximum) break;
+    }
+    if (actual != maximum || fscanf(file, "%d", &actual) != EOF) finish("unexpected SCPI count");
+    fclose(file);
+}
+
 int main(void) {
     if (getpid() != 1) return 1;
     setbuf(stdout, NULL);
@@ -283,8 +300,13 @@ int main(void) {
     globfree(&sensors);
     if (max != 1200000 && (max < 1296000 || max > 1488000 || max % 24000))
         finish("unexpected maximum");
+    const char *top = getenv("s1_bl301_top");
+    if (top) {
+        if (atoi(top) != max / 1000) finish("BL301 profile mismatch");
+        check_table(max);
+    }
     if (getenv("s1_thermal_test")) {
-        if (max != 1200000) finish("thermal test requires stock clocks");
+        if (!top && max != 1200000) finish("thermal test requires matched cooling maps");
         thermal_test();
     }
     sleep(10);
@@ -319,9 +341,11 @@ int main(void) {
     }
     measure("1200000", 1);
     if (max > 1200000) {
+        if (top && max > 1296000) measure("1296000", 1);
+        if (top && max > 1416000) measure("1416000", 1);
         char ceiling[16];
         snprintf(ceiling, sizeof(ceiling), "%d", max);
-        measure(ceiling, 3);
+        measure(ceiling, top ? 2 : 3);
         measure("1200000", 1);
     }
     mailbox_irqs(NULL);

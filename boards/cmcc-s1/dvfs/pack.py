@@ -7,9 +7,12 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from analyze import BL301_TOPS, STOCK, bl301_profile
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('output', type=Path)
-parser.add_argument('--thermal-test', action='store_true', help='Stock clock thermal trips and watchdog reset')
+parser.add_argument('--thermal-test', action='store_true', help='Thermal trips and watchdog reset at up to 1200 MHz')
+parser.add_argument('--bl301-top', type=int, choices=BL301_TOPS, help='Match a compiled BL301 RAM profile')
 parser.add_argument('--mhu-cpu', type=int, choices=range(4), help='Route both SCPI mailbox IRQs to this CPU')
 args = parser.parse_args()
 here = args.output
@@ -32,6 +35,17 @@ shutil.copyfile(here / 'kernel/meson-axg-cmcc-s1.dtb', dtb)
 # Reserve the shared ADC for SCP temperature sampling during the stress test.
 for node in ('/keys', '/soc/bus@ff800000/adc@9000'):
     subprocess.run(['fdtput', '-t', 's', dtb, node, 'status', 'disabled'], check=True)
+if args.bl301_top:
+    # Cooling state zero denotes the highest OPP. Keep the stock 1000/500 MHz
+    # trip targets when appending faster rates, including during fault tests.
+    extra = len(bl301_profile(args.bl301_top)) - len(STOCK)
+    for index, (low, high) in enumerate([(1, 2), (3, 0xffffffff)]):
+        node = f'/thermal-zones/aml_thermal/cooling-maps/map{index}'
+        cells = subprocess.check_output(['fdtget', '-t', 'u', dtb, node, 'cooling-device']).split()
+        if list(map(int, cells[1:])) != [low, high]:
+            parser.error('Unexpected S1 thermal cooling map')
+        subprocess.run(['fdtput', '-t', 'u', dtb, node, 'cooling-device', cells[0],
+                        str(low + extra), str(min(high + extra, 0xffffffff))], check=True)
 archive = bytearray()
 
 
@@ -56,6 +70,8 @@ if args.mhu_cpu is not None:
     cmdline += f' s1_mhu_cpu={args.mhu_cpu}'
 if args.thermal_test:
     cmdline += ' s1_thermal_test=1'
+if args.bl301_top:
+    cmdline += f' s1_bl301_top={args.bl301_top}'
 pack(here / 'diag-ram.img', (here / 'kernel/Image.gz').read_bytes(), ramdisk,
      dtb.read_bytes(), cmdline,
      kernel_address=0x02000000, name=b'S1-DVFS-RAM')
