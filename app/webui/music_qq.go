@@ -3,14 +3,13 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/eclipse/paho.golang/paho"
+	qrcode "github.com/skip2/go-qrcode"
 )
 
 // Paho locks the connection for a complete MQTT packet, but writes the
@@ -47,16 +47,22 @@ type qqAppLogin struct {
 
 func (qr *qrLogin) startQQApp(ctx context.Context) ([]byte, error) {
 	var ticket struct {
-		QRCode, QRCodeID string
-		ExpiresIn        int
+		QRCodeID  string
+		ExpiresIn int
 	}
 	err := qqAPI(ctx, "music.login.LoginServer", "CreateQRCode", map[string]any{"tmeAppID": "qqmusic"}, musicAccount{}, &ticket)
 	if err != nil {
 		return nil, err
 	}
-	image, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(ticket.QRCode, "data:image/png;base64,"))
-	if err != nil || !bytes.HasPrefix(image, []byte("\x89PNG\r\n\x1a\n")) || ticket.QRCodeID == "" || len(ticket.QRCodeID) > 512 || strings.ContainsAny(ticket.QRCodeID, "+#\x00") {
+	if ticket.QRCodeID == "" || len(ticket.QRCodeID) > 512 || strings.ContainsAny(ticket.QRCodeID, "+#\x00") {
 		return nil, errors.New("QQ 音乐 App 二维码无效")
+	}
+	// The supplied image points to a short URL. Encode its official landing
+	// page directly so the app can open it in one navigation.
+	link := "https://y.qq.com/m/client/qr_code_login/authorize.html?qrcode_id=" + url.QueryEscape(ticket.QRCodeID)
+	image, err := qrcode.Encode(link, qrcode.Medium, 320)
+	if err != nil {
+		return nil, errors.New("QQ 音乐 App 二维码生成失败")
 	}
 	if ticket.ExpiresIn > 0 && ticket.ExpiresIn < 120 {
 		qr.deadline = time.Now().Add(time.Duration(ticket.ExpiresIn) * time.Second)

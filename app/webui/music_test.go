@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,15 +70,74 @@ func TestQQAppLogin(t *testing.T) {
 
 func TestQQCheckURL(t *testing.T) {
 	base := "https://ssl.ptlogin2.graph.qq.com/check_sig"
-	for _, bad := range []string{base, "https://invalid.test/check_sig?uin=1&ptsigx=2", base + "?uin=0&ptsigx=2"} {
+	for _, bad := range []string{base, "https://invalid.test/check_sig?uin=1&ptsigx=2", base + "?uin=0&ptsigx=2",
+		base + "?uin=123&ptsigx=abc&s_url=https://invalid.test", base + "?uin=123&ptsigx=abc&ptsigx=xyz"} {
 		if _, err := qqCheckURL(bad); err == nil {
 			t.Fatal("invalid callback accepted")
 		}
 	}
-	link, err := qqCheckURL(base + `?uin=123\x26ptsigx=abc%2Bxyz\x26s_url=https://invalid.test`)
-	u, parseErr := url.Parse(link)
-	if err != nil || parseErr != nil || u.Query().Get("ptsigx") != "abc+xyz" || u.Query().Get("s_url") != "https://graph.qq.com/oauth2.0/login_jump" {
+	link, err := qqCheckURL(base + `?uin=123\x26ptsigx=abc%2Bxyz\x26service=ptqrlogin`)
+	if err != nil || link != base+"?uin=123&ptsigx=abc%2Bxyz&service=ptqrlogin" {
 		t.Fatal("invalid callback parameters")
+	}
+}
+
+func TestMobileQQSession(t *testing.T) {
+	oldDir, oldClient := configDir, platformClient
+	configDir = t.TempDir()
+	flow := cloudLogins["qq"]
+	defer func() { flow.clear(); configDir, platformClient = oldDir, oldClient }()
+	client := *platformClient
+	platformClient = &client
+	const callback = "https://ssl.ptlogin2.graph.qq.com/check_sig?uin=123&ptsigx=a%2Bb&ptredirect=1&service=ptqrlogin"
+	client.Transport = musicTransport(func(r *http.Request) (*http.Response, error) {
+		resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+		var body string
+		switch r.URL.Path {
+		case "/ptqrshow":
+			resp.Header.Add("Set-Cookie", "qrsig=ticket; Domain=ptlogin2.qq.com; Path=/; Secure")
+			body = "\x89PNG\r\n\x1a\n"
+		case "/ptqrlogin":
+			if c, err := r.Cookie("qrsig"); err != nil || c.Value != "ticket" {
+				t.Fatal("missing QR cookie")
+			}
+			resp.Header.Add("Set-Cookie", "session=test; Domain=qq.com; Path=/; Secure")
+			body = "ptuiCB('0','0','" + callback + "')"
+		case "/check_sig":
+			if r.URL.String() != callback || r.Header.Get("Cookie") != "session=test" {
+				t.Fatal("callback or cookie scope changed")
+			}
+			resp.StatusCode = 302
+			resp.Header.Set("Location", "https://graph.qq.com/oauth2.0/login_jump")
+			resp.Header.Add("Set-Cookie", "p_skey=test-key; Domain=graph.qq.com; Path=/; Secure")
+		case "/oauth2.0/authorize":
+			if r.FormValue("g_tk") != qqHash("test-key", 5381) || r.FormValue("state") == "" || len(r.Cookies()) != 2 {
+				t.Fatal("missing authorization session")
+			}
+			resp.StatusCode = 302
+			resp.Header.Set("Location", "https://y.qq.com/portal/wx_redirect.html?code=accepted&state="+r.FormValue("state"))
+		case "/cgi-bin/musicu.fcg":
+			if r.Header.Get("Cookie") != "" {
+				t.Fatal("PTLogin cookies carried into music exchange")
+			}
+			body = `{"code":0,"req_0":{"code":0,"data":{"musicid":"123","musickey":"granted"}}}`
+		default:
+			t.Fatal("unexpected login request")
+		}
+		resp.Body = io.NopCloser(strings.NewReader(body))
+		return resp, nil
+	})
+	ctx := context.Background()
+	if _, err := startMusicLogin(ctx, "qq", ""); err != nil {
+		t.Fatal(err)
+	}
+	id := flow.id
+	status, err := musicLogin(ctx, "poll", "qq", id)
+	if err != nil || status != "ok" || !musicSignedIn("qq") || flow.qqClient != nil {
+		t.Fatalf("wrong login result %v, %v", status, err)
+	}
+	if status, err := musicLogin(ctx, "poll", "qq", id); status != "expired" || err != nil {
+		t.Fatal("old login is still active")
 	}
 }
 

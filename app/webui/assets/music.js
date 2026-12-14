@@ -176,6 +176,9 @@ function initNetworkMusic() {
     }
     async function login(method) {
       toggleButtons(true);
+      clearTimeout(timer);
+      pendingLogin = null;
+      qr.hidden = true;
       note.textContent = "";
       try {
         if (signed) {
@@ -195,24 +198,25 @@ function initNetworkMusic() {
         img.alt = names()[source];
         const app = provider === "netease" ? text("网易云音乐", "NetEase Music") :
           method === "app" ? text("QQ 音乐 App", "QQ Music") : text("手机 QQ", "QQ");
-        state.textContent = text(`请用${app}扫码`, `Scan with ${app}`);
+        state.textContent = text(`请用 ${app} 扫码`, `Scan with ${app}`);
         qr.replaceChildren(img, state, button(text("取消", "Cancel"), () => open(source), "link"));
         qr.hidden = false;
+        if (provider === "qq") buttons[method === "app" ? 1 : 0].disabled = false;
         async function check() {
-          if (epoch !== token) return;
+          if (epoch !== token || pendingLogin !== session) return;
           try {
             const status = await request("poll", session);
-            if (epoch !== token) return;
+            if (epoch !== token || pendingLogin !== session) return;
             if (status === "ok") {
               pendingLogin = null;
               return open(source);
             }
             if (status === "canceled") throw new Error(text("已取消登录", "Sign-in canceled"));
             if (status === "expired") throw new Error(text("二维码已过期，请重新扫码", "QR code expired. Try again."));
-            if (status === "confirm") state.textContent = text(`请在${app}中确认`, `Confirm in ${app}`);
+            if (status === "confirm") state.textContent = text(`请在 ${app} 中确认`, `Confirm in ${app}`);
             timer = setTimeout(check, 2200);
           } catch (err) {
-            if (epoch !== token) return;
+            if (epoch !== token || pendingLogin !== session) return;
             pendingLogin = null;
             request("cancel",session).catch(() => {});
             warn(err,token);

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/cookiejar"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,6 +33,7 @@ type qrLogin struct {
 	id, key  string
 	deadline time.Time
 	app      *qqAppLogin
+	qqClient *http.Client
 }
 type loginFlow struct {
 	sync.Mutex
@@ -213,6 +215,10 @@ func musicSignedIn(provider string) bool { return readMusicAccount(provider).Ses
 var platformClient = &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func platformRequest(ctx context.Context, link string, body []byte, contentType string, cookies ...*http.Cookie) ([]byte, *http.Response, error) {
+	return doPlatformRequest(ctx, platformClient, link, body, contentType, cookies...)
+}
+
+func doPlatformRequest(ctx context.Context, client *http.Client, link string, body []byte, contentType string, cookies ...*http.Cookie) ([]byte, *http.Response, error) {
 	method := "GET"
 	if body != nil {
 		method = "POST"
@@ -238,7 +244,7 @@ func platformRequest(ctx context.Context, link string, body []byte, contentType 
 	for _, c := range cookies {
 		req.AddCookie(c)
 	}
-	resp, err := platformClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, errors.New("无法连接音乐平台，请检查网络和系统时间")
 	}
@@ -285,7 +291,7 @@ func startMusicLogin(ctx context.Context, provider, method string) (any, error) 
 	if method == "app" {
 		png, err = qr.startQQApp(ctx)
 	} else {
-		qr.key, png, err = newMusicQR(ctx, provider)
+		qr.key, png, err = qr.newMusicQR(ctx, provider)
 	}
 	if err != nil {
 		return nil, err
@@ -323,7 +329,7 @@ func musicLogin(ctx context.Context, action, provider, id string) (any, error) {
 	if flow.app != nil {
 		status, a, err = flow.app.poll(ctx, flow.key)
 	} else if provider == "qq" {
-		status, a, err = checkQQ(ctx, flow.key)
+		status, a, err = flow.checkQQ(ctx)
 	} else {
 		status, a, err = checkNetease(ctx, flow.key)
 	}
@@ -349,7 +355,7 @@ func musicLogin(ctx context.Context, action, provider, id string) (any, error) {
 	return status, nil
 }
 
-func newMusicQR(ctx context.Context, provider string) (string, []byte, error) {
+func (qr *qrLogin) newMusicQR(ctx context.Context, provider string) (string, []byte, error) {
 	stamp := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	if provider == "netease" {
 		var r struct {
@@ -366,7 +372,12 @@ func newMusicQR(ctx context.Context, provider string) (string, []byte, error) {
 		img, err := qrcode.Encode("https://music.163.com/login?codekey="+url.QueryEscape(r.Unikey), qrcode.Medium, 256)
 		return r.Unikey, img, err
 	}
-	data, resp, err := platformRequest(ctx, "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&daid=383&pt_3rd_aid=100497308&t=0."+stamp, nil, "")
+	// Keep the whole PTLogin flow in one browser-like session. The jar is
+	// scoped to this QR and never shared with the Music API or another login.
+	client := *platformClient
+	client.Jar, _ = cookiejar.New(nil)
+	qr.qqClient = &client
+	data, resp, err := doPlatformRequest(ctx, qr.qqClient, "https://ssl.ptlogin2.qq.com/ptqrshow?appid=716027609&e=2&l=M&s=3&d=72&v=4&daid=383&pt_3rd_aid=100497308&t=0."+stamp, nil, "")
 	if err != nil {
 		return "", nil, err
 	}
@@ -418,10 +429,11 @@ func qqHash(value string, seed uint32) string {
 
 var qqCallback = regexp.MustCompile(`^ptuiCB\(\s*'([0-9]+)',\s*'[^']*',\s*'([^']*)'`)
 
-func checkQQ(ctx context.Context, key string) (string, musicAccount, error) {
+func (qr *qrLogin) checkQQ(ctx context.Context) (string, musicAccount, error) {
 	var a musicAccount
+	key := qr.key
 	link := "https://ssl.ptlogin2.qq.com/ptqrlogin?u1=https%3A%2F%2Fgraph.qq.com%2Foauth2.0%2Flogin_jump&ptredirect=0&h=1&t=1&g=1&from_ui=1&ptlang=2052&js_ver=20102616&js_type=1&pt_uistyle=40&aid=716027609&daid=383&pt_3rd_aid=100497308&has_onekey=1&ptqrtoken=" + qqHash(key, 0) + "&action=0-0-" + strconv.FormatInt(time.Now().UnixMilli(), 10)
-	b, _, err := platformRequest(ctx, link, nil, "", &http.Cookie{Name: "qrsig", Value: key})
+	b, _, err := doPlatformRequest(ctx, qr.qqClient, link, nil, "")
 	if err != nil {
 		return "", a, err
 	}
@@ -439,7 +451,7 @@ func checkQQ(ctx context.Context, key string) (string, musicAccount, error) {
 	case "67":
 		return "confirm", a, nil
 	case "0":
-		a, err = authorizeQQ(ctx, parts[2])
+		a, err = qr.authorizeQQ(ctx, parts[2])
 		return "ok", a, err
 	}
 	return "", a, errors.New("QQ 授权失败 (" + parts[1] + ")")
@@ -448,43 +460,50 @@ func checkQQ(ctx context.Context, key string) (string, musicAccount, error) {
 func qqCheckURL(callback string) (string, error) {
 	callback = strings.NewReplacer(`\/`, `/`, `\x26`, `&`, `\u0026`, `&`, `\x3d`, `=`).Replace(callback)
 	u, err := url.Parse(callback)
-	if err != nil || u.Host != "ssl.ptlogin2.graph.qq.com" || u.Path != "/check_sig" || u.Scheme != "https" || u.User != nil {
+	if err != nil || u.Host != "ssl.ptlogin2.graph.qq.com" || u.EscapedPath() != "/check_sig" || u.Scheme != "https" || u.User != nil || u.Fragment != "" {
 		return "", errors.New("QQ 授权回调无效")
 	}
-	q := u.Query()
+	q, err := url.ParseQuery(u.RawQuery)
+	if err != nil || len(q["uin"]) != 1 || len(q["ptsigx"]) != 1 {
+		return "", errors.New("手机 QQ 授权参数无效")
+	}
 	uin, err := strconv.ParseUint(q.Get("uin"), 10, 64)
 	if err != nil || uin == 0 || q.Get("ptsigx") == "" {
 		return "", errors.New("手机 QQ 未返回完整的授权参数")
 	}
-	// Pin the application and its return URL to the ones used to create the QR.
-	params := url.Values{
-		"uin": {q.Get("uin")}, "ptsigx": {q.Get("ptsigx")}, "service": {"ptqrlogin"},
-		"pttype": {"1"}, "nodirect": {"0"}, "s_url": {"https://graph.qq.com/oauth2.0/login_jump"},
-		"ptlang": {"2052"}, "ptredirect": {"100"}, "aid": {"716027609"}, "daid": {"383"},
-		"j_later": {"0"}, "low_login_hour": {"0"}, "regmaster": {"0"}, "pt_login_type": {"3"},
-		"pt_aid": {"0"}, "pt_aaid": {"16"}, "pt_light": {"0"}, "pt_3rd_aid": {"100497308"},
+	// Check the intended application and return URL without rebuilding QQ's
+	// signed query. The platform can change the other fields per login.
+	for name, want := range map[string]string{
+		"s_url": "https://graph.qq.com/oauth2.0/login_jump", "aid": "716027609", "pt_3rd_aid": "100497308",
+	} {
+		if values, ok := q[name]; ok && (len(values) != 1 || values[0] != want) {
+			return "", errors.New("手机 QQ 授权回调目标不匹配")
+		}
 	}
-	return "https://ssl.ptlogin2.graph.qq.com/check_sig?" + params.Encode(), nil
+	return callback, nil
 }
 
-func authorizeQQ(ctx context.Context, callback string) (musicAccount, error) {
+func (qr *qrLogin) authorizeQQ(ctx context.Context, callback string) (musicAccount, error) {
 	var a musicAccount
 	check, err := qqCheckURL(callback)
 	if err != nil {
 		return a, err
 	}
-	_, resp, err := platformRequest(ctx, check, nil, "")
+	_, resp, err := doPlatformRequest(ctx, qr.qqClient, check, nil, "")
 	if err != nil {
 		return a, err
 	}
+	const authorize = "https://graph.qq.com/oauth2.0/authorize"
+	target, _ := url.Parse(authorize)
 	var key string
-	for _, c := range resp.Cookies() {
-		if c.Name == "p_skey" {
+	for _, c := range qr.qqClient.Jar.Cookies(target) {
+		if c.Name == "p_skey" && c.Value != "" {
 			key = c.Value
+			break
 		}
 	}
 	if key == "" {
-		return a, errors.New("QQ 未确认授权")
+		return a, fmt.Errorf("手机 QQ 已确认，获取授权会话失败（check_sig HTTP %d）", resp.StatusCode)
 	}
 	state := randomID()
 	form := url.Values{
@@ -494,7 +513,7 @@ func authorizeQQ(ctx context.Context, callback string) (musicAccount, error) {
 		"update_auth": {"1"}, "src": {"1"}, "switch": {""}, "ui": {randomID()},
 		"g_tk": {qqHash(key, 5381)}, "auth_time": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
 	}
-	_, resp, err = platformRequest(ctx, "https://graph.qq.com/oauth2.0/authorize", []byte(form.Encode()), "application/x-www-form-urlencoded", resp.Cookies()...)
+	_, resp, err = doPlatformRequest(ctx, qr.qqClient, authorize, []byte(form.Encode()), "application/x-www-form-urlencoded")
 	if err != nil {
 		return a, err
 	}
