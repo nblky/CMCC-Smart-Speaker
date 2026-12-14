@@ -23,13 +23,15 @@ import (
 )
 
 type musicAccount struct {
-	Session string `json:"session,omitempty"`
-	UIN     int64  `json:"uin,omitempty"`
-	Expires int64  `json:"expires,omitempty"`
+	Session   string `json:"session,omitempty"`
+	UIN       int64  `json:"uin,omitempty"`
+	Expires   int64  `json:"expires,omitempty"`
+	LoginType int    `json:"loginType,omitempty"`
 }
 type qrLogin struct {
 	id, key  string
 	deadline time.Time
+	app      *qqAppLogin
 }
 type loginFlow struct {
 	sync.Mutex
@@ -100,7 +102,14 @@ func searchMusic(ctx context.Context, provider, q string) ([]musicItem, error) {
 }
 
 func qqAPI(ctx context.Context, module, method string, params map[string]any, a musicAccount, out any) error {
-	comm := map[string]any{"ct": 24, "cv": 0, "format": "json", "tmeLoginType": 2, "uin": a.UIN}
+	comm := map[string]any{"ct": 24, "cv": 0, "format": "json", "uin": a.UIN}
+	if method == "CreateQRCode" {
+		comm["ct"] = 23
+	} else if a.LoginType != 0 {
+		comm["tmeLoginType"] = a.LoginType
+	} else {
+		comm["tmeLoginType"] = 2
+	}
 	var cookies []*http.Cookie
 	if a.Session != "" {
 		comm["authst"] = a.Session
@@ -121,8 +130,14 @@ func qqAPI(ctx context.Context, module, method string, params map[string]any, a 
 			Data json.RawMessage
 		} `json:"req_0"`
 	}
-	if json.Unmarshal(b, &reply) != nil || reply.Code != 0 || reply.Req.Code != 0 || json.Unmarshal(reply.Req.Data, out) != nil {
+	if json.Unmarshal(b, &reply) != nil {
+		return errors.New("QQ 音乐响应格式异常")
+	}
+	if reply.Code != 0 || reply.Req.Code != 0 {
 		return fmt.Errorf("QQ 音乐接口请求失败 (%d/%d)", reply.Code, reply.Req.Code)
+	}
+	if json.Unmarshal(reply.Req.Data, out) != nil {
+		return fmt.Errorf("QQ 音乐 %s 返回数据无效", method)
 	}
 	return nil
 }
@@ -249,6 +264,36 @@ func platformJSON(ctx context.Context, link string, dest any, cookies ...*http.C
 	return nil
 }
 
+func (flow *loginFlow) clear() {
+	if flow.app != nil {
+		flow.app.cancel()
+	}
+	flow.qrLogin = qrLogin{}
+}
+
+func startMusicLogin(ctx context.Context, provider, method string) (any, error) {
+	flow := cloudLogins[provider]
+	if flow == nil || (method != "" && !(provider == "qq" && method == "app")) {
+		return nil, errors.New("未知扫码方式")
+	}
+	flow.Lock()
+	defer flow.Unlock()
+	flow.clear()
+	qr := qrLogin{id: randomID(), deadline: time.Now().Add(2 * time.Minute)}
+	var png []byte
+	var err error
+	if method == "app" {
+		png, err = qr.startQQApp(ctx)
+	} else {
+		qr.key, png, err = newMusicQR(ctx, provider)
+	}
+	if err != nil {
+		return nil, err
+	}
+	flow.qrLogin = qr
+	return map[string]string{"id": flow.id, "image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
+}
+
 func musicLogin(ctx context.Context, action, provider, id string) (any, error) {
 	flow := cloudLogins[provider]
 	if flow == nil {
@@ -257,38 +302,36 @@ func musicLogin(ctx context.Context, action, provider, id string) (any, error) {
 	flow.Lock()
 	defer flow.Unlock()
 	file := "music-" + provider + ".json"
-	switch action {
-	case "logout":
-		flow.qrLogin = qrLogin{}
+	if action == "logout" {
+		flow.clear()
 		if err := saveSetting(file, []byte("{}")); err != nil {
 			return nil, err
 		}
 		stopMusicSource(provider)
 		return true, nil
-	case "login":
-		key, png, err := newMusicQR(ctx, provider)
-		if err != nil {
-			return nil, err
-		}
-		flow.qrLogin = qrLogin{randomID(), key, time.Now().Add(2 * time.Minute)}
-		return map[string]string{"id": flow.id, "image": "data:image/png;base64," + base64.StdEncoding.EncodeToString(png)}, nil
 	}
-	if flow.id == "" || flow.id != id || time.Now().After(flow.deadline) {
+	if flow.id == "" || flow.id != id {
+		return "expired", nil
+	}
+	if action == "cancel" || time.Now().After(flow.deadline) {
+		flow.clear()
 		return "expired", nil
 	}
 	var a musicAccount
 	var status string
 	var err error
-	if provider == "qq" {
+	if flow.app != nil {
+		status, a, err = flow.app.poll(ctx, flow.key)
+	} else if provider == "qq" {
 		status, a, err = checkQQ(ctx, flow.key)
 	} else {
 		status, a, err = checkNetease(ctx, flow.key)
 	}
+	if status != "waiting" && status != "confirm" {
+		flow.clear()
+	}
 	if err != nil {
 		return nil, err
-	}
-	if status == "expired" {
-		flow.qrLogin = qrLogin{}
 	}
 	if status != "ok" {
 		return status, nil
@@ -300,8 +343,10 @@ func musicLogin(ctx context.Context, action, provider, id string) (any, error) {
 	if err == nil {
 		err = saveSetting(file, b)
 	}
-	flow.qrLogin = qrLogin{}
-	return status, err
+	if err != nil {
+		return nil, errors.New("已授权，设备保存登录信息失败")
+	}
+	return status, nil
 }
 
 func newMusicQR(ctx context.Context, provider string) (string, []byte, error) {
@@ -371,7 +416,7 @@ func qqHash(value string, seed uint32) string {
 	return strconv.FormatUint(uint64(seed&0x7fffffff), 10)
 }
 
-var qqCallback = regexp.MustCompile(`^ptuiCB\('([0-9]+)',\s*'[^']*',\s*'([^']*)'`)
+var qqCallback = regexp.MustCompile(`^ptuiCB\(\s*'([0-9]+)',\s*'[^']*',\s*'([^']*)'`)
 
 func checkQQ(ctx context.Context, key string) (string, musicAccount, error) {
 	var a musicAccount
@@ -385,8 +430,10 @@ func checkQQ(ctx context.Context, key string) (string, musicAccount, error) {
 		return "", a, errors.New("QQ 授权响应无效")
 	}
 	switch parts[1] {
-	case "65", "68":
+	case "65":
 		return "expired", a, nil
+	case "68":
+		return "canceled", a, nil
 	case "66":
 		return "waiting", a, nil
 	case "67":
@@ -398,13 +445,35 @@ func checkQQ(ctx context.Context, key string) (string, musicAccount, error) {
 	return "", a, errors.New("QQ 授权失败 (" + parts[1] + ")")
 }
 
-func authorizeQQ(ctx context.Context, callback string) (musicAccount, error) {
-	var a musicAccount
+func qqCheckURL(callback string) (string, error) {
+	callback = strings.NewReplacer(`\/`, `/`, `\x26`, `&`, `\u0026`, `&`, `\x3d`, `=`).Replace(callback)
 	u, err := url.Parse(callback)
 	if err != nil || u.Host != "ssl.ptlogin2.graph.qq.com" || u.Path != "/check_sig" || u.Scheme != "https" || u.User != nil {
-		return a, errors.New("QQ 授权回调无效")
+		return "", errors.New("QQ 授权回调无效")
 	}
-	_, resp, err := platformRequest(ctx, callback, nil, "")
+	q := u.Query()
+	uin, err := strconv.ParseUint(q.Get("uin"), 10, 64)
+	if err != nil || uin == 0 || q.Get("ptsigx") == "" {
+		return "", errors.New("手机 QQ 未返回完整的授权参数")
+	}
+	// Pin the application and its return URL to the ones used to create the QR.
+	params := url.Values{
+		"uin": {q.Get("uin")}, "ptsigx": {q.Get("ptsigx")}, "service": {"ptqrlogin"},
+		"pttype": {"1"}, "nodirect": {"0"}, "s_url": {"https://graph.qq.com/oauth2.0/login_jump"},
+		"ptlang": {"2052"}, "ptredirect": {"100"}, "aid": {"716027609"}, "daid": {"383"},
+		"j_later": {"0"}, "low_login_hour": {"0"}, "regmaster": {"0"}, "pt_login_type": {"3"},
+		"pt_aid": {"0"}, "pt_aaid": {"16"}, "pt_light": {"0"}, "pt_3rd_aid": {"100497308"},
+	}
+	return "https://ssl.ptlogin2.graph.qq.com/check_sig?" + params.Encode(), nil
+}
+
+func authorizeQQ(ctx context.Context, callback string) (musicAccount, error) {
+	var a musicAccount
+	check, err := qqCheckURL(callback)
+	if err != nil {
+		return a, err
+	}
+	_, resp, err := platformRequest(ctx, check, nil, "")
 	if err != nil {
 		return a, err
 	}
@@ -418,26 +487,23 @@ func authorizeQQ(ctx context.Context, callback string) (musicAccount, error) {
 		return a, errors.New("QQ 未确认授权")
 	}
 	state := randomID()
-	form := url.Values{"response_type": {"code"}, "client_id": {"100497308"}, "redirect_uri": {"https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"}, "scope": {"get_user_info"}, "state": {state}, "from_ptlogin": {"1"}, "update_auth": {"1"}, "src": {"1"}, "g_tk": {qqHash(key, 5381)}, "auth_time": {strconv.FormatInt(time.Now().UnixMilli(), 10)}}
+	form := url.Values{
+		"response_type": {"code"}, "client_id": {"100497308"},
+		"redirect_uri": {"https://y.qq.com/portal/wx_redirect.html?login_type=1&surl=https://y.qq.com/"},
+		"scope":        {"get_user_info"}, "state": {state}, "from_ptlogin": {"1"},
+		"update_auth": {"1"}, "src": {"1"}, "switch": {""}, "ui": {randomID()},
+		"g_tk": {qqHash(key, 5381)}, "auth_time": {strconv.FormatInt(time.Now().UnixMilli(), 10)},
+	}
 	_, resp, err = platformRequest(ctx, "https://graph.qq.com/oauth2.0/authorize", []byte(form.Encode()), "application/x-www-form-urlencoded", resp.Cookies()...)
 	if err != nil {
 		return a, err
 	}
 	redirect, err := resp.Location()
-	if err != nil || redirect.Host != "y.qq.com" || redirect.Query().Get("state") != state || redirect.Query().Get("code") == "" {
-		return a, errors.New("QQ 音乐授权未完成")
+	if err != nil || redirect.Scheme != "https" || redirect.Host != "y.qq.com" || redirect.User != nil || redirect.Path != "/portal/wx_redirect.html" {
+		return a, errors.New("手机 QQ 授权跳转失败，请改用 QQ 音乐 App 扫码")
 	}
-	var login struct {
-		MusicID   int64
-		Musickey  string
-		ExpiredAt int64
+	if redirect.Query().Get("state") != state || redirect.Query().Get("code") == "" {
+		return a, errors.New("手机 QQ 授权码校验失败，请重新扫码")
 	}
-	err = qqAPI(ctx, "QQConnectLogin.LoginServer", "QQLogin", map[string]any{"code": redirect.Query().Get("code")}, a, &login)
-	if err != nil {
-		return a, err
-	}
-	if login.MusicID <= 0 || login.Musickey == "" {
-		return a, errors.New("QQ 音乐未返回账号")
-	}
-	return musicAccount{Session: login.Musickey, UIN: login.MusicID, Expires: login.ExpiredAt}, nil
+	return exchangeQQ(ctx, "QQConnectLogin.LoginServer", "QQLogin", 2, map[string]any{"code": redirect.Query().Get("code")})
 }

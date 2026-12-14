@@ -4,12 +4,84 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/eclipse/paho.golang/paho"
 )
+
+type musicTransport func(*http.Request) (*http.Response, error)
+
+func (f musicTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestQQAppLogin(t *testing.T) {
+	oldDir, oldClient := configDir, platformClient
+	configDir = t.TempDir()
+	ctx := context.Background()
+	flow := cloudLogins["qq"]
+	defer func() { flow.clear(); configDir, platformClient = oldDir, oldClient }()
+	canceled := false
+	app := &qqAppLogin{events: make(chan *paho.Publish, 4), cancel: func() { canceled = true }}
+	flow.qrLogin = qrLogin{id: "current", key: "ticket", app: app, deadline: time.Now().Add(time.Minute)}
+	platformClient = &http.Client{Transport: musicTransport(func(r *http.Request) (*http.Response, error) {
+		var body struct {
+			Comm struct{ TmeLoginType int }
+			Call struct {
+				Method string
+				Param  struct {
+					QRCodeID, Token string
+					MusicID         int64
+				}
+			} `json:"req_0"`
+		}
+		if r.URL.Host != "u.y.qq.com" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Comm.TmeLoginType != 6 || body.Call.Method != "Login" || body.Call.Param.QRCodeID != "ticket" || body.Call.Param.MusicID != 123 || body.Call.Param.Token != "one-use" {
+			t.Fatal("unexpected exchange")
+		}
+		data := `{"code":0,"req_0":{"code":0,"data":{"musicid":"123","musickey":"granted","expired_at":"2100000000000","login_type":2}}}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	check := func(action, id, want string) {
+		t.Helper()
+		status, err := musicLogin(ctx, action, "qq", id)
+		if err != nil || status != want {
+			t.Fatalf("%s returned %v, %v", action, status, err)
+		}
+	}
+	check("cancel", "stale", "expired")
+	check("poll", "current", "waiting")
+	app.events <- &paho.Publish{Properties: &paho.PublishProperties{User: paho.UserProperties{{Key: "type", Value: "scanned"}}}}
+	check("poll", "current", "confirm")
+	if canceled || musicSignedIn("qq") {
+		t.Fatal("login completed before approval")
+	}
+	app.events <- &paho.Publish{Properties: &paho.PublishProperties{User: paho.UserProperties{{Key: "type", Value: "cookies"}}}, Payload: []byte(`{"cookies":{"qqmusic_uin":{"value":"123"},"qqmusic_key":{"value":"one-use"}}}`)}
+	check("poll", "current", "ok")
+	a := readMusicAccount("qq")
+	if !canceled || a.UIN != 123 || a.Session != "granted" || a.Expires != 2100000000 || a.LoginType != 2 {
+		t.Fatal("incorrect account persistence or login cleanup")
+	}
+	check("poll", "current", "expired")
+}
+
+func TestQQCheckURL(t *testing.T) {
+	base := "https://ssl.ptlogin2.graph.qq.com/check_sig"
+	for _, bad := range []string{base, "https://invalid.test/check_sig?uin=1&ptsigx=2", base + "?uin=0&ptsigx=2"} {
+		if _, err := qqCheckURL(bad); err == nil {
+			t.Fatal("invalid callback accepted")
+		}
+	}
+	link, err := qqCheckURL(base + `?uin=123\x26ptsigx=abc%2Bxyz\x26s_url=https://invalid.test`)
+	u, parseErr := url.Parse(link)
+	if err != nil || parseErr != nil || u.Query().Get("ptsigx") != "abc+xyz" || u.Query().Get("s_url") != "https://graph.qq.com/oauth2.0/login_jump" {
+		t.Fatal("invalid callback parameters")
+	}
+}
 
 func TestMusicShareBoundary(t *testing.T) {
 	for _, bad := range []string{"..", "/other", "Music/../secret", "a//b", `album\..\secret`, "track:other", "a\x00b"} {

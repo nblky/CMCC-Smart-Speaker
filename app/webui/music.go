@@ -45,6 +45,7 @@ func radioStations() []musicItem {
 
 type musicRequest struct {
 	Source, ID, Dir, Query, Action string
+	Method                         string
 	Share                          musicShare
 	Offset                         int
 }
@@ -135,7 +136,9 @@ func musicAction(ctx context.Context, action string, in musicRequest) (any, erro
 		return true, playMusic(in.Source, queue, index)
 	case "control":
 		return true, controlMusic(in.Action, in.Offset)
-	case "login", "poll", "logout":
+	case "login":
+		return startMusicLogin(ctx, in.Source, in.Method)
+	case "poll", "cancel", "logout":
 		return musicLogin(ctx, action, in.Source, in.ID)
 	}
 	return nil, errors.New("未知的音乐操作")

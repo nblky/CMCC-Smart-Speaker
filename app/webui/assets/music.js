@@ -11,7 +11,7 @@ function initNetworkMusic() {
   const names = () => ({nas:text("网络曲库", "NAS"), radio:text("电台", "Radio"), netease:text("网易云", "NetEase"), qq:text("QQ 音乐", "QQ Music")});
   const request = (action, data = {}) => boardRequest("music/" + action, data, 15000);
   let source = "nas", dir = "", query = "", entries = [], settings, epoch = 0, timer;
-  let selected, mounted = false;
+  let selected, pendingLogin, mounted = false;
   const sources = el("div", "seg");
   sources.id = "music-sources";
   sources.setAttribute("role", "group");
@@ -39,6 +39,10 @@ function initNetworkMusic() {
   function reset() {
     epoch++;
     clearTimeout(timer);
+    if (pendingLogin) {
+      request("cancel", pendingLogin).catch(() => {});
+      pendingLogin = null;
+    }
     tools.replaceChildren();
     note.textContent = "";
     results.replaceChildren();
@@ -165,37 +169,67 @@ function initNetworkMusic() {
     const bar = el("div", "bar"), qr = el("div");
     qr.id = "music-qr";
     qr.hidden = true;
-    const account = button(signed ? text("退出登录", "Sign out") : text("扫码登录", "Sign in with QR"), async () => {
-      account.disabled = true;
+    const provider = source;
+    const buttons = [];
+    function toggleButtons(disabled) {
+      for (const b of buttons) b.disabled = disabled;
+    }
+    async function login(method) {
+      toggleButtons(true);
+      note.textContent = "";
       try {
         if (signed) {
-          await request("logout", {source});
+          await request("logout", {source:provider});
           if (epoch === token) open(source);
           return;
         }
-        const data = await request("login", {source});
-        if (token !== epoch) return;
+        const data = await request("login", {source:provider, method});
+        const session = {source:provider, id:data.id};
+        if (token !== epoch) {
+          await request("cancel", session);
+          return;
+        }
+        pendingLogin = session;
         const img = el("img"), state = el("p", "meta");
         img.src = data.image;
         img.alt = names()[source];
-        state.textContent = source === "qq" ? text("请用手机 QQ 扫码", "Scan with QQ") : text("请用网易云音乐扫码", "Scan with NetEase Music");
+        const app = provider === "netease" ? text("网易云音乐", "NetEase Music") :
+          method === "app" ? text("QQ 音乐 App", "QQ Music") : text("手机 QQ", "QQ");
+        state.textContent = text(`请用${app}扫码`, `Scan with ${app}`);
         qr.replaceChildren(img, state, button(text("取消", "Cancel"), () => open(source), "link"));
         qr.hidden = false;
         async function check() {
           if (epoch !== token) return;
           try {
-            const status = await request("poll", {source, id:data.id});
+            const status = await request("poll", session);
             if (epoch !== token) return;
-            if (status === "ok") return open(source);
+            if (status === "ok") {
+              pendingLogin = null;
+              return open(source);
+            }
+            if (status === "canceled") throw new Error(text("已取消登录", "Sign-in canceled"));
             if (status === "expired") throw new Error(text("二维码已过期，请重新扫码", "QR code expired. Try again."));
-            if (status === "confirm") state.textContent = text("请在手机上确认", "Confirm on your phone");
+            if (status === "confirm") state.textContent = text(`请在${app}中确认`, `Confirm in ${app}`);
             timer = setTimeout(check, 2200);
-          } catch (err) { warn(err,token); qr.hidden = true; account.disabled = false; }
+          } catch (err) {
+            if (epoch !== token) return;
+            pendingLogin = null;
+            request("cancel",session).catch(() => {});
+            warn(err,token);
+            qr.hidden = true;
+            toggleButtons(false);
+          }
         }
         timer = setTimeout(check, 2200);
-      } catch (err) { warn(err,token); account.disabled = false; }
-    });
-    bar.append(el("span", "muted", signed ? text("已登录", "Signed in") : text("未登录", "Signed out")), account);
+      } catch (err) { warn(err,token); toggleButtons(false); }
+    }
+    if (provider === "qq" && !signed) {
+      buttons.push(button(text("QQ 音乐扫码", "QQ Music QR"), () => login("app"), "btn pri"),
+        button(text("手机 QQ 扫码", "QQ QR"), () => login("")));
+    } else {
+      buttons.push(button(signed ? text("退出登录", "Sign out") : text("扫码登录", "Sign in with QR"), () => login("")));
+    }
+    bar.append(el("span", "muted", signed ? text("已登录", "Signed in") : text("未登录", "Signed out")), ...buttons);
     const form = el("form", "bar"), input = el("input"), search = el("button", "btn pri", text("搜索", "Search"));
     input.type = "search";
     input.placeholder = text("歌名或歌手", "Song or artist");
