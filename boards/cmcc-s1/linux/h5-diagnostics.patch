@@ -1,0 +1,9 @@
+--- a/drivers/bluetooth/hci_h5.c
++++ b/drivers/bluetooth/hci_h5.c
+@@ -970,2 +970,4 @@
+-	serdev_device_set_baudrate(h5->hu->serdev, controller_baudrate);
+-	serdev_device_set_flow_control(h5->hu->serdev, flow_control);
++	serdev_device_set_baudrate(h5->hu->serdev, controller_baudrate);
++	serdev_device_set_flow_control(h5->hu->serdev, flow_control);
++	rtl_dev_info(h5->hu->hdev, "H5 requested baud=%u rtscts=%d",
++		     controller_baudrate, flow_control);

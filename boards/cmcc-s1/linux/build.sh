@@ -15,6 +15,7 @@ patch -p1 < "$board/linux/scpi-cpufreq-opp.patch"
 patch -p1 < "$board/linux/scpi-thermal.patch"
 patch -p1 < "$board/linux/scpi-s1-cooling.patch"
 sh /project/boards/common/install-rtl8723ds.sh "$board/linux"
+patch -F0 -p1 < "$board/linux/rtw88-h2c.patch"
 cp "$board/linux/cmcc-s1-reset.c" drivers/firmware/
 printf '\nobj-y += cmcc-s1-reset.o\n' >> drivers/firmware/Makefile
 cp "$board"/linux/*.dts arch/arm64/boot/dts/amlogic/
@@ -31,7 +32,7 @@ cp "$sources/rtl8723ds-fw-aa9937de.bin" cmcc-s1-firmware/rtl_bt/rtl8723ds_fw.bin
 cp "$board/linux/rtl8723ds-2m-rtscts.bin" cmcc-s1-firmware/rtl_bt/rtl8723ds_config.bin
 if [ "${1:-}" = radio-ram ]; then
     release=/diag/kernel
-    patch -F0 -p1 < "$board/linux/radio-diagnostics.patch"
+    patch -F0 -p1 < "$board/linux/h5-diagnostics.patch"
 fi
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
 if [ "${1:-}" = dvfs-ram ]; then
