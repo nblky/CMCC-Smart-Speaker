@@ -21,11 +21,18 @@ if [ "$board" != mini-s1 ] && [ ! -x /build/toolchain/bin/aarch64-none-linux-gnu
     mv "$unpack" /build/toolchain
     trap - EXIT
 fi
-if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.input"; then
+if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.input" ||
+   ! cmp -s /project/package/cmcc-dlna/Config.in "$out/dlna-config.input"; then
     make -C "$src" O="$out" BR2_EXTERNAL=/project "$config"
     cp /project/configs/$config "$out/$config.input"
+    cp /project/package/cmcc-dlna/Config.in "$out/dlna-config.input"
 fi
 # Reapply downstream patches when reusing a Docker build volume.
+soup_input=$(cat /project/boards/common/patches/gst1-plugins-good/*.patch | sha256sum)
+if [ "$soup_input" != "$(cat "$out/gst1-plugins-good.input" 2>/dev/null || :)" ]; then
+    make -C "$out" gst1-plugins-good-dirclean
+    printf '%s\n' "$soup_input" > "$out/gst1-plugins-good.input"
+fi
 aplay_input=$(cat /project/boards/common/patches/bluez-alsa/*.patch | sha256sum)
 if [ "$aplay_input" != "$(cat "$out/bluez-alsa.input" 2>/dev/null || :)" ]; then
     make -C "$out" bluez-alsa-dirclean

@@ -1,0 +1,175 @@
+souphttpsrc: resume early interrupted downloads when a server ignores Range
+
+Only skip a prefix on a matching finite response. Limit the fallback to
+one verified replay of up to 8 MiB and retain cancellable reads.
+
+--- a/ext/soup/gstsouphttpsrc.h
++++ b/ext/soup/gstsouphttpsrc.h
+@@ -76,6 +76,8 @@
+                                   header. */
+   guint64 content_size;        /* Value of Content-Length header. */
+   guint64 read_position;       /* Current position. */
++  GChecksum *prefix;           /* Sequential bytes already sent downstream. */
++  guint64 replay_bytes;        /* Verify these bytes after an ignored Range. */
+   gboolean seekable;           /* FALSE if the server does not support
+                                   Range. */
+   guint64 request_position;    /* Seek to this position. */
+--- a/ext/soup/gstsouphttpsrc.c
++++ b/ext/soup/gstsouphttpsrc.c
+@@ -562,6 +562,8 @@
+ static void
+ gst_soup_http_src_reset (GstSoupHTTPSrc * src)
+ {
++  g_clear_pointer (&src->prefix, g_checksum_free);
++  src->replay_bytes = 0;
+   src->retry_count = 0;
+   src->have_size = FALSE;
+   src->got_headers = FALSE;
+@@ -653,6 +655,7 @@
+
+   GST_DEBUG_OBJECT (src, "finalize");
+
++  g_clear_pointer (&src->prefix, g_checksum_free);
+   g_mutex_clear (&src->session_mutex);
+   g_cond_clear (&src->session_cond);
+   g_object_unref (src->cancellable);
+@@ -1464,8 +1467,9 @@
+   if (SOUP_STATUS_IS_SUCCESSFUL (status_code) &&
+       (_soup_message_headers_get_encoding (response_headers) ==
+           SOUP_ENCODING_CONTENT_LENGTH)) {
+-    newsize = src->request_position +
+-        _soup_message_headers_get_content_length (response_headers);
++    newsize = _soup_message_headers_get_content_length (response_headers);
++    if (status_code == SOUP_STATUS_PARTIAL_CONTENT)
++      newsize += src->request_position;
+     if (!src->have_size || (src->content_size != newsize)) {
+       src->content_size = newsize;
+       src->have_size = TRUE;
+@@ -1934,6 +1938,7 @@
+ {
+   GstFlowReturn ret;
+   SoupMessageHeaders *request_headers;
++  guint64 previous_size = src->content_size;
+
+   if (src->max_retries != -1 && src->retry_count > src->max_retries) {
+     GST_DEBUG_OBJECT (src, "Max retries reached");
+@@ -1980,6 +1985,16 @@
+   if (ret == GST_FLOW_OK && src->request_position > 0 &&
+       _soup_message_get_status (src->msg) != SOUP_STATUS_PARTIAL_CONTENT) {
+     src->seekable = FALSE;
++    /* Some phone proxies restart a finite GET at byte zero after a drop.
++     * Never treat an explicit seek or a different object as a continuation. */
++    if (src->prefix && src->stop_position == -1 &&
++        _soup_message_get_status (src->msg) == SOUP_STATUS_OK &&
++        _soup_message_headers_get_content_length (
++            _soup_message_get_response_headers (src->msg)) == previous_size &&
++        src->request_position < previous_size) {
++      src->replay_bytes = src->request_position;
++      return GST_FLOW_OK;
++    }
+     GST_ELEMENT_ERROR_WITH_DETAILS (src, RESOURCE, SEEK,
+         (_("Server does not support seeking.")),
+         ("Server does not accept Range HTTP header, URL: %s, Redirect to: %s",
+@@ -2100,6 +2115,22 @@
+   return FALSE;
+ }
+
++static void
++read_stream_chunk (struct GstSoupReadResult *res)
++{
++  GstSoupHTTPSrc *src = res->src;
++  GSource *source = g_idle_source_new ();
++
++  res->nbytes = -1;
++  g_mutex_lock (&src->session_mutex);
++  g_source_set_callback (source, _session_read_idle_cb, res, NULL);
++  g_source_attach (source, g_main_loop_get_context (src->session->loop));
++  g_source_unref (source);
++  while (!res->error && res->nbytes < 0)
++    g_cond_wait (&src->session_cond, &src->session_mutex);
++  g_mutex_unlock (&src->session_mutex);
++}
++
+ static GstFlowReturn
+ gst_soup_http_src_read_buffer (GstSoupHTTPSrc * src, GstBuffer ** outbuf)
+ {
+@@ -2124,23 +2155,38 @@
+
+   res.src = src;
+   res.buffer = mapinfo.data;
+-  res.bufsize = mapinfo.size;
+   res.error = NULL;
+-  res.nbytes = -1;
+-
+-  source = g_idle_source_new ();
+-
+-  g_mutex_lock (&src->session_mutex);
+-
+-  g_source_set_callback (source, _session_read_idle_cb, &res, NULL);
+-  /* invoke on libsoup thread */
+-  g_source_attach (source, g_main_loop_get_context (src->session->loop));
+-  g_source_unref (source);
+-
+-  /* wait for it */
+-  while (!res.error && res.nbytes < 0)
+-    g_cond_wait (&src->session_cond, &src->session_mutex);
+-  g_mutex_unlock (&src->session_mutex);
++  if (src->replay_bytes) {
++    GChecksum *check = g_checksum_new (G_CHECKSUM_SHA256);
++    gboolean matched;
++
++    /* Reuse the normal cancellable read and buffer. Only try this once. */
++    while (src->replay_bytes) {
++      res.bufsize = MIN (mapinfo.size, src->replay_bytes);
++      read_stream_chunk (&res);
++      if (res.nbytes <= 0)
++        break;
++      g_checksum_update (check, res.buffer, res.nbytes);
++      src->replay_bytes -= res.nbytes;
++    }
++    matched = !src->replay_bytes && g_str_equal (g_checksum_get_string (check),
++        g_checksum_get_string (src->prefix));
++    g_checksum_free (check);
++    g_clear_pointer (&src->prefix, g_checksum_free);
++    src->replay_bytes = 0;
++    if (!matched) {
++      g_clear_error (&res.error);
++      gst_buffer_unmap (*outbuf, &mapinfo);
++      gst_buffer_unref (*outbuf);
++      if (g_cancellable_is_cancelled (src->cancellable))
++        return GST_FLOW_FLUSHING;
++      GST_ELEMENT_ERROR (src, RESOURCE, READ,
++          ("Could not verify the restarted HTTP stream"), (NULL));
++      return GST_FLOW_ERROR;
++    }
++  }
++  res.bufsize = mapinfo.size;
++  read_stream_chunk (&res);
+
+   GST_DEBUG_OBJECT (src, "Read %" G_GSSIZE_FORMAT " bytes from http input",
+       res.nbytes);
+@@ -2159,6 +2205,16 @@
+     return ret;
+   }
+
++  /* Bound the cost of replay on small speakers. Normal 206 resumes still
++   * work at every offset, and unbounded radio streams never use replay. */
++  if (res.nbytes > 0 && src->have_size) {
++    if (src->read_position == 0 && !src->prefix)
++      src->prefix = g_checksum_new (G_CHECKSUM_SHA256);
++    if (src->read_position + res.nbytes > 8 * 1024 * 1024)
++      g_clear_pointer (&src->prefix, g_checksum_free);
++    if (src->prefix)
++      g_checksum_update (src->prefix, res.buffer, res.nbytes);
++  }
+   gst_buffer_unmap (*outbuf, &mapinfo);
+   if (res.nbytes > 0) {
+     gst_buffer_set_size (*outbuf, res.nbytes);
+@@ -2521,6 +2577,8 @@
+   }
+
+   /* Wait for create() to handle the jump in offset. */
++  g_clear_pointer (&src->prefix, g_checksum_free);
++  src->replay_bytes = 0;
+   src->request_position = segment->start;
+   src->stop_position = segment->stop;

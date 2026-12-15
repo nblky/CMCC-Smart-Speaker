@@ -82,7 +82,7 @@ chown cmccdlna:audio "$run/renderer.log"
 start-stop-daemon -S -b -m -p "$pidfile" -c cmccdlna:audio -x "$program" \
     -O "$run/renderer.log" -- \
     -I "$interface" -p 49494 -u "9d03a7ad-3775-4614-8781-$mac" -f "$name" \
-    --mime-filter 'none,+audio/mpeg,+audio/wav,+audio/x-wav,+audio/flac,+audio/x-flac' \
+    --mime-filter 'none,+audio/mpeg,+audio/wav,+audio/x-wav,+audio/flac,+audio/x-flac,+audio/aac,+audio/aacp,+audio/mp4,+audio/x-m4a' \
     --gstout-audiosink=alsasink --gstout-audiodevice="${CMCC_RECEIVER_PCM:-cmcc_speaker}" --gstout-initial-volume-db=0 9>&-
 
 for attempt in $(seq 1 "$(( ${CMCC_DLNA_START_TIMEOUT:-8} * 5 ))"); do
