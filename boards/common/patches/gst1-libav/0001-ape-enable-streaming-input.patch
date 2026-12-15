@@ -1,0 +1,146 @@
+libav: enable streaming APE with the patched libavformat demuxer
+
+The bundled FFmpeg handles overlapping APE frames on sequential input.
+Bound individual pipe reads, release waiting writers on errors and EOF,
+and keep ownership of embedded pipe state with the demuxer.
+
+--- a/ext/libav/gstavdemux.c
++++ b/ext/libav/gstavdemux.c
+@@ -82,9 +82,6 @@
+   /* TRUE if working in pull-mode */
+   gboolean seekable;
+
+-  /* TRUE if the avformat demuxer can reliably handle streaming mode */
+-  gboolean can_push;
+-
+   gboolean flushing;
+
+   /* segment stuff */
+@@ -292,11 +289,6 @@
+   g_cond_init (&demux->ffpipe.cond);
+   demux->ffpipe.adapter = gst_adapter_new ();
+
+-  /* blacklist unreliable push-based demuxers */
+-  if (strcmp (oclass->in_plugin->name, "ape"))
+-    demux->can_push = TRUE;
+-  else
+-    demux->can_push = FALSE;
+ }
+
+ static void
+@@ -347,10 +339,11 @@
+   demux->audiopads = 0;
+
+   /* close demuxer context from ffmpeg */
+-  if (demux->seekable)
+-    gst_ffmpegdata_close (demux->context->pb);
+-  else
++  /* Deactivation can reset seekable before the IO context is closed. */
++  if (demux->context->pb && demux->context->pb->opaque == &demux->ffpipe)
+     gst_ffmpeg_pipe_close (demux->context->pb);
++  else
++    gst_ffmpegdata_close (demux->context->pb);
+   demux->context->pb = NULL;
+   avformat_close_input (&demux->context);
+
+@@ -1262,6 +1255,11 @@
+   GST_DEBUG_OBJECT (demux, "Opening context with URI %s", GST_STR_NULL (uri));
+
+   demux->context = avformat_alloc_context ();
++  if (!demux->context) {
++    g_free (uri);
++    res = AVERROR (ENOMEM);
++    goto beach;
++  }
+   demux->context->pb = iocontext;
+   demux->opening = TRUE;
+   res = avformat_open_input (&demux->context, uri, oclass->in_plugin, NULL);
+@@ -1363,13 +1361,14 @@
+   /* ERRORS */
+ beach:
+   {
+-    if (demux->context->pb) {
+-      if (demux->seekable)
+-        gst_ffmpegdata_close (demux->context->pb);
+-      else
+-        gst_ffmpeg_pipe_close (demux->context->pb);
++    /* avformat_open_input can free the format context on header errors.
++     * The caller still owns the custom IO context. */
++    if (demux->context)
+       demux->context->pb = NULL;
+-    }
++    if (demux->seekable)
++      gst_ffmpegdata_close (iocontext);
++    else
++      gst_ffmpeg_pipe_close (iocontext);
+     avformat_close_input (&demux->context);
+
+     GST_ELEMENT_ERROR (demux, LIBRARY, FAILED, (NULL),
+@@ -1594,6 +1593,7 @@
+       g_rec_mutex_lock (&demux->task_lock);
+       g_rec_mutex_unlock (&demux->task_lock);
+       demux->ffpipe.srcresult = ret;
++      GST_FFMPEG_PIPE_SIGNAL (ffpipe);
+       GST_FFMPEG_PIPE_MUTEX_UNLOCK (ffpipe);
+     }
+
+@@ -1735,7 +1735,7 @@
+       if (GST_EVENT_IS_SERIALIZED (event)) {
+         if (demux->context && !demux->opening) {
+           GST_FFMPEG_PIPE_MUTEX_LOCK (ffpipe);
+-          while (!ffpipe->needed)
++          while (!ffpipe->needed && !ffpipe->eos && ffpipe->srcresult == GST_FLOW_OK)
+             GST_FFMPEG_PIPE_WAIT (ffpipe);
+           GST_FFMPEG_PIPE_MUTEX_UNLOCK (ffpipe);
+         } else {
+@@ -1863,10 +1863,7 @@
+   demux = (GstFFMpegDemux *) (parent);
+
+   if (active) {
+-    if (demux->can_push == FALSE) {
+-      GST_WARNING_OBJECT (demux, "Demuxer can't reliably operate in push-mode");
+-      goto beach;
+-    }
++    /* The paired libavformat patch retains APE frame overlap on pipes. */
+     demux->ffpipe.eos = FALSE;
+     demux->ffpipe.srcresult = GST_FLOW_OK;
+     demux->ffpipe.needed = 0;
+@@ -1891,7 +1888,6 @@
+     demux->seekable = FALSE;
+   }
+
+-beach:
+   return res;
+ }
+
+--- a/ext/libav/gstavprotocol.c
++++ b/ext/libav/gstavprotocol.c
+@@ -300,6 +300,9 @@
+
+   ffpipe = (GstFFMpegPipe *) priv_data;
+
++  /* AVIO may bypass its buffer for an entire multi-second APE frame. */
++  size = MIN (size, 32768);
++
+   GST_LOG ("requested size %d", size);
+
+   GST_FFMPEG_PIPE_MUTEX_LOCK (ffpipe);
+@@ -332,17 +335,11 @@
+ gst_ffmpeg_pipe_close (AVIOContext * h)
+ {
+   GST_LOG ("Closing pipe");
+-  GstProtocolInfo *info;
+
+   if (h == NULL)
+     return 0;
+
+-  info = (GstProtocolInfo *) h->opaque;
+-  if (info == NULL)
+-    return 0;
+-
+-  g_free (info);
+-
++  /* opaque points into the demuxer, not a heap-allocated GstProtocolInfo. */
+   h->opaque = NULL;
+   av_freep (&h->buffer);
+   av_free (h);

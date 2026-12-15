@@ -1,0 +1,59 @@
+avformat/ape: keep the aligned packet tail available for streaming input
+
+The APE seek table can point a few bytes back into the previous packet.
+Keep only that tail in AVIO even when the bulk read bypasses its buffer.
+
+--- a/libavformat/ape.c
++++ b/libavformat/ape.c
+@@ -24,6 +24,7 @@
+
+ #include "libavutil/intreadwrite.h"
+ #include "avformat.h"
++#include "avio_internal.h"
+ #include "internal.h"
+ #include "apetag.h"
+
+@@ -365,6 +366,32 @@
+     return 0;
+ }
+
++/* Aligned frames can share one word, plus another for the old bit table.
++ * A large avio_read bypasses the input buffer, so keep just this tail
++ * available for the next frame's avio_seek on non-seekable streams. */
++static int ape_read_frame_data(AVIOContext *pb, uint8_t *data, int size, int last)
++{
++    int tail = FFMIN(size, 8);
++    int prefix = size - tail;
++    int ret;
++
++    if (last || (pb->seekable & AVIO_SEEKABLE_NORMAL))
++        return avio_read(pb, data, size);
++
++    if (prefix) {
++        ret = avio_read(pb, data, prefix);
++        if (ret != prefix)
++            return ret < 0 ? ret : AVERROR_INVALIDDATA;
++    }
++    ret = ffio_ensure_seekback(pb, tail);
++    if (ret < 0)
++        return ret;
++    ret = avio_read(pb, data + prefix, tail);
++    if (ret != tail)
++        return ret < 0 ? ret : AVERROR_INVALIDDATA;
++    return size;
++}
++
+ static int ape_read_packet(AVFormatContext * s, AVPacket * pkt)
+ {
+     int ret;
+@@ -402,7 +429,9 @@
+
+     AV_WL32(pkt->data    , nblocks);
+     AV_WL32(pkt->data + 4, ape->frames[ape->currentframe].skip);
+-    ret = avio_read(s->pb, pkt->data + extra_size, ape->frames[ape->currentframe].size);
++    ret = ape_read_frame_data(s->pb, pkt->data + extra_size,
++                              ape->frames[ape->currentframe].size,
++                              ape->currentframe == ape->totalframes - 1);
+     if (ret < 0) {
+         return ret;
+     }

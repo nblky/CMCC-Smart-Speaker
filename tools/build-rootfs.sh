@@ -28,7 +28,9 @@ if [ ! -f "$out/.config" ] || ! cmp -s /project/configs/$config "$out/$config.in
     cp /project/package/cmcc-dlna/Config.in "$out/dlna-config.input"
 fi
 # Reapply downstream patches when reusing a Docker build volume.
-soup_input=$(cat /project/boards/common/patches/gst1-plugins-good/*.patch | sha256sum)
+soup_input=$({ cat /project/boards/common/patches/gst1-plugins-good/*.patch
+    grep '^BR2_PACKAGE_GST1_PLUGINS_GOOD_PLUGIN_' "$out/.config"
+} | sha256sum)
 if [ "$soup_input" != "$(cat "$out/gst1-plugins-good.input" 2>/dev/null || :)" ]; then
     make -C "$out" gst1-plugins-good-dirclean
     printf '%s\n' "$soup_input" > "$out/gst1-plugins-good.input"
@@ -54,10 +56,17 @@ if [ -d "$out/build/cmcc-factory-wake-1" ] && ! cmp -s /project/app/factory-wake
     make -C "$out" cmcc-factory-wake-dirclean
 fi
 # Buildroot keeps the previous FFmpeg configuration across defconfig changes.
-codec_input=$(grep '^BR2_PACKAGE_FFMPEG_' "$out/.config" | sha256sum)
+codec_input=$({ cat /project/boards/common/patches/ffmpeg/*.patch
+    grep '^BR2_PACKAGE_FFMPEG_' "$out/.config"
+} | sha256sum)
 if [ "$codec_input" != "$(cat "$out/ffmpeg.input" 2>/dev/null || :)" ]; then
     make -C "$out" ffmpeg-dirclean
     printf '%s\n' "$codec_input" > "$out/ffmpeg.input"
+fi
+libav_input=$(cat /project/boards/common/patches/gst1-libav/*.patch | sha256sum)
+if [ "$libav_input" != "$(cat "$out/gst1-libav.input" 2>/dev/null || :)" ]; then
+    make -C "$out" gst1-libav-dirclean
+    printf '%s\n' "$libav_input" > "$out/gst1-libav.input"
 fi
 if [ -d "$out/build/cmcc-web-1" ]; then
     make -C "$out" -j "${JOBS:-9}" BR2_DL_DIR=/downloads cmcc-web-rebuild

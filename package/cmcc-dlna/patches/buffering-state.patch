@@ -1,0 +1,163 @@
+gstreamer: respect controller pause and opening seeks during buffering
+
+Remember buffer progress during preroll and manual pause. Only resume
+when the controller still wants playback and the opening seek is done.
+
+--- a/src/output_gstreamer.c
++++ b/src/output_gstreamer.c
+@@ -152,6 +152,18 @@
+ /* Control points often send Play followed by a resume position. Preroll
+  * fresh tracks in PAUSED so samples before that position never reach ALSA. */
+ static guint start_timer;
++/* The transport lock protects controller intent across asynchronous bus
++ * messages. Both user pause and network buffering put playbin in PAUSED. */
++static gboolean play_requested;
++static gboolean buffering;
++static gboolean live_stream;
++
++static int play_when_ready(void)
++{
++	if (!play_requested || start_timer || buffering)
++		return 0;
++	return gst_element_set_state(player_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE ? -1 : 0;
++}
+
+ static void cancel_start_timer(void)
+ {
+@@ -167,8 +179,7 @@
+ 	upnp_transport_begin_output();
+ 	if (start_timer == g_source_get_id(g_main_current_source())) {
+ 		start_timer = 0;
+-		if (gst_element_set_state(player_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE &&
+-		    play_trans_callback_)
++		if (play_when_ready() && play_trans_callback_)
+ 			play_trans_callback_(PLAY_FAILED);
+ 	}
+ 	upnp_transport_end_output();
+@@ -183,31 +194,35 @@
+
+ static int output_gstreamer_play(output_transition_cb_t callback) {
+ 	play_trans_callback_ = callback;
+-	if (get_current_player_state() != GST_STATE_PAUSED) {
++	play_requested = TRUE;
++	GstState current, pending;
++	gst_element_get_state(player_, &current, &pending, 0);
++	if (current != GST_STATE_PAUSED && pending != GST_STATE_PAUSED) {
+ 		// Release the previous source and flush its pending bus messages.
+ 		if (gst_element_set_state(player_, GST_STATE_NULL) ==
+ 		    GST_STATE_CHANGE_FAILURE) {
+ 			Log_error("gstreamer", "setting play state failed (1)");
+ 			return -1;
+ 		}
++		stream_boundary = gst_util_seqnum_next();
++		buffering = FALSE;
+ 		g_object_set(G_OBJECT(player_), "uri", gsuri_, NULL);
+ 		GstStateChangeReturn ready = gst_element_set_state(player_, GST_STATE_PAUSED);
+ 		if (ready == GST_STATE_CHANGE_FAILURE)
+ 			return -1;
+-		if (ready != GST_STATE_CHANGE_NO_PREROLL) {
++		live_stream = ready == GST_STATE_CHANGE_NO_PREROLL;
++		if (!live_stream) {
+ 			wait_for_opening_seek();
+ 			return 0;
+ 		}
+ 	}
+-	if (gst_element_set_state(player_, GST_STATE_PLAYING) ==
+-	    GST_STATE_CHANGE_FAILURE) {
+-		Log_error("gstreamer", "setting play state failed (2)");
+-		return -1;
+-	}
+-	return 0;
++	return play_when_ready();
+ }
+
+ static int output_gstreamer_stop(void) {
++	play_requested = FALSE;
++	buffering = FALSE;
++	live_stream = FALSE;
+ 	waiting_for_seek_position = FALSE;
+ 	cancel_start_timer();
+ 	if (gst_element_set_state(player_, GST_STATE_NULL) ==
+@@ -220,13 +235,12 @@
+ }
+
+ static int output_gstreamer_pause(void) {
+-	cancel_start_timer();
+ 	if (gst_element_set_state(player_, GST_STATE_PAUSED) ==
+-	    GST_STATE_CHANGE_FAILURE) {
++	    GST_STATE_CHANGE_FAILURE)
+ 		return -1;
+-	} else {
+-		return 0;
+-	}
++	play_requested = FALSE;
++	cancel_start_timer();
++	return 0;
+ }
+
+ static int output_gstreamer_seek(gint64 position_nanos) {
+@@ -247,7 +261,7 @@
+ 	}
+ 	if (start_timer) {
+ 		cancel_start_timer();
+-		if (gst_element_set_state(player_, GST_STATE_PLAYING) == GST_STATE_CHANGE_FAILURE) {
++		if (play_when_ready()) {
+ 			if (play_trans_callback_)
+ 				play_trans_callback_(PLAY_FAILED);
+ 			return -1;
+@@ -402,8 +416,11 @@
+ 			gsuri_ = gs_next_uri_;
+ 			gs_next_uri_ = NULL;
+ 			gst_element_set_state(player_, GST_STATE_READY);
++			stream_boundary = gst_util_seqnum_next();
++			buffering = FALSE;
+ 			g_object_set(G_OBJECT(player_), "uri", gsuri_, NULL);
+-			gst_element_set_state(player_, GST_STATE_PLAYING);
++			live_stream = gst_element_set_state(player_, play_requested ? GST_STATE_PLAYING :
++			                                   GST_STATE_PAUSED) == GST_STATE_CHANGE_NO_PREROLL;
+ 			if (play_trans_callback_) {
+ 				play_trans_callback_(PLAY_STARTED_NEXT_STREAM);
+ 			}
+@@ -452,21 +469,28 @@
+ 		break;
+ 	}
+
+-	case GST_MESSAGE_BUFFERING:
+-        {
+-                if (start_timer || buffer_duration <= 0.0) break;  /* nothing to buffer */
+-
+-                gint percent = 0;
+-                gst_message_parse_buffering (msg, &percent);
+-
+-
+-                /* Pause playback until buffering is complete. */
+-                if (percent < 100)
+-                        gst_element_set_state(player_, GST_STATE_PAUSED);
+-                else
+-                        gst_element_set_state(player_, GST_STATE_PLAYING);
++	case GST_MESSAGE_BUFFERING: {
++		if (buffer_duration <= 0.0 || live_stream)
++			break;
++		GstBufferingMode mode;
++		gst_message_parse_buffering_stats(msg, &mode, NULL, NULL, NULL);
++		if (mode == GST_BUFFERING_LIVE)
++			break;
++		gint percent;
++		gst_message_parse_buffering(msg, &percent);
++		if (buffering == (percent < 100))
++			break;
++		buffering = percent < 100;
++		if (!play_requested || start_timer)
++			break;
++		GstState target = buffering ? GST_STATE_PAUSED : GST_STATE_PLAYING;
++		if (gst_element_set_state(player_, target) == GST_STATE_CHANGE_FAILURE) {
++			output_gstreamer_stop();
++			if (play_trans_callback_)
++				play_trans_callback_(PLAY_FAILED);
++		}
+ 		break;
+-        }
++	}
+ 	default:
+ 		/*
+ 		g_print("GStreamer: %s: unhandled message type %d (%s)\n",
