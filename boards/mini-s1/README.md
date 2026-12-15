@@ -1,6 +1,24 @@
-# DuerOS MINI-S1
+# MINI-S1
 
-MINI-S1 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM。现阶段的构建目标是 Linux 7.3.8 内存启动诊断。镜像内置设备树、BusyBox、DWC2 USB CDC ACM，以及 SPI-NAND 和 UBI 只读诊断所需的驱动。
+MINI-S1 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM 和 128 MiB SPI-NAND。正式系统使用 Linux 7.3.8 与 Buildroot，提供四麦采集、原厂「小度小度」本地唤醒、单区 RGB 灯环和共用管理页。USB NCM 管理地址为 [192.168.78.1](http://192.168.78.1/)。[返回项目首页](../../README.md)
+
+## 构建签名固件
+
+从仓库根目录执行。使用本机原厂 `system` 解包目录导入唤醒库和模型，脚本按[资源清单](wake/assets.sha256)校验。内核使用 `linux/arm64` 容器，根文件系统使用 `linux/amd64` 容器。
+
+```sh
+boards/mini-s1/wake/import.sh /path/to/mini-s1-rootfs
+make BOARD=mini-s1 JOBS=8 web-upgrade
+(cd app/webui && go run ./cmd/cmcc-s1-upgrade verify-mini-s1 \
+    ../../.cache/cmcc-mini-s1-upgrade-key/public \
+    ../../out/mini-s1/nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz)
+```
+
+首次构建会在 `.cache/cmcc-mini-s1-upgrade-key/` 生成 Ed25519 密钥。后续发布请沿用并备份该目录，也可通过 `MINIS1_KEY_DIR` 指定密钥位置。`MINIS1_VERSION` 默认取 `git describe --always --dirty`。首刷需要独立安装工具与原厂 U-Boot 备份。[macOS 安装](installer/README.md) · [Windows 安装](installer/Windows.md)
+
+## 只读 RAM 诊断
+
+最小诊断镜像内置设备树、BusyBox、DWC2 USB CDC ACM，以及 SPI-NAND 和 UBI 只读诊断所需的驱动。该目标可独立构建。
 
 ```sh
 make BOARD=mini-s1 ram-image
@@ -141,7 +159,7 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 
 原厂 ALSA 已注册 `internalcodec` 的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。原厂播放链路使用 48 kHz 单声道，`pcm.aeq` 从 `/etc/aeq/config.ini` 读取十段频率、增益、Q 值及前级增益。原始配置的本地副本位于 `out/mini-s1/stock-probe/stock-aeq.ini`。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。
 
-原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。新版 Linux 7.3.8 由内置 codec 提供 I²S 时钟。实机 RAM 测试已确认扬声器出声，并从内置 ADC 左声道读到变化的音频采样。共用的 AirPlay 和 DLNA 服务从内存运行，Mac「音乐」报告 AirPlay 播放中，DLNA 的 WAV 投播和共用 Web 音量同步通过。「和苗和苗」使用的原厂唤醒引擎是 ARM32，MIPS32 本地唤醒和 HA 语音仍待适配。
+原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。新版 Linux 7.3.8 由内置 codec 提供 I²S 时钟。实机 RAM 测试已确认扬声器出声，并从内置 ADC 左声道读到变化的音频采样。共用的 AirPlay 和 DLNA 服务从内存运行，Mac「音乐」报告 AirPlay 播放中，DLNA 的 WAV 投播和共用 Web 音量同步通过。
 
 2026-12-11 四路数字麦通过 X1830 DMIC 和 PDMA 接入 ALSA `hw:0,1`，输出为 16 kHz 四声道 S16_LE。实机 RAM 启动后，保持 `cmcc_speaker` 的 48 kHz 播放 PCM 打开，四路均采满 16,000 个样本且持续变化。日志在 `out/mini-s1/voice-port/dmic/concurrent-audio.log`。拾音孔与通道的物理方位仍待标定。MINI-S1 已在 Buildroot 启用共用 BlueALSA A2DP 服务。
 
@@ -149,7 +167,7 @@ NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态�
 
 `862f6d2` 接入共用 AVRCP 补丁和音量同步任务。签名升级通过 NAND 写入、回读及重启，实体音量键已能带动手机音量条。升级包和日志位于 `out/mini-s1/voice-port/avrcp/`。
 
-SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 实测使用与 SL1 清单逐项匹配的引擎及资源，在 MIPS32 上通过 QEMU 7.2 启动。空输入的初始化耗时 2.42 秒，处理 4.096 秒 PCM 的总耗时为 17.20 秒。当前固件未启用常驻唤醒。日志见 `out/mini-s1/voice-port/wake-runtime/sl1-exact-timing.log`。
+SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 实测使用与 SL1 清单逐项匹配的引擎及资源，在 MIPS32 上通过 QEMU 7.2 启动。空输入的初始化耗时 2.42 秒，处理 4.096 秒 PCM 的总耗时为 17.20 秒。正式固件改用本机 MIPS 唤醒引擎。日志见 `out/mini-s1/voice-port/wake-runtime/sl1-exact-timing.log`。
 
 单独构建的 MIPS32 glibc 语音服务已在 MINI-S1 启动，读取四路 16 kHz PCM，完成 ESPHome Hello 应答和 Sendspin 握手。HA 对话和 Music Assistant 投播仍待实测。测试服务在内存中运行，正式固件仍使用 musl。日志位于 `out/mini-s1/voice-port/ha/`。
 

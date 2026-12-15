@@ -1,5 +1,7 @@
 # CMCC_SL1 定制 Linux 1
 
+> 本文记录早期验证过程。文中的日志与原厂备份路径供本地查档，现行构建和升级步骤见 [SL1 指南](../README.md)。
+
 本文记录旧版 Linux 启动和 USB 日志实验。当前版本的内核、Buildroot 及 A/B 升级包从[板级构建入口](../README.md)生成。
 
 ## 两个独立镜像
@@ -52,13 +54,13 @@ docker run --rm --platform linux/arm64 --network none \
 
 ## 2026-12-03 实机单刷记录
 
-01:28，主机将 2,519,060 字节的自制 FIT 按擦除态 FF 补齐到 6,029,312 字节，经原厂 Fastboot 写入 BOOTIMG1，发送、写入和重启均返回 OKAY。写入数据只涉及 BOOTIMG1。第一次重启后的观察窗口内没有捕获自制系统的 CDC ACM 接口，随后机主不按键断电重启，报告指示灯不变或全灭。自制系统尚无板端执行证据；本版未启用声卡和厂商灯效。已验证原厂 BOOTIMG1 恢复文件与同机分区的 SHA-256 一致。[实机日志](../output/custom1/board-20261203-012835.log)
+01:28，主机将 2,519,060 字节的自制 FIT 按擦除态 FF 补齐到 6,029,312 字节，经原厂 Fastboot 写入 BOOTIMG1，发送、写入和重启均返回 OKAY。写入数据只涉及 BOOTIMG1。第一次重启后的观察窗口内没有捕获自制系统的 CDC ACM 接口，随后机主不按键断电重启，报告指示灯不变或全灭。自制系统尚无板端执行证据；本版未启用声卡和厂商灯效。已验证原厂 BOOTIMG1 恢复文件与同机分区的 SHA-256 一致。实机日志（`../output/custom1/board-20261203-012835.log`）
 
-01:35，直接写回原厂整分区镜像后，Fastboot 返回 OKAY，音箱未恢复联网。01:39 重试时先擦除整个 BOOTIMG1，再写入原厂 4,894,720 字节的页对齐镜像。重启约 17 秒后，原局域网地址响应，同机 MAC 匹配，复测三次 ping 全部成功。Fastboot 对 max-fetch-size 的查询返回空值，本轮没有设备端读回校验。两次尝试同时改变了擦除步骤和写入长度，尚无法单独归因。[恢复日志](../output/custom1/restore-20261203-013251.log)
+01:35，直接写回原厂整分区镜像后，Fastboot 返回 OKAY，音箱未恢复联网。01:39 重试时先擦除整个 BOOTIMG1，再写入原厂 4,894,720 字节的页对齐镜像。重启约 17 秒后，原局域网地址响应，同机 MAC 匹配，复测三次 ping 全部成功。Fastboot 对 max-fetch-size 的查询返回空值，本轮没有设备端读回校验。两次尝试同时改变了擦除步骤和写入长度，尚无法单独归因。恢复日志（`../output/custom1/restore-20261203-013251.log`）
 
-01:54，先擦除 BOOTIMG1，再写入修正 LZ4 尾部的 FIT（2,519,064 字节，按 NAND 页补齐至 2,521,088 字节）。Fastboot 对擦除、写入和重启均返回 OKAY，随后从 USB 总线消失。Mac 在接下来的 100 秒内没有看到预期的 CDC ACM 接口。机主随后松开按键、断电并正常上电，超过一分钟仍未出现该接口。本次同时改动了压缩载荷格式和写入方式。板端没有输出可用于区分 FIT 加载、内核执行和 USB 初始化这几个阶段。[刷写与重启日志](../output/custom1-bsp-lz4/board-20261203-015406.log) · [冷启动 USB 记录](../output/custom1-bsp-lz4/cold-boot-usb-0154.log)
+01:54，先擦除 BOOTIMG1，再写入修正 LZ4 尾部的 FIT（2,519,064 字节，按 NAND 页补齐至 2,521,088 字节）。Fastboot 对擦除、写入和重启均返回 OKAY，随后从 USB 总线消失。Mac 在接下来的 100 秒内没有看到预期的 CDC ACM 接口。机主随后松开按键、断电并正常上电，超过一分钟仍未出现该接口。本次同时改动了压缩载荷格式和写入方式。板端没有输出可用于区分 FIT 加载、内核执行和 USB 初始化这几个阶段。刷写与重启日志（`../output/custom1-bsp-lz4/board-20261203-015406.log`） · 冷启动 USB 记录（`../output/custom1-bsp-lz4/cold-boot-usb-0154.log`）
 
-01:58，按键上电时 Mac 先捕获到 BROM，随后识别到原厂 Fastboot。擦除 BOOTIMG1 并写回同机原厂页对齐镜像后，设备应答重启，约 12 秒后原 IP `192.168.118.144` 响应，MAC 匹配 `a0:95:0c:5c:19:bd`。随后三次 ping 均收到回复。本轮恢复核验覆盖主机侧镜像哈希、Fastboot 应答与实机联网。[本轮恢复日志](../output/custom1-bsp-lz4/restore-20261203-015843.log)
+01:58，按键上电时 Mac 先捕获到 BROM，随后识别到原厂 Fastboot。擦除 BOOTIMG1 并写回同机原厂页对齐镜像后，设备应答重启，约 12 秒后原局域网地址响应，MAC 与备份记录一致。随后三次 ping 均收到回复。本轮恢复核验覆盖主机侧镜像哈希、Fastboot 应答与实机联网。本轮恢复日志（`../output/custom1-bsp-lz4/restore-20261203-015843.log`）
 
 ## 只用 USB 数据线读取内核日志
 
@@ -76,4 +78,4 @@ python3 firmware/usb-log/verify.py output/usb-log
 
 Mac 可以提前运行 `python3 firmware/usb-log/capture.py --seconds 120`。它匹配 USB ID `0525:a4a7` 和序列号 `CMCC-SL1-USBLOG`，将收到的字节写到标准输出。原厂系统使用自己的 USB 配置。此方法观察的是运行该诊断 FIT 时的 Linux 消息。原厂 FIT 加载前的输出以及 USB 初始化前已停住的内核，需要另外的观测手段。
 
-2026-12-03 02:16，原厂 Fastboot 成功擦除 BOOTIMG1，写入页对齐的诊断镜像并应答重启。Mac 在重启前已开始监听；自动重启及机主断电后不按键上电，两次观察都超过一分钟，均未见诊断 USB 枚举，内核日志为 0 字节。随后按键上电能在同一物理口观察到 BROM 和原厂 Fastboot。02:19 写回同机原厂 BOOTIMG1，重启约 12 秒后原 IP 响应，MAC 匹配，随后三次 ping 都收到回复。故障仍可能发生在 FIT 加载、内核早期或 USB 初始化。[刷写](../output/usb-log/board-20261203-021615/flash.log) · [USB 枚举](../output/usb-log/board-20261203-021615/usb.log) · [恢复](../output/usb-log/board-20261203-021615/restore.log) · [联网复测](../output/usb-log/board-20261203-021615/network.log)
+2026-12-03 02:16，原厂 Fastboot 成功擦除 BOOTIMG1，写入页对齐的诊断镜像并应答重启。Mac 在重启前已开始监听；自动重启及机主断电后不按键上电，两次观察都超过一分钟，均未见诊断 USB 枚举，内核日志为 0 字节。随后按键上电能在同一物理口观察到 BROM 和原厂 Fastboot。02:19 写回同机原厂 BOOTIMG1，重启约 12 秒后原 IP 响应，MAC 匹配，随后三次 ping 都收到回复。故障仍可能发生在 FIT 加载、内核早期或 USB 初始化。刷写（`../output/usb-log/board-20261203-021615/flash.log`） · USB 枚举（`../output/usb-log/board-20261203-021615/usb.log`） · 恢复（`../output/usb-log/board-20261203-021615/restore.log`） · 联网复测（`../output/usb-log/board-20261203-021615/network.log`）

@@ -1,27 +1,34 @@
-# CMCC SL1 设备管理页
+# 音箱管理服务 cmcc-web
 
-默认首页使用 lidar-mainline 的完整 Web UI。上游提交为 `b4632ac02a9efc5a4104a2ab6a8ace1bf483d90e`。本仓库的 `lidar/index.html` 和 `lidar/api.cgi` 是该提交 `tools/webui/` 的完整原件。前者内含上游全部视图、图标、样式和交互脚本，后者供对照 Echo 的服务协议。设备端由 Go 服务执行 SL1 的操作，`assets/lidar-sl1.js` 将上游视图接到面板、BlueZ、Wi-Fi 和系统诊断。中文翻译目前覆盖导航、蓝牙和部分常用控件，其余文案回退到上游英文。旧 SL1 面板入口为 `/sl1`。[上游源文件](https://github.com/LeagueRaINi/lidar-mainline/tree/b4632ac02a9efc5a4104a2ab6a8ace1bf483d90e/tools/webui)
+CMCC-S1、CMCC-SL1 和 MINI-S1 通过 Buildroot 的 `cmcc-web` 包构建同一份 Go 服务。Go 模块名 `cmcc-sl1/webui` 与部分 `sl1` 路径沿用早期实现。设备启动时读取各板的 `/etc/default/cmcc-web`，获得型号、USB 地址、播放采样率和音频设备等参数。[板型与连接方式](../../README.md) · [Buildroot 包定义](../../package/cmcc-web/cmcc-web.mk)
 
-## 连接
+## 修改界面与后端
 
-USB 组合设备同时提供 CDC NCM 和 ACM。音箱的 USB 地址为 `192.168.77.1/30`。USB 上的 DHCP 只发放 `192.168.77.2` 和子网掩码。原有局域网也可通过 DHCP 分配给 `wlan0` 的 IPv4 地址访问。12 月 6 日候选版首次打开管理页即可配置。安全页支持设置 PIN、密码和登录范围。通过 USB 或音箱热点配置家庭 WPA2 网络，关联和 DHCP 成功后配置保存在本机 USRDATA。旧恢复包仍使用打包时的 PIN。
+| 入口 | 用途 |
+| --- | --- |
+| [lidar/index.html](lidar/index.html) · [lidar/api.cgi](lidar/api.cgi) | 上游页面及原始协议参考，基于 [lidar-mainline 的固定提交](https://github.com/LeagueRaINi/lidar-mainline/tree/b4632ac02a9efc5a4104a2ab6a8ace1bf483d90e/tools/webui) |
+| [lidar.go](lidar.go) · [assets/lidar-sl1.js](assets/lidar-sl1.js) | 页面注入、硬件差异、导航、控件和状态刷新 |
+| [server.go](server.go) · [provision.go](provision.go) | HTTP 路由、登录、设备状态、热点和蓝牙配网 |
+| [assets/music.js](assets/music.js) · [music.go](music.go) | 电台、共享曲库和在线音乐服务 |
+| [speaker_keys.go](speaker_keys.go) · [user_eq.go](user_eq.go) · [pcm](pcm/) | 按键手势、十段 EQ 预设和 ALSA 插件 |
+| [internal/acoustics](internal/acoustics/) · [voice_household.go](voice_household.go) | 声源方向、房间测量和家庭语音实验 |
+| [cmd/cmcc-s1-upgrade](cmd/cmcc-s1-upgrade/) · [internal/s1upgrade](internal/s1upgrade/) | 三款设备的签名、验包与安装工具 |
 
-12 月 6 日的轻量 AirPlay 候选版增加了开放配网热点。首次启动没有 Wi-Fi 配置，或开机尝试已保存网络未取得 IPv4 地址时，设备尝试广播 `XiaoYan-XXXX`（无线 MAC 后四位大写）。手机连热点后打开 `http://192.168.76.1/`，进入管理页的 Wi-Fi 标签。USB 管理地址为 `http://192.168.77.1/#wifi`。两处共用登录设置和配网接口。提交后热点暂时断开，连接失败会重新开放。
+页面和静态资源通过 `go:embed` 编入程序。修改 JavaScript、CSS 或 HTML 后需要重新构建 `cmcc-web`。构建固件时，仓库的 [Buildroot 脚本](../../tools/build-rootfs.sh) 会在已有构建卷中重新编译这个软件包。
 
-## 构建
+## 本地验证
 
-在 Mac 或 Linux 主机执行 `firmware/webui/build.sh /绝对路径/overlay`。需要 Go 和 Docker。可通过 `SL1_BUSYBOX_EXTRAS` 指定 ARM64 Alpine 的 busybox-extras 文件，构建器使用其中的 udhcpd。旧的实验内核未启用 EVENTFD，在这份内核运行时使用 `GOTOOLCHAIN=go1.22.12` 构建。新的 gen2 内核构建配置已启用 EVENTFD 和 USB_CONFIGFS_NCM。
+在本目录执行以下命令。`go test` 覆盖管理服务及升级工具。`-race` 需要支持 Go 竞态检测的主机和 C 编译器。
 
-构建根文件系统时，给 `firmware/build-rootfs.sh` 传入 `SL1_WEB_OVERLAY` 和用当前 `firmware/voice/build.py` 生成的 `SL1_VOICE_OVERLAY`。两个变量均为根目录，下一层为 `opt`。无线管理工具通过 `SL1_WIFI_TOOLS` 和 `SL1_BLUEZ_TOOLS` 指定已验证的 ARM64 用户态归档。板级内核、设备树、射频固件和模块使用 SL1 gen2 构建流程。
+```sh
+go test ./...
+go test -race ./...
+```
 
-`SL1_BT_NAME_FILE` 可指定本机原厂蓝牙名称文本。系统也能读取已挂载的 `/data/misc/bluetooth_name.txt`。候选版的网页登录设置与 Wi-Fi 配置保存在 USRDATA 的 cmcc-sl1-settings 目录。网页登录会话和临时曲库位于 RAM。声学资源由设备所有者的本地固件备份提供。
+前端可用 `node --check assets/lidar-sl1.js` 和 `node --check assets/music.js` 做语法检查。真实的蓝牙配对、麦克风、面板及灯光交互依赖设备端服务。ESPHome 和 Sendspin 联调见 [Home Assistant 开发说明](../../docs/home-assistant.md)。
 
-## 当前范围
+## 音量与均衡器
 
-音乐库上限为 16 MiB。主界面将曲目转为 44.1 kHz 双声道。播放、暂停、定位、切曲、媒体静音和实体键使用同一个面板。设备媒体音量为 0–100，0 静音，50 对应 −20 dB，100 对应 0 dB。手机和音量键使用 15 个有声档。开机和休眠提示使用独立音量。
+Web 主音量使用 0–100，实体键步进和灯光反馈由机型决定。S1 的 NTP8810 保留 48 kHz 原厂系数，SL1 使用 44.1 kHz 原厂滤波器。共用十段 EQ 在 PCM 层处理，频点为 31、62、125、250、500、1000、2000、4000、8000、16000 Hz，增益范围 ±15 dB，步进 0.5 dB。
 
-蓝牙页通过 BlueZ 显示已配对设备和实时连接状态，支持配对确认、忘记设备和改名。SL1 的 RAM 实测已播放 SBC 和 AAC（44.1 kHz 双声道）。启用 AVRCP 的 BlueZ 5.88、BlueALSA 4.3.1 和面板进程共同处理媒体音量。手机重新配对后确认双向同步。BTIF 轮询为 150 µs。面板统一管理媒体音量。媒体使用原厂 44.1 kHz 的左右声道 PEQ。声音页按频率从低到高显示六个竖向推子，各频点的绝对增益范围为 −20 至 +20 dB，步进 0.5 dB。原厂第 3、8 槽直通。原厂和自定义曲线可切换，总开关控制播放 EQ 旁路。
-
-无线网络页显示 wlan0 的 IPv4、IPv6 前缀和链路速率。Wi-Fi 开关控制 WLAN 的 rfkill，USB 上能管理保存的无线配置。首次访问默认深色，浏览器已保存的主题优先。
-
-原版智能家居、语音、系统更新、存储和设置向导视图均随主界面提供。Zigbee、Thread、Echo 的 Fire OS 导入及 OTA 流程需要相应的板端实现。SL1 当前的麦克风静音、待机 RGB、登录范围和面板 JSON 备份由本机服务处理。
+十种曲风预设参考 QQ 音乐 Mac 11.11.1「银河音效」均衡器的滑块位置，按每个可见刻度 1 dB 换算。滤波与增益余量由本项目的 PCM 插件实现。选「原厂」时十段微调归零。[滤波实现](pcm/pcm-cmccusereq.c) · [许可文件](COPYING)

@@ -107,7 +107,9 @@ function initNetworkMusic() {
     const token = epoch;
     const s = settings.share;
     const form = el("form");
-    const url = field(form, text("NFS 或 SMB 共享地址", "NFS or SMB share"), s.url || "nfs://192.168.118.141/fs/1000/nfs");
+    const url = field(form, text("NFS 或 SMB 共享地址", "NFS or SMB share"), s.url || "");
+    url.placeholder = "nfs://192.168.1.10/export";
+    url.required = true;
     const root = field(form, text("音乐子目录", "Music folder"), s.url ? s.root : "Music");
     const creds = el("div", "credentials");
     const user = field(creds, text("SMB 用户名", "SMB username"), s.user || "");

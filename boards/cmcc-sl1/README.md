@@ -1,10 +1,10 @@
 # CMCC-SL1
 
-CMCC-SL1 配备 MT8516、128 MiB DDR 和 128 MiB NAND。它和 CMCC-S1 从同一份 Linux 7.3.8 源码和 Buildroot 2026.02.3 构建。设备树、内核配置、Gen2 无线、两片 ES7210、扬声器 EQ、按键和单颗 RGB 灯由 SL1 板级目录维护。
+CMCC-SL1 配备 MT8516、128 MiB DDR 和 128 MiB NAND。它和 CMCC-S1 从同一份 Linux 7.3.8 源码和 Buildroot 2026.02.3 构建。设备树、内核配置、Gen2 无线、两片 ES7210、扬声器 EQ、按键和单颗 RGB 灯由 SL1 板级目录维护。[返回项目首页](../../README.md)
 
 ## 构建
 
-主机需要 Docker、Go、Python 3、Git、curl、shasum 和 FIT 镜像工具（`mkimage`、`dumpimage`）。Docker 使用 Linux ARM64 构建器。首次构建先导入本地资源。两份清单分别固定 SL1 的无线驱动源码、音频驱动源码、无线固件及面板音效，以及 S1 的「和苗和苗」唤醒引擎和模型。
+主机需要 Docker、Go、Python 3、Git、curl、shasum、`dtc` 和 FIT 镜像工具（`mkimage`、`dumpimage`）。Docker 使用 Linux ARM64 构建器。首次构建先从仓库根目录导入本地资源。两份清单分别固定 SL1 的无线驱动源码、音频驱动源码、无线固件及面板音效，以及 S1 的「和苗和苗」唤醒引擎和模型。
 
 ```sh
 boards/cmcc-sl1/import-assets.sh /path/to/CMCC_SL1
@@ -15,9 +15,11 @@ make -j2 firmware BOARD=cmcc-sl1 JOBS=8
 
 驱动输入路径见 [SL1 导入脚本](import-assets.sh)，摘要见 [SL1 资源清单](assets.sha256) 和 [唤醒资源清单](../../package/cmcc-factory-wake/assets.sha256)。驱动模块与内核同时编译。无线地址和射频校准数据在启动时从每台音箱自己的 NVRAM 读取。
 
+`import-assets.sh` 接受原 SL1 工程目录，其中 `work/bsp-ref/` 存放 Linux 4.4.22 Git 源码和 `lidar-b4632ac.tar.gz`，`private/wifi-stock/` 存放解包后的无线固件，`work/sl1-web-startup/` 提供面板提示音。已有整理好的资源时，也可按清单将 `gen2.tar`、`lidar-b4632ac.tar.gz`、`firmware/` 和 `sounds/` 放入 `.cache/sl1-bsp/`。完成 S1 唤醒资源导入后，运行 `make BOARD=cmcc-sl1 sl1-check-inputs` 校验两组文件。
+
 ## 镜像
 
-固件制作入口输出到 `out/cmcc-sl1/firmware/`，包括配套的内核 FIT 和系统 UBI 镜像。SL1 的首装和引导由独立工程管理。
+固件制作入口输出到 `out/cmcc-sl1/firmware/`，包括配套的内核 FIT 和系统 UBI 镜像。原厂机需要先从独立引导工程安装支持双槽启动的 U-Boot。这里的网页包适用于已完成 A/B 迁移的设备。
 
 | 文件 | 分区与内容 |
 | --- | --- |
@@ -26,9 +28,9 @@ make -j2 firmware BOARD=cmcc-sl1 JOBS=8
 | SHA256SUMS | 上述两个镜像的 SHA-256 |
 | CMCC-SL1-ab-update.tar.gz | 由 `web-upgrade` 生成的签名网页升级包 |
 
-USRDATA 的现有 `useradata` 卷保存 Wi-Fi、面板设置、蓝牙配对和 HA 首选项。USB NCM 管理地址为 `http://192.168.77.1/`。首次从 NAND 启动且没有 Wi-Fi 配置时，设备尝试发布 `SL1-Souds-XXXX` 热点和 Improv via BLE。可从 USB 管理页的 `#wifi` 再次选择「开启配网模式」。连接热点后打开 `http://192.168.76.1/`。HA 手机配网经由 Improv，HA Assist 语音连接经由 ESPHome 原生 API 的 TCP 6053。Sendspin 使用 TCP 8928。
+USRDATA 的现有 `useradata` 卷保存 Wi-Fi、面板设置、蓝牙配对和 HA 首选项。USB NCM 管理地址为 [192.168.77.1](http://192.168.77.1/)。首次从 NAND 启动且没有 Wi-Fi 配置时，设备尝试发布 `SL1-Souds-XXXX` 热点和 Improv via BLE。进入 `#system` 可开关配网模式。连接热点后打开[配网页](http://192.168.76.1/)。HA Assist 语音连接使用 ESPHome 原生 API 的 TCP 6053，Sendspin 使用 TCP 8928。
 
-音量键短按调节主音量。播放／暂停键短按控制播放，长按 3.5 秒并松开切换蓝牙。静音／休眠键短按切换麦克风静音，长按 6 秒并松开进入配网。进入配网时若蓝牙处于关闭状态，设备会开启它以提供两分钟的 Improv via BLE 配网窗口。在 Home Assistant 手机 App 的「设置 → 设备与服务」查看新发现的 `SL1-Souds-XXXX`，提交 2.4 GHz Wi-Fi 凭据。 [Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
+音量键短按调节主音量。播放／暂停键短按控制播放，长按 3.5 秒并松开切换蓝牙。静音／休眠键短按切换麦克风静音，长按 6 秒并松开进入配网。热点与 Improv via BLE 共用 10 分钟配网窗口。在 Home Assistant 手机 App 的「设置 → 设备与服务」查看新发现的 `SL1-Souds-XXXX`，提交 2.4 GHz Wi-Fi 凭据。[Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
 
 ## A/B 网页升级
 

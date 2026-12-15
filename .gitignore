@@ -1,4 +1,30 @@
+# Buildroot downloads, imported factory resources and local images
 /.cache/
 /out/
+/backup/
+/backups/
+/boards/cmcc-sl1/work/
+/boards/cmcc-sl1/output/
+
+# Signing keys and device-specific files
+*-upgrade-key/
+private
+*.key
+*.p12
+*.pfx
+id_ed25519
+id_rsa
+.env
+.env.local
+voice-group.json
+hemiao-voice-v1.json
+
+# Host tools and test binaries
+/app/webui/webui
+/app/webui/cmcc-web
+/app/webui/cmcc-s1-upgrade
+*.test
+*.py[cod]
 .DS_Store
+._*
 __pycache__/
