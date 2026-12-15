@@ -14,7 +14,7 @@ make BOARD=mini-s1 ram-image
 make BOARD=mini-s1 buildroot-ram-image
 ```
 
-MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `cmcc-web`。根文件系统在 `out/mini-s1/rootfs/`，完整 RAM 镜像在 `out/mini-s1/ram-buildroot/`。用同一个 BootROM 加载器加载这里的 `minis1-ram.bin`。启动时建立 CDC ECM 网口与 CDC ACM 串口，USB DHCP 地址为 `192.168.78.2/30`，管理服务监听 `192.168.78.1:80`。
+MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `cmcc-web`。根文件系统在 `out/mini-s1/rootfs/`，完整 RAM 镜像在 `out/mini-s1/ram-buildroot/`。用同一个 BootROM 加载器加载这里的 `minis1-ram.bin`。启动时建立 CDC NCM 网口与 CDC ACM 串口，USB DHCP 地址为 `192.168.78.2/30`，管理服务监听 `192.168.78.1:80`。
 
 原厂 RTL8723DS 初始化读取的控制器是 MSC1。`rtk_wlan_bt_power_ctrl` 将 PB18 拉低开启 Wi-Fi 与蓝牙的 3.3 V 电源，并在约 200 ms 后拉高 PB29（`rtl_bt_en`）和 PB30（`wifi_reset-rtl`）。Buildroot 镜像通过设备树和主线 `rtw88_8723ds` 接入 Wi-Fi，蓝牙由 UART0 的 H5 驱动控制 PB29。
 

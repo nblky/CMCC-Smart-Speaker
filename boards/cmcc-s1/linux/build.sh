@@ -35,6 +35,7 @@ if [ "${1:-}" = radio-ram ]; then
     patch -F0 -p1 < "$board/linux/h5-diagnostics.patch"
 fi
 make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
+grep -qx 'CONFIG_USB_CONFIGFS_NCM=y' .config
 if [ "${1:-}" = dvfs-ram ]; then
     release=/diag/kernel
     cp "$board/dvfs/ram-radio.c" drivers/firmware/cmcc-factory.c

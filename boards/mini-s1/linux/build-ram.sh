@@ -17,8 +17,8 @@ kernel_archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.loc
 mkdir -p /work/kernel
 tar -xf "$sources/$kernel_archive" --strip-components=1 -C /work/kernel
 case "$rootfs" in
-	--windows-recovery) rootfs=--recovery; usb_ncm=y ;;
-	--windows-installer) rootfs=--installer; usb_ncm=y ;;
+	--windows-recovery) rootfs=--recovery ;;
+	--windows-installer) rootfs=--installer ;;
 esac
 if [ "$rootfs" = --recovery ] || [ "$rootfs" = --installer ]; then
 	dtb=minis1-recovery
@@ -43,21 +43,18 @@ CONFIG_NETDEVICES=y
 CONFIG_USB_CONFIGFS=y
 CONFIG_USB_CONFIGFS_ACM=y
 CONFIG_USB_CONFIGFS_ECM=y
+CONFIG_USB_CONFIGFS_NCM=y
 CONFIG_RD_GZIP=y
 CONFIG_HIGH_RES_TIMERS=y
 KCONFIG
 	printf 'CONFIG_INITRAMFS_SOURCE="%s"\n' "$2" >> "$config"
-	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET PACKET COMPAT_32BIT_TIME HIGH_RES_TIMERS RD_GZIP"
-	if [ "${usb_ncm:-}" = y ]; then
-		printf '%s\n' CONFIG_USB_CONFIGFS_NCM=y >> "$config"
-		required="$required USB_CONFIGFS_NCM"
-	fi
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_CONFIGFS_NCM INET PACKET COMPAT_32BIT_TIME HIGH_RES_TIMERS RD_GZIP"
 elif [ -n "$rootfs" ]; then
 	# Keep the diagnostics image as a separate target with the legacy serial gadget.
 	config=/work/buildroot-ram.config
 	sed '/^CONFIG_INITRAMFS_SOURCE=/d; /^CONFIG_USB_G_SERIAL=/d' "$board/ram.config" > "$config"
 	cat "$board/buildroot-ram.config" >> "$config"
-	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM INET IPV6 PACKET SYSVIPC MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
+	required="USB_CONFIGFS_ACM USB_CONFIGFS_ECM USB_CONFIGFS_NCM INET IPV6 PACKET SYSVIPC MMC_JZ4740 PWRSEQ_SIMPLE REGULATOR_FIXED_VOLTAGE RTW88_8723DS"
 	required="$required RFKILL SERIAL_DEV_BUS SERIAL_DEV_CTRL_TTYPORT BT_BREDR BT_LE BT_HCIUART_RTL"
 	required="$required X1830_MXU2 CPUFREQ_DT CPU_FREQ_DEFAULT_GOV_ONDEMAND SND_VERBOSE_PROCFS SND_SOC SND_SOC_DMIC SND_SIMPLE_CARD SND_JZ4740_SOC_I2S"
 	if [ "$rootfs" = --nand-kernel ]; then

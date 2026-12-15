@@ -3,6 +3,11 @@
 . /etc/default/cmcc-web
 
 gadget=/sys/kernel/config/usb_gadget/cmcc-s1
+case "${CMCC_USB_ETHERNET:-ncm}" in
+	ncm) network=ncm.usb0; product_id=0x0105 ;;
+	ecm) network=ecm.usb0; product_id=0x0104 ;;
+	*) exit 2 ;;
+esac
 
 start() (
 	set -e
@@ -16,13 +21,16 @@ start() (
 	mkdir -p "$gadget"
 	cd "$gadget"
 	echo 0x1d6b > idVendor
-	echo 0x0104 > idProduct
-	mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ecm.usb0
+	echo "$product_id" > idProduct
+	echo 0xef > bDeviceClass
+	echo 0x02 > bDeviceSubClass
+	echo 0x01 > bDeviceProtocol
+	mkdir -p strings/0x409 configs/c.1/strings/0x409 "functions/$network"
 	echo "CMCC-S1" > strings/0x409/product
 	echo "CMCC-S1 Buildroot" > strings/0x409/manufacturer
 	echo "CDC Ethernet" > configs/c.1/strings/0x409/configuration
-	if [ ! -L configs/c.1/ecm.usb0 ]; then
-		# macOS associates its DHCP service with the ECM host MAC.
+	if [ ! -L "configs/c.1/$network" ]; then
+		# Preserve the original host MAC and DHCP lease across upgrades.
 		board_addr=$(cat /sys/class/net/wlan0/address 2>/dev/null || :)
 		if [ -n "$board_addr" ] && [ "$board_addr" != 00:00:00:00:00:00 ]; then
 			suffix=${board_addr#*:}
@@ -34,15 +42,15 @@ start() (
 					host_addr=$configured
 				fi
 			fi
-			echo "$host_addr" > functions/ecm.usb0/host_addr
-			echo "$dev_addr" > functions/ecm.usb0/dev_addr
+			echo "$host_addr" > "functions/$network/host_addr"
+			echo "$dev_addr" > "functions/$network/dev_addr"
 		fi
-		ln -s functions/ecm.usb0 configs/c.1/ecm.usb0
+		ln -s "functions/$network" "configs/c.1/$network"
 	fi
 	if [ -z "$(cat UDC)" ]; then
 		echo ff400000.usb > UDC
 	fi
-	ifname=$(cat functions/ecm.usb0/ifname)
+	ifname=$(cat "functions/$network/ifname")
 	ip link set "$ifname" up
 	ip addr replace "$CMCC_USB_IP/30" dev "$ifname"
 

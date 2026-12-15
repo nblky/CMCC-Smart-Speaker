@@ -2,7 +2,7 @@
 set -eu
 board=${2:-cmcc-s1}
 installer=${3:-}
-usb_ethernet=${4:-ecm}
+usb_ethernet=${4:-ncm}
 target=/build/$board/target
 case "$board" in
     cmcc-s1) key=cmcc-s1-upgrade.pub; loader=ld-linux-aarch64.so.1; upgrade=/build/cmcc-s1-upgrade ;;
@@ -56,9 +56,8 @@ else
     done
     mkdir -p "$root/etc/default" "$root/tmp" "$root/usr/sbin"
     install -m 0644 "$target/etc/default/cmcc-web" "$root/etc/default/cmcc-web"
-    if [ "$usb_ethernet" = ncm ]; then
-        printf '\nexport CMCC_USB_ETHERNET=ncm\n' >> "$root/etc/default/cmcc-web"
-    fi
+    case "$usb_ethernet" in ncm|ecm) ;; *) exit 2 ;; esac
+    printf '\nexport CMCC_USB_ETHERNET=%s\n' "$usb_ethernet" >> "$root/etc/default/cmcc-web"
     install -m 0755 /project/boards/mini-s1/rootfs-overlay/etc/init.d/S39minis1-usb "$root/sbin/minis1-usb"
     for name in df dmesg ip ln mkdir mktemp mv rm sed start-stop-daemon; do
         ln -s busybox "$root/bin/$name"

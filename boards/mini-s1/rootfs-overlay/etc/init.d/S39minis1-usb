@@ -4,7 +4,7 @@
 
 gadget=/sys/kernel/config/usb_gadget/mini-s1
 data=/run/cmcc-mini-s1-data
-function_type=${CMCC_USB_ETHERNET:-ecm}
+function_type=${CMCC_USB_ETHERNET:-ncm}
 case "$function_type" in
 	ecm) product_id=0x0104 ;;
 	ncm) product_id=0x0105 ;;

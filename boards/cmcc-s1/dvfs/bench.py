@@ -333,8 +333,9 @@ if __name__ == '__main__':
         backend = usb.backend.libusb1.get_backend(find_library=lambda _: '/opt/homebrew/lib/libusb-1.0.dylib')
     if backend is None:
         parser.error('Missing libusb-1.0 backend')
-    linux_device = usb.core.find(backend=backend, idVendor=0x1d6b, idProduct=0x0104,
-                                 custom_match=lambda dev: (dev.bus, dev.port_numbers) == location)
+    linux_device = usb.core.find(backend=backend, idVendor=0x1d6b,
+                                 custom_match=lambda dev: dev.idProduct in (0x0104, 0x0105) and
+                                 (dev.bus, dev.port_numbers) == location)
     if linux_device is None:
         parser.error(f'No S1 Linux USB gadget at {args.usb}')
     usb.util.dispose_resources(linux_device)
