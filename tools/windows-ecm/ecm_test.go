@@ -126,3 +126,44 @@ func TestIPv4(t *testing.T) {
 		}
 	}
 }
+
+func TestWebReply(t *testing.T) {
+	// The speaker's first payload can arrive well after link setup. Include IP
+	// and TCP options so neither header can be assumed to be 20 bytes long.
+	for _, tc := range []struct {
+		name    string
+		port    uint16
+		flags   byte
+		payload string
+		want    bool
+	}{
+		{"handshake", 80, 0x12, "", false},
+		{"reset", 80, 0x14, "error", false},
+		{"ack", 80, 0x10, "", false},
+		{"other service", 22, 0x18, "SSH-2.0", false},
+		{"web", 80, 0x18, "HTTP/1.1 200 OK\r\n", true},
+		{"response with FIN", 80, 0x11, "body", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			packet := make([]byte, 24+32)
+			packet[0], packet[9] = 0x46, 6
+			tcp := packet[24:]
+			binary.BigEndian.PutUint16(tcp, tc.port)
+			tcp[12], tcp[13] = 0x80, tc.flags
+			packet = append(packet, tc.payload...)
+			if isWebReply(packet) != tc.want {
+				t.Fatal("unexpected Web status")
+			}
+			packet[7] = 1
+			if isWebReply(packet) {
+				t.Fatal("accepted a later IP fragment")
+			}
+			packet[7] = 0
+			for n := 0; n <= 56; n++ {
+				if isWebReply(packet[:n]) {
+					t.Fatalf("accepted header without payload, length %d", n)
+				}
+			}
+		})
+	}
+}

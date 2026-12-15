@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -74,6 +73,7 @@ func (u *usbLink) resolve(ctx context.Context) (mac, error) {
 
 func (u *usbLink) fromSpeaker(ctx context.Context, peer mac, session wintun.Session) error {
 	buf := make([]byte, 2048)
+	webConfirmed := false
 	for ctx.Err() == nil {
 		frame, err := u.read(buf)
 		if err != nil {
@@ -98,6 +98,10 @@ func (u *usbLink) fromSpeaker(ctx context.Context, peer mac, session wintun.Sess
 		}
 		copy(out, packet)
 		session.SendPacket(out)
+		if !webConfirmed && isWebReply(packet) {
+			webConfirmed = true
+			fmt.Printf("已收到音箱 %s 的 Web 响应。\n", deviceIP)
+		}
 	}
 	return nil
 }
@@ -124,24 +128,6 @@ func (u *usbLink) toSpeaker(ctx context.Context, peer mac, session wintun.Sessio
 		}
 	}
 	return nil
-}
-
-func checkWeb(ctx context.Context) {
-	dialer := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(hostIP)}, Timeout: time.Second}
-	for range 6 {
-		conn, err := dialer.DialContext(ctx, "tcp4", deviceIP+":80")
-		if err == nil {
-			conn.Close()
-			fmt.Printf("音箱管理端口已连接，请打开 http://%s/\n", deviceIP)
-			return
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-	fmt.Println("音箱已回应 ARP，管理端口 80 暂未连通。驱动将继续运行。")
 }
 
 func run(ctx context.Context) error {
@@ -176,13 +162,13 @@ func run(ctx context.Context) error {
 	if err := configure(ctx, adapter); err != nil {
 		return err
 	}
-	fmt.Printf("USB 网卡地址 %s/30。使用时保持窗口打开，按 Ctrl+C 结束。\n", hostIP)
+	fmt.Printf("USB 网卡 %s/30 已就绪，请打开 http://%s/\n", hostIP, deviceIP)
+	fmt.Println("使用时保持窗口打开，按 Ctrl+C 结束。")
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan error, 2)
 	go func() { done <- link.toSpeaker(ctx, peer, session) }()
 	go func() { done <- link.fromSpeaker(ctx, peer, session) }()
-	go checkWeb(ctx)
 	first := <-done
 	cancel()
 	return errors.Join(first, <-done)

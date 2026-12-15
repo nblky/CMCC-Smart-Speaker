@@ -181,3 +181,22 @@ func decapsulate(frame []byte, local, peer mac) []byte {
 	}
 	return ipv4(frame[14:], device, host)
 }
+
+// decapsulate has already checked the IP addresses and trimmed Ethernet padding.
+// Confirm only data from port 80, ignoring handshakes, resets and bare ACKs.
+func isWebReply(packet []byte) bool {
+	if len(packet) < 40 || packet[9] != 6 || binary.BigEndian.Uint16(packet[6:])&0x1fff != 0 {
+		return false
+	}
+	ipHeader := int(packet[0]&15) * 4
+	if ipHeader < 20 || ipHeader+20 > len(packet) {
+		return false
+	}
+	tcp := packet[ipHeader:]
+	const syn, rst, ack = 0x02, 0x04, 0x10
+	if binary.BigEndian.Uint16(tcp) != 80 || tcp[13]&(syn|rst|ack) != ack {
+		return false
+	}
+	tcpHeader := int(tcp[12]>>4) * 4
+	return tcpHeader >= 20 && tcpHeader < len(tcp)
+}
