@@ -28,15 +28,15 @@ Buildroot 2026.02.3、Linux 7.3.8、Arm GNU 14.3 和无线固件的下载地址�
 | `system.ubi` | Buildroot 根文件系统 |
 | `linux.dtb` | Linux 设备树，Amlogic 升级包写入 `_aml_dtb` |
 
-USB 管理页地址为 `http://192.168.78.1/`，Mac 通过 ECM 获得 `192.168.78.2`。连接 Wi-Fi 后，同一局域网也可通过路由器为 `wlan0` 分配的 IPv4 地址打开管理页。适配版启动时按分区名查找原厂 `data`，在现有 UBIFS 的 `cmcc-s1-settings` 目录保存 Wi-Fi、Web、投播设置以及 BlueZ 配对记录。数据卷不可用时，系统使用 RAM。实机通过内存镜像重启后自动连回 Wi-Fi，并恢复了网页保存的投播名称。[持久化记录](out/cmcc-s1/adaptations/persistence-reboot.log)
+USB 管理页地址为 `http://192.168.78.1/`，主机通过 CDC NCM 获得 `192.168.78.2`。连接 Wi-Fi 后，同一局域网默认可通过路由器为 `wlan0` 分配的 IPv4 地址修改设置。可在安全页启用登录或将访问范围设为仅 USB。适配版启动时按分区名查找原厂 `data`，在现有 UBIFS 的 `cmcc-s1-settings` 目录保存 Wi-Fi、Web、投播设置以及 BlueZ 配对记录。数据卷不可用时，系统使用 RAM。实机通过内存镜像重启后自动连回 Wi-Fi，并恢复了网页保存的投播名称。[持久化记录](out/cmcc-s1/adaptations/persistence-reboot.log)
 
 实机已从内存启动 Linux 7.3.8 和 Buildroot 2026.02.3。Chromium 通过 USB 打开管理页并读取设备状态，Web 接口完成 Wi-Fi 扫描。ALSA 完成 48 kHz 播放和 16 kHz 采集，BlueZ、触摸输入设备和 36 路灯环 PWM 均已注册。Wi-Fi 入网及蓝牙音频配对待验收。[启动记录](out/cmcc-s1/ram-boot.log) · [浏览器记录](out/cmcc-s1/board-browser.log) · [音频记录](out/cmcc-s1/board-audio.log)
 
 S1 的 NTP8810 驱动在首次准备播放时写入从原厂提取的 50 条 48 kHz EQ 系数。S1 与 SL1 的声音页均提供原厂、自定义，以及十种曲风预设。十段用户 EQ 在播放 PCM 上处理，中心频率从 31 Hz 到 16 kHz，每段以 0.5 dB 调节，范围为 ±15 dB。SL1 使用自己的 44.1 kHz 原厂滤波器。选择原厂或关闭用户 EQ 时，用户层按原样传递 PCM。十条曲线取自本机 QQ 音乐 Mac 11.11.1「银河音效 → 均衡器」的十个滑块位置，在固件中每个可见刻度按 1 dB 换算。以应用保存的流行预设 freqNums 校核，从 31 Hz 到 16 kHz 分别为 +4、+2、0、−3、−6、−6、−3、0、+1、+3。播放使用本项目的 PCM 滤波器与增益余量。旧版六段设置保留在原文件中，新版从原厂模式开始。诊断页显示 SCPI 提供的 CPU 频率、调频策略和温度，设备时钟由 NTP 校准。[原厂系数校验](out/cmcc-s1/speaker-eq/factory-coefficients.log) · [诊断采样](out/cmcc-s1/speaker-eq/telemetry-final.json)
 
-DLNA 使用 Buildroot 编译的 GMediaRender 和 GStreamer，默认启用，优先在已入网的 Wi-Fi 上广播，USB ECM 可用于离线投播测试。
+DLNA 使用 Buildroot 编译的 GMediaRender 和 GStreamer，支持 HTTP 和 HTTPS 音源，默认启用，优先在已入网的 Wi-Fi 上广播，USB NCM 可用于离线投播测试。
 
-AirPlay 默认启用，Web 页面可开关接收器并修改名称，默认名称为 `CMCC-S1 AirPlay`。Shairport Sync 和 NQPTP 提供 AirPlay 2 接收服务，音频以 48 kHz、16 位双声道送入 `cmcc_speaker`。音箱入网时优先使用 Wi-Fi，否则使用 USB ECM。AirPlay 与 DLNA 共用播放锁。双客户端的 DLNA 用例沿用 SL1 的来源 IP 判定和队列保护。[双向接管](out/cmcc-s1/speaker-eq/airplay-dlna-final.log) · [双客户端回归](out/cmcc-s1/speaker-eq/dlna-final.log)
+AirPlay 默认启用，Web 页面可开关接收器并修改名称，默认名称为 `CMCC-S1 AirPlay`。Shairport Sync 和 NQPTP 提供 AirPlay 2 接收服务，音频以 48 kHz、16 位双声道送入 `cmcc_speaker`。音箱入网时优先使用 Wi-Fi，否则使用 USB NCM。AirPlay 与 DLNA 共用播放锁。双客户端的 DLNA 用例沿用 SL1 的来源 IP 判定和队列保护。[双向接管](out/cmcc-s1/speaker-eq/airplay-dlna-final.log) · [双客户端回归](out/cmcc-s1/speaker-eq/dlna-final.log)
 
 适配版通过 BlueALSA 注册蓝牙 A2DP 接收器。48 kHz 的 ALSA `dmix` 负责共用扬声器输出。Web 颜色选择器可控制 12 颗灯的整圈颜色，RGB 排列已经实机校正。播放／暂停触摸键实测可暂停 DLNA。Web 能显示 PDM 麦克风就绪和采集状态，采集链路通过 16 kHz 实测。[面板实测](out/cmcc-s1/adaptations/panel-retest.log) · [硬件验收](out/cmcc-s1/adaptations/final-hardware.log)
 
@@ -150,7 +150,7 @@ DLNA 版保存在 `out/cmcc-s1/dlna/`。通过 USB ECM 实测 SSDP 发现、WAV�
 
 长按电话键 6 秒并松开。音箱会开启配网热点并广播 Improv via BLE，两者共用 10 分钟配网窗口。再次长按电话键可重新计时。在 Home Assistant 手机 App 中允许蓝牙权限，打开「设置 → 设备与服务」，在发现列表中选择对应的 Improv via BLE 设备并提交 2.4 GHz Wi-Fi 名称和密码。配网成功后，在同一页面添加 ESPHome 语音设备。 [Home Assistant 配网说明](https://www.home-assistant.io/integrations/improv_ble/)
 
-也可连接 `S1-Souds-XXXX` 热点后打开 `http://192.168.76.1/`。两种入口使用同一套 Wi-Fi 配置和连接结果。
+也可连接 `S1-Souds-XXXX` 热点后打开 `http://192.168.76.1/`。提交后让手机回到音箱所连接的 Wi-Fi，保留配网页。页面通过 `S1-Souds-XXXX.local` 查询并显示音箱的 IPv4 地址。手机自动关闭配网页后，可在支持 mDNS 的局域网中用该主机名打开管理页。
 
 ## CMCC-S1 网页升级
 
