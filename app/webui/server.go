@@ -411,7 +411,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	local := r.Context().Value(http.LocalAddrContextKey).(net.Addr).(*net.TCPAddr)
-	if !local.IP.Equal(net.ParseIP(host)) {
+	if host == "" || (!local.IP.Equal(net.ParseIP(host)) && !strings.EqualFold(host, speakerLocalHost())) {
 		fail(w, 403, "use the device IP address")
 		return
 	}
@@ -421,18 +421,22 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"+setupConnectPolicy())
 	if storageUnavailable && !usbClient(r) {
 		fail(w, 503, "settings storage unavailable; use USB")
+		return
+	}
+	if r.URL.Path == "/setup-result" && sharedLightBoard() {
+		serveSetupResult(w, r)
 		return
 	}
 	if serveLidar(w, r) {
 		return
 	}
-	routes := map[string]string{"/sl1": "index.html", "/lidar-sl1.js": "lidar-sl1.js", "/style.css": "style.css", "/app.js": "app.js"}
+	routes := map[string]string{"/sl1": "index.html", "/lidar-sl1.js": "lidar-sl1.js", "/style.css": "style.css", "/app.js": "app.js", "/wifi-result.js": "wifi-result.js"}
 	if path, ok := routes[r.URL.Path]; ok && r.Method == "GET" {
 		t := map[string]string{"index.html": "text/html; charset=utf-8", "style.css": "text/css", "app.js": "application/javascript"}
-		if path == "lidar-sl1.js" {
+		if strings.HasSuffix(path, ".js") {
 			t[path] = "application/javascript"
 		}
 		w.Header().Set("Content-Type", t[path])
@@ -461,7 +465,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		manageLogin := session(r)
 		if sharedSecurityBoard() {
 			listen = s1WebScope()
-			manageLogin = manageLogin && usbClient(r)
+			manageLogin = manageLogin && !storageUnavailable && configDir != runtimeDir
 		}
 		reply(w, 200, map[string]any{"admin": session(r), "need_login": !bypass, "logged_in": session(r) && !bypass, "auth": scope, "auth_kind": kind, "done": true, "listen": listen, "manageLogin": manageLogin})
 		return
@@ -616,8 +620,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		authMu.Unlock()
 	case "set-auth", "usb-auto", "password":
-		if sharedSecurityBoard() && !usbClient(r) {
-			fail(w, 403, "open the USB management address to change Web login")
+		if sharedSecurityBoard() && (storageUnavailable || configDir == runtimeDir) {
+			fail(w, 503, "persistent settings storage unavailable")
 			return
 		}
 		authMu.Lock()
@@ -815,29 +819,36 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	case "station":
 		result = stationDetails()
 	case "wifi-radio", "wifi-forget":
-		if !usbClient(r) && !(action == "wifi-forget" && setupClient(r)) {
-			fail(w, 409, "use USB to change the wireless connection")
+		if action == "wifi-radio" && (in.Value == nil || (*in.Value != 0 && *in.Value != 1)) {
+			fail(w, 400, "invalid radio state")
 			return
 		}
 		if !radioMu.TryLock() {
 			fail(w, 409, "radio busy")
 			return
 		}
-		defer radioMu.Unlock()
+		var change func() error
 		if action == "wifi-radio" {
-			if in.Value == nil || (*in.Value != 0 && *in.Value != 1) {
-				fail(w, 400, "invalid radio state")
-				return
-			}
-			err = setStationRadio(*in.Value == 1)
+			change = func() error { return setStationRadio(*in.Value == 1) }
 		} else {
 			id, name := stationProfile()
 			if id == "" || in.Name != name {
+				radioMu.Unlock()
 				fail(w, 409, "wireless profile changed")
 				return
 			}
-			err = forgetWifi(id)
+			change = func() error { return forgetWifi(id) }
 		}
+		if !usbClient(r) && (action == "wifi-forget" || *in.Value == 0) {
+			acceptRadioChange(w, map[string]bool{"disconnecting": true}, func() {
+				if err := change(); err != nil {
+					log.Printf("%s: %v", action, err)
+				}
+			})
+			return
+		}
+		defer radioMu.Unlock()
+		err = change()
 	case "link":
 		result = radioState()
 	case "diag":
@@ -860,8 +871,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			err = os.WriteFile("/run/sl1-web/bt-name", []byte(in.Name), 0600)
 		}
 	case "wifi-provision":
-		if !sharedLightBoard() || !usbClient(r) {
-			fail(w, 403, "open the USB management address to change provisioning")
+		if !sharedLightBoard() {
+			fail(w, 404, "provisioning unavailable")
 			return
 		}
 		if in.Value != nil && *in.Value != 0 && *in.Value != 1 {
@@ -869,13 +880,23 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// Older clients post an empty object to open setup.
-		err = setProvisioning(in.Value == nil || *in.Value == 1)
-	case "wifi-join":
-		viaAP := setupClient(r)
-		if !usbClient(r) && !viaAP {
-			fail(w, 409, "connect over USB or the speaker hotspot to change Wi-Fi")
+		enable := in.Value == nil || *in.Value == 1
+		if enable && !usbClient(r) && model != "CMCC-SL1" {
+			if !radioMu.TryLock() {
+				fail(w, 409, "radio busy")
+				return
+			}
+			s1Provision.manual = true
+			// hostapd takes over wlan0, so acknowledge before dropping this connection.
+			acceptRadioChange(w, map[string]bool{"starting": true}, func() {
+				if err := openProvisioning(); err != nil {
+					log.Printf("start provisioning: %v", err)
+				}
+			})
 			return
 		}
+		err = setProvisioning(enable)
+	case "wifi-join":
 		if err = checkProfile(in.Name, in.Password); err != nil {
 			fail(w, 400, err.Error())
 			return
@@ -884,26 +905,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "radio busy")
 			return
 		}
-		if viaAP {
-			reply(w, http.StatusAccepted, map[string]bool{"joining": true})
-			if f, ok := w.(http.Flusher); ok {
-				f.Flush()
-			}
-			go func() {
-				defer radioMu.Unlock()
-				time.Sleep(time.Second)
-				if err := switchWifi(in.Name, in.Password); err != nil {
-					log.Print("hotspot Wi-Fi join failed")
-				} else {
-					stopS1Improv()
-				}
-			}()
+		s1Provision.manual = true
+		if !usbClient(r) {
+			acceptWifiJoin(w, r, in.Name, in.Password)
 			return
 		}
 		defer radioMu.Unlock()
-		s1Provision.manual = true
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
+			result = map[string]string{"ip": stationIPv4()}
 			stopS1Improv()
 			playS1Prompt("net_connected")
 		} else {
@@ -915,7 +925,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
-		if usbClient(r) && sharedLightBoard() {
+		if sharedLightBoard() && !setupClient(r) {
 			s1Provision.manual = true
 			// S1 and MINI-S1 share wlan0 with hostapd. SL1 has a separate ap0.
 			if model != "CMCC-SL1" && exists(setupReady) {

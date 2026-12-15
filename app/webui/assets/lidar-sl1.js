@@ -269,7 +269,6 @@ async function boardNetwork() {
       state: s.wifi === "COMPLETED" ? "connected" : "disconnected",
       ssid: s.ssid,
       configured: station.saved || null,
-      usb: location.hostname === s.usbIP,
       powered: station.enabled,
       controllable: station.controllable,
       freq: number(link.freq),
@@ -390,7 +389,9 @@ api = async function (query, post) {
       return { networks: await boardRequest("wifi-networks", {}, 40000) };
     case "wifi_connect": {
       const [name, password] = post.body.split("\n");
-      return boardRequest("wifi-join", { name, password }, 35000);
+      const join = await boardRequest("wifi-join", { name, password }, 55000);
+      showWifiResult(join, $(view === "setup" ? "wz-wifi-form" : "wifi-form"), lang);
+      return join;
     }
     case "wifi_forget":
       return boardRequest("wifi-forget", { name: wifi?.configured });
@@ -701,8 +702,6 @@ async function refreshS1Firmware() {
 const initialConfig = renderConfig;
 renderConfig = function (services, settings) {
   initialConfig(services, settings);
-  const wifiSwitch = document.querySelector('[data-switch="wifi"] .sw');
-  if (wifiSwitch) wifiSwitch.disabled = !lastNet?.wifi.usb;
   for (const id of [
     "view-home",
     "view-voice",
@@ -769,17 +768,17 @@ renderNetwork = function (n) {
   const w = n.wifi,
     sw = document.querySelector('[data-switch="wifi"] .sw');
   if (sw) {
-    sw.disabled = !w.usb || !w.controllable;
+    sw.disabled = !isAdmin() || !w.controllable;
     sw.setAttribute("aria-checked", String(w.powered));
   }
-  $("wifi-forget").disabled = !(w.usb || onSetupAP) || !w.configured;
-  $("wifi-other").disabled = !(w.usb || onSetupAP) || !w.powered;
-  $("wifi-scan").disabled = !w.powered;
+  $("wifi-forget").disabled = !isAdmin() || !w.configured;
+  $("wifi-other").disabled = !isAdmin() || !w.powered;
+  $("wifi-scan").disabled = !isAdmin() || !w.powered;
 };
 const boardStrings = {
   "wf.lead": "The wireless network used by the SL1.",
   "wf.note":
-    "Choose a WPA2-Personal network over USB or the speaker hotspot. The speaker saves it after connecting.",
+    "The speaker saves the WPA2-Personal network after connecting.",
   "wf.forgotten": "Network forgotten.",
   "wf.airplay": "AirPlay receiver",
   "wf.airplayNote": "",
@@ -808,7 +807,7 @@ Object.assign(STRINGS.de, {
 STRINGS.zh = {
   "wf.lead": "SL1 当前使用的无线网络。",
   "wf.note":
-    "通过 USB 或音箱热点选择家庭 Wi-Fi。连接成功后音箱会保存网络。",
+    "连接成功后音箱会保存网络。切换 Wi‑Fi 时，当前无线连接会断开。",
   "wf.radio": "Wi-Fi 无线开关",
   "wf.band": "频段",
   "wf.rate": "链路速率",
@@ -1035,7 +1034,7 @@ if (sharedVoice) {
     $("wz-summary").replaceChildren(
       statusRow(t("sec.login"), authOn() ? t("scope." + auth.auth) : t("wz.sumLoginNone"),
         t(authOn() ? "wz.protected" : "wz.open"), authOn() ? "on" : ""),
-      statusRow(t("nav.wifi"), (connected ? wifi.ssid : wifi?.configured) || t("wz.sumWifiNone"),
+      statusRow(t("nav.wifi"), (connected ? [wifi.ssid, ...wifi.ipv4].join(" · ") : wifi?.configured) || t("wz.sumWifiNone"),
         t(connected ? "wf.connected" : "wz.skipped"), connected ? "on" : ""),
       statusRow(t("wz.name"), [...new Set(DEVICE_NAMES.map(name => conf[name]).filter(Boolean))].join(" · ") || DASH, "", ""),
     );
@@ -1055,7 +1054,7 @@ if (sharedVoice) {
     ["wz.stepWifi", "Connect the speaker to Wi-Fi.", "连接 Wi‑Fi。", "Lautsprecher mit WLAN verbinden."],
     ["wz.stepName", "Set the Bluetooth, DLNA and AirPlay name.", "设置蓝牙、DLNA 和 AirPlay 名称。", "Name für Bluetooth, DLNA und AirPlay festlegen."],
     ["wz.authText", "Use a PIN or password to protect Web access to the speaker.", "可以用 PIN 或密码保护 音箱管理页。", "Webzugang mit PIN oder Passwort schützen."],
-    ["wz.authNote", "Connect through USB to change login settings.", "通过 USB 管理页修改登录设置。", "Anmeldeeinstellungen über USB ändern."],
+    ["wz.authNote", "Login settings can be changed under Security.", "登录设置可在安全页面修改。", "Anmeldeeinstellungen unter Sicherheit ändern."],
     ["wz.nameText", "The name appears in Bluetooth, DLNA and AirPlay device lists.", "此名称会显示在蓝牙、DLNA 和 AirPlay 的设备列表中。", "Der Name erscheint in den Gerätelisten von Bluetooth, DLNA und AirPlay."],
     ["wz.nameNote", "Use up to 48 bytes and omit the percent sign.", "名称最多 48 字节，请避开百分号。", "Bis zu 48 Byte ohne Prozentzeichen."],
     ["wz.wifiNote", "Saved Wi-Fi settings are used at each startup.", "音箱开机会连接已保存的 Wi‑Fi。", "Gespeicherte WLAN-Einstellungen werden beim Start verwendet."],
@@ -1115,7 +1114,6 @@ if (sharedVoice || miniS1Speaker) {
     ["http", "Web management uses HTTP.", "网页管理使用 HTTP。"],
     ["sshNote", "Root access on port 22 with an SSH public key.", "通过 SSH 公钥登录 root，端口为 22。"],
     ["keys", "OpenSSH public keys, one per line", "OpenSSH 公钥，每行一条"],
-    ["usbEdit", "Open the USB management page to change these settings.", "请从 USB 管理页修改安全设置。"],
     ["storage", "Persistent storage is required to save security settings.", "保存安全设置需要可用的持久存储。"],
     ["unavailable", "Could not read security settings.", "无法读取安全设置。"],
     ["sshUnavailable", "Dropbear is unavailable.", "Dropbear 尚不可用。"],
@@ -1128,7 +1126,6 @@ if (sharedVoice || miniS1Speaker) {
     "sec.lead": "管理网页登录、访问范围和 SSH。",
     "sec.login": "网页登录",
     "sec.loginNote": "可以用 PIN 或密码保护管理页。",
-    "sec.usbOnly": "请从 USB 管理页修改登录设置。",
     "sec.open": "Wi‑Fi 可免登录访问 {0}",
     "feature.webui": "网页管理",
     "scope.off": "免登录",
@@ -1189,7 +1186,7 @@ if (sharedVoice || miniS1Speaker) {
     sshMode.value = state.ssh;
     sshKeys.value = state.keys;
     $("s1-ssh-key-form").hidden = !state.editable || !state.sshAvailable;
-    const editMessage = state.editable ? "" : t("s1.security." + (state.usb ? "storage" : "usbEdit"));
+    const editMessage = state.editable ? "" : t("s1.security.storage");
     setText("s1-web-message", editMessage);
     setText("s1-ssh-message", state.sshAvailable ? editMessage : t("s1.security.sshUnavailable"));
     setPill("s1-ssh-state", t(state.sshRunning ? "com.on" : state.ssh === "off" ? "com.off" : "s1.security.notRunning"),
@@ -1242,6 +1239,8 @@ if (sharedVoice || miniS1Speaker) {
     await refreshBoardAuth();
     if (view !== "security") return;
     $("auth-box").hidden = !auth?.manageLogin;
+    $("auth-msg").dataset.i18n = "s1.security.storage";
+    setText("auth-msg", t("s1.security.storage"));
     $("auth-msg").hidden = !!auth?.manageLogin;
     await refreshS1Security();
   };
@@ -1410,11 +1409,10 @@ if (sharedFirmware) {
   }
 }
 if (sharedRing) {
-  const usb = location.hostname === (sl1Buildroot ? "192.168.77.1" : "192.168.78.1");
   for (const [key, en, zh, de] of [
     ["title", "Wi-Fi setup mode", "配网模式", "WLAN-Einrichtung"],
     ["off", "Off", "已关闭", "Aus"],
-    ["usb", "USB control only", "仅可通过 USB 管理", "Steuerung nur per USB"],
+    ["switching", "Switching to the speaker hotspot…", "正在切换到音箱热点…", "Wechsel zum Lautsprecher-Hotspot…"],
     ["opening", "Starting…", "正在开启…", "Wird gestartet…"],
     ["closing", "Stopping…", "正在关闭…", "Wird beendet…"],
   ]) {
@@ -1436,9 +1434,9 @@ if (sharedRing) {
     if (busy) return;
     const modes = [s.setupAP, s.setupBLE && "Improv BLE"].filter(Boolean);
     toggle.setAttribute("aria-checked", String(modes.length > 0));
-    toggle.disabled = !usb || !isAdmin() || s.setupBLE === undefined;
+    toggle.disabled = !isAdmin() || s.setupBLE === undefined;
     const status = modes.join(" · ") || t("setup.off");
-    setText("setup-mode-state", usb ? status : status + " · " + t("setup.usb"));
+    setText("setup-mode-state", status);
   }
   const renderWithSetup = renderSystem;
   renderSystem = function(s) {
@@ -1450,7 +1448,11 @@ if (sharedRing) {
     busy = toggle.disabled = true;
     setText("setup-mode-state", t(enable ? "setup.opening" : "setup.closing"));
     try {
-      await boardRequest("wifi-provision", { value: Number(enable) }, 55000);
+      const result = await boardRequest("wifi-provision", { value: Number(enable) }, 55000);
+      if (result.starting) {
+        setText("setup-mode-state", t("setup.switching"));
+        await new Promise(resolve => setTimeout(resolve, 3500));
+      }
     } catch (error) {
       toast(describe(error));
     } finally {

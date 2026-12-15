@@ -37,13 +37,11 @@ form.addEventListener("submit", async event => {
     });
     if (!response.ok) throw new Error("暂时无法连接，请检查输入后再试。");
     form.elements.password.value = "";
-    statusText.textContent = "音箱正在连接 Wi‑Fi。连接失败时，配网热点会重新出现。";
-    setTimeout(() => {
-      const reconnect = setInterval(async () => {
-        await updateStatus();
-        if (!button.disabled) clearInterval(reconnect);
-      }, 3000);
-    }, 12000);
+    statusText.textContent = "切网期间热点会断开，连接失败时会重新出现。";
+    const connected = await showWifiResult(await response.json(), form, "zh");
+    statusText.textContent = "";
+    form.hidden = connected;
+    button.disabled = false;
   } catch (err) {
     statusText.textContent = err.message;
     button.disabled = false;

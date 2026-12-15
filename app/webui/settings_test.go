@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestFactoryLoginLifecycle(t *testing.T) {
@@ -68,7 +69,7 @@ func TestFactoryLoginLifecycle(t *testing.T) {
 	if err != nil || saved.Scope != "off" || saved.Password != "" {
 		t.Fatal("disabled login did not survive reload")
 	}
-	check(request("wifi-join", `{"Name":"test","Password":"test-passphrase"}`, ""), 409)
+	check(request("wifi-join", `{"Name":"test","Password":"short"}`, ""), 400)
 	if err = os.WriteFile(filepath.Join(dir, "auth.json"), []byte("{"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +78,15 @@ func TestFactoryLoginLifecycle(t *testing.T) {
 	}
 }
 
-func TestMiniS1SecurityRequiresUSBForChanges(t *testing.T) {
+func TestWirelessManagement(t *testing.T) {
+	for _, board := range []string{"CMCC-S1", "CMCC-SL1", "MINI-S1"} {
+		t.Run(board, func(t *testing.T) { checkWirelessManagement(t, board) })
+	}
+}
+
+func checkWirelessManagement(t *testing.T, board string) {
 	oldModel, oldDir, oldAuth := model, configDir, webAuth
-	model, configDir, webAuth = "MINI-S1", t.TempDir(), loginConfig{Scope: "off"}
+	model, configDir, webAuth = board, t.TempDir(), loginConfig{Scope: "off"}
 	t.Cleanup(func() { model, configDir, webAuth = oldModel, oldDir, oldAuth })
 
 	request := func(viaUSB bool, action, body string, status int) string {
@@ -105,12 +112,15 @@ func TestMiniS1SecurityRequiresUSBForChanges(t *testing.T) {
 		return w.Body.String()
 	}
 
-	if got := request(false, "security", "", 200); !strings.Contains(got, `"web":"any"`) || !strings.Contains(got, `"editable":false`) {
+	if got := request(false, "security", "", 200); !strings.Contains(got, `"web":"any"`) || !strings.Contains(got, `"editable":true`) {
 		t.Fatal(got)
 	}
-	request(false, "security", "{\"web\":\"usb\"}", 403)
-	request(false, "set-auth", "{\"Name\":\"wifi\",\"Password\":\"test-passphrase\"}", 403)
-	request(true, "set-auth", "{\"Name\":\"wifi\",\"Password\":\"test-passphrase\"}", 200)
+	request(false, "wifi-provision", `{"value":2}`, 400)
+	request(false, "wifi-radio", `{"value":2}`, 400)
+	request(false, "security", `{"web":"usb"}`, 200)
+	request(false, "session", "", 403)
+	request(true, "security", `{"web":"any"}`, 200)
+	request(false, "set-auth", `{"Name":"wifi","Password":"test-passphrase"}`, 200)
 	request(false, "security", "", 401)
 	request(true, "security", "{\"web\":\"usb\"}", 200)
 	request(false, "session", "", 403)
@@ -119,4 +129,39 @@ func TestMiniS1SecurityRequiresUSBForChanges(t *testing.T) {
 	if got := request(false, "session", "", 200); !strings.Contains(got, `"listen":"any"`) || !strings.Contains(got, `"need_login":true`) {
 		t.Fatal(got)
 	}
+}
+
+func TestWifiJoinResult(t *testing.T) {
+	oldModel, oldDir, oldAuth := model, configDir, webAuth
+	model, configDir, webAuth = "CMCC-S1", t.TempDir(), loginConfig{Scope: "all", Password: "test-passphrase"}
+	defer func() {
+		model, configDir, webAuth = oldModel, oldDir, oldAuth
+		s1Provision.joinID, s1Provision.origin, s1Provision.result, s1Provision.ip = "", "", "", ""
+		s1Provision.expires = time.Time{}
+	}()
+	const origin = "http://" + setupAddr
+	s1Provision.joinID, s1Provision.origin = randomID(), origin
+	s1Provision.result, s1Provision.ip = "connected", "192.168.1.4"
+	s1Provision.expires = time.Now().Add(time.Minute)
+	request := func(host, from, id string, want int) {
+		t.Helper()
+		r := httptest.NewRequest("GET", "http://"+host+"/setup-result?id="+id, nil)
+		r.Header.Set("Origin", from)
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(s1Provision.ip), Port: 80}))
+		w := httptest.NewRecorder()
+		serve(w, r)
+		allowed := w.Header().Get("Access-Control-Allow-Origin")
+		if w.Code != want || (want == 200 && (allowed != origin || !strings.Contains(w.Body.String(), `"ip":"192.168.1.4"`))) || (want != 200 && allowed != "") {
+			t.Fatalf("unexpected join response %d %s %s", w.Code, allowed, w.Body.String())
+		}
+	}
+	request(s1Provision.ip, origin, s1Provision.joinID, 200)
+	if host := speakerLocalHost(); host != "" {
+		request(host, origin, s1Provision.joinID, 200)
+	}
+	request("other.example", origin, s1Provision.joinID, 403)
+	request(s1Provision.ip, "http://other.example", s1Provision.joinID, 404)
+	request(s1Provision.ip, origin, "bad", 404)
+	s1Provision.expires = time.Now().Add(-time.Second)
+	request(s1Provision.ip, origin, s1Provision.joinID, 404)
 }

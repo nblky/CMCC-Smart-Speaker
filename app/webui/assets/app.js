@@ -83,7 +83,7 @@ const zh = {
   "wf.band": "频段",
   "wf.connect": "连接",
   "wf.network": "无线网络",
-  "wf.note": "通过 USB 或音箱热点设置家庭 Wi-Fi。",
+  "wf.note": "连接成功后音箱会保存网络。",
   "wf.other": "其他网络…",
   "wf.rate": "速率",
   "wf.saved": "当前网络",
@@ -303,7 +303,6 @@ function render() {
   set("wifi-state", s.wifi || "–");
   set("wifi-saved", s.ssid || "–");
   $("wifi-state").className = "pill " + (s.wifi === "COMPLETED" ? "on" : "");
-  disabled("wifi-other", location.hostname !== s.usbIP && location.hostname !== "192.168.76.1");
   set(
     "bt-state",
     !s.bt ? "–" : s.btUp ? tr("已开启", "On") : tr("已关闭", "Off"),
@@ -668,7 +667,7 @@ function networkBindings() {
         for (const val of vals) {
           const li = document.createElement("li");
           li.textContent = val;
-          if (type === "wifi" && (location.hostname === state.usbIP || location.hostname === "192.168.76.1")) {
+          if (type === "wifi") {
             const b = document.createElement("button");
             b.textContent = tr("选择", "Select");
             b.onclick = () => openWifi(val.split("  ·  ")[0]);
@@ -696,10 +695,11 @@ function networkBindings() {
   $("wifi-form").onsubmit = (e) => {
     e.preventDefault();
     run(async () => {
-      await api("wifi-join", {
+      const join = await api("wifi-join", {
         name: $("wifi-ssid-in").value,
         password: $("wifi-pass-in").value,
       });
+      showWifiResult(join, $("wifi-form"), tr("zh", "en"));
       $("wifi-pass-in").value = "";
       $("wifi-form").hidden = true;
       await extra();

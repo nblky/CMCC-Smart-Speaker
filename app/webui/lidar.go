@@ -43,7 +43,7 @@ var lidarPages = func() map[string]string {
 		panic("unexpected lidar frontend")
 	}
 	page := strings.Replace(lidarSource, s[0][0], `<script src="/lidar-head.js"></script>`, 1)
-	page = strings.Replace(page, s[1][0], `<script src="/lidar.js"></script><script src="/music.js"></script><script src="/lidar-sl1.js"></script>`, 1)
+	page = strings.Replace(page, s[1][0], `<script src="/lidar.js"></script><script src="/music.js"></script><script src="/wifi-result.js"></script><script src="/lidar-sl1.js"></script>`, 1)
 	page = strings.Replace(page, "</style>", speakerEQStyle+"\n"+overviewPlayerStyle+"\n"+musicStyle+"\n</style>", 1)
 	page = strings.ReplaceAll(page, `<title>Echo Plus</title>`, `<title>`+model+`</title>`)
 	page = strings.ReplaceAll(page, `<h2 class="grad">lidar</h2>`, `<h2 class="grad">`+model+`</h2>`)

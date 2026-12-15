@@ -87,7 +87,7 @@ func s1Security(w http.ResponseWriter, r *http.Request) {
 	s1SecurityMu.Lock()
 	defer s1SecurityMu.Unlock()
 	viaUSB := usbClient(r)
-	editable := viaUSB && !storageUnavailable && configDir != runtimeDir
+	editable := !storageUnavailable && configDir != runtimeDir
 	sshAvailable := exists("/usr/sbin/dropbear") && exists(s1DropbearInit)
 	sshPath := filepath.Join(configDir, s1SSHConfig)
 	settings, err := os.ReadFile(sshPath)
@@ -97,7 +97,7 @@ func s1Security(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		if !editable {
-			fail(w, 403, "open the USB management address to change security settings")
+			fail(w, 503, "persistent settings storage unavailable")
 			return
 		}
 		var req struct {

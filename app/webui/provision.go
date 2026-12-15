@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +27,44 @@ var s1Provision struct {
 	sync.Mutex
 	networks []map[string]any
 	result   string
+	joinID   string
+	origin   string
+	ip       string
+	expires  time.Time
 	deadline *time.Timer
 	manual   bool // guarded by radioMu, like the AP deadline
+}
+
+var speakerHostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+
+func speakerLocalHost() string {
+	name, err := os.Hostname()
+	if err != nil || !speakerHostLabel.MatchString(name) {
+		return ""
+	}
+	return name + ".local"
+}
+
+func setupConnectPolicy() string {
+	if host := speakerLocalHost(); host != "" {
+		return "; connect-src 'self' http://" + host
+	}
+	return ""
+}
+
+func stationIPv4() string {
+	iface, err := net.InterfaceByName("wlan0")
+	if err != nil {
+		return ""
+	}
+	addrs, _ := iface.Addrs()
+	for _, addr := range addrs {
+		ip, _, _ := net.ParseCIDR(addr.String())
+		if ip.To4() != nil && ip.IsGlobalUnicast() && ip.String() != setupAddr {
+			return ip.String()
+		}
+	}
+	return ""
 }
 
 func provisionS1AtBoot() {
@@ -180,6 +217,7 @@ func openProvisioning() error {
 	s1Provision.Lock()
 	s1Provision.networks = networks
 	s1Provision.result = ""
+	s1Provision.joinID = ""
 	s1Provision.Unlock()
 	playS1Prompt("net_config_mode")
 	return nil
@@ -203,7 +241,7 @@ func armProvisionTimeout(delay time.Duration) {
 func serveS1Provision(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'"+setupConnectPolicy())
 	if r.Host != setupAddr {
 		if r.Method == "GET" || r.Method == "HEAD" {
 			http.Redirect(w, r, "http://"+setupAddr+"/", http.StatusFound)
@@ -213,11 +251,11 @@ func serveS1Provision(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/" || r.URL.Path == "/s1-provision.js"):
+	case (r.Method == "GET" || r.Method == "HEAD") && (r.URL.Path == "/" || r.URL.Path == "/s1-provision.js" || r.URL.Path == "/wifi-result.js"):
 		name := "s1-provision.html"
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if r.URL.Path == "/s1-provision.js" {
-			name = "s1-provision.js"
+		if r.URL.Path != "/" {
+			name = strings.TrimPrefix(r.URL.Path, "/")
 			w.Header().Set("Content-Type", "application/javascript")
 		}
 		page, _ := assets.ReadFile("assets/" + name)
@@ -228,6 +266,8 @@ func serveS1Provision(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, map[string]any{"name": read(setupReady), "networks": s1Provision.networks, "result": s1Provision.result})
 	case r.Method == "POST" && r.URL.Path == "/setup-wifi":
 		joinS1Provision(w, r)
+	case r.URL.Path == "/setup-result":
+		serveSetupResult(w, r)
 	case (r.Method == "GET" || r.Method == "HEAD") && !strings.HasPrefix(r.URL.Path, "/api/"):
 		http.Redirect(w, r, "/", http.StatusFound)
 	default:
@@ -255,24 +295,62 @@ func joinS1Provision(w http.ResponseWriter, r *http.Request) {
 		fail(w, 409, "radio busy")
 		return
 	}
-	s1Provision.Lock()
-	s1Provision.result = ""
-	s1Provision.Unlock()
-	reply(w, http.StatusAccepted, map[string]bool{"joining": true})
+	acceptWifiJoin(w, r, request.Name, request.Password)
+}
+
+// The caller holds radioMu. Deliver the acknowledgement before wlan0 changes
+// network and keep the lock until the change, including any rollback, finishes.
+func acceptRadioChange(w http.ResponseWriter, result any, change func()) {
+	reply(w, http.StatusAccepted, result)
 	if f, ok := w.(http.Flusher); ok {
 		f.Flush()
 	}
 	go func() {
 		defer radioMu.Unlock()
 		time.Sleep(time.Second)
-		if err := switchWifi(request.Name, request.Password); err != nil {
-			s1Provision.Lock()
+		change()
+	}()
+}
+
+func acceptWifiJoin(w http.ResponseWriter, r *http.Request, ssid, password string) {
+	id := randomID()
+	s1Provision.Lock()
+	s1Provision.joinID = id
+	s1Provision.origin = "http://" + r.Host
+	s1Provision.expires = time.Now().Add(3 * time.Minute)
+	s1Provision.result, s1Provision.ip = "joining", ""
+	s1Provision.Unlock()
+	acceptRadioChange(w, map[string]any{"joining": true, "host": speakerLocalHost(), "id": id}, func() {
+		err := switchWifi(ssid, password)
+		s1Provision.Lock()
+		if err == nil {
+			s1Provision.result, s1Provision.ip = "connected", stationIPv4()
+		} else {
 			s1Provision.result = "failed"
-			s1Provision.Unlock()
+		}
+		s1Provision.Unlock()
+		if err != nil {
 			playS1Prompt("net_failed")
 		} else {
 			stopS1Improv()
 			playS1Prompt("net_connected")
 		}
-	}()
+	})
+}
+
+// Only the page that submitted this join may read its result across origins.
+func serveSetupResult(w http.ResponseWriter, r *http.Request) {
+	s1Provision.Lock()
+	defer s1Provision.Unlock()
+	origin := r.Header.Get("Origin")
+	if r.Method != http.MethodGet || s1Provision.joinID == "" || r.URL.Query().Get("id") != s1Provision.joinID ||
+		!time.Now().Before(s1Provision.expires) || (origin != "" && origin != s1Provision.origin) {
+		http.NotFound(w, r)
+		return
+	}
+	if origin != "" {
+		w.Header().Set("Access-Control-Allow-Origin", origin)
+		w.Header().Set("Vary", "Origin")
+	}
+	reply(w, 200, map[string]string{"result": s1Provision.result, "ip": s1Provision.ip})
 }
