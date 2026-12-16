@@ -653,7 +653,7 @@ async function refreshFirmware() {
   button.disabled = true;
   setText("cmcc-firmware-error", "");
   try {
-    const status = await boardRequest("firmware-status");
+    const status = await boardRequest("firmware-status", undefined, 30000);
     setText("cmcc-firmware-kernel", status.kernel || DASH);
     setText("cmcc-firmware-boot", t("cmcc.speaker.firmware." + status.bootMode) + (status.slot ? " · " + status.slot : ""));
     for (const name of ["boot", "system", "data"])
@@ -665,7 +665,14 @@ async function refreshFirmware() {
       $("cmcc-firmware-check").disabled = !uploadReady || !$("cmcc-firmware-file").files.length;
     }
     setText("cmcc-firmware-current", status.upgrade?.installedVersion || DASH);
-    const installNote = status.upgrade?.recoveryRequired ? "recoveryRequired" :
+    const migration = status.upgrade?.recoveryMigration;
+    const recover = $("cmcc-firmware-recovery");
+    recover.hidden = migration !== "pending";
+    recover.disabled = !auth?.reports || firmwareUploadBusy;
+    $("cmcc-firmware-check-form").hidden = !!migration && migration !== "ready";
+    const installNote = migration === "pending" ? (auth?.reports ? "migration" : "migrationLogin") :
+      migration === "blocked" ? "migrationBlocked" : migration === "busy" ? "migrating" :
+      migration === "ready" && status.upgrade?.installReady ? "migrated" : status.upgrade?.recoveryRequired ? "recoveryRequired" :
       status.upgrade?.installReady ? (miniS1Speaker ? "miniCanInstall" : "canInstall") : miniS1Speaker ? "miniVerifyOnly" : "install";
     setText("cmcc-firmware-install-note", [t("cmcc.speaker.firmware." + installNote), status.upgrade?.reason].filter(Boolean).join(" "));
   } catch {
@@ -1234,6 +1241,7 @@ if (sharedFirmware) {
     <p class="muted" id="cmcc-firmware-result" role="status"></p>
     <button id="cmcc-firmware-install" class="pri" type="button" data-i18n="cmcc.speaker.firmware.confirm" hidden></button>
     <p id="cmcc-firmware-install-note" class="note"></p>
+    <button id="cmcc-firmware-recovery" type="button" class="pri" data-i18n="cmcc.speaker.firmware.migrate" hidden disabled></button>
     <p class="muted" id="cmcc-firmware-error" role="status"></p>
   `;
   updateCard.append(firmware);
@@ -1242,6 +1250,20 @@ if (sharedFirmware) {
   const firmwareCheck = $("cmcc-firmware-check");
   const firmwareProgress = $("cmcc-firmware-progress");
   const firmwareInstall = $("cmcc-firmware-install");
+  const migrate = $("cmcc-firmware-recovery");
+  migrate.onclick = async () => {
+    if (firmwareUploadBusy || migrate.disabled || migrate.hidden ||
+        !window.confirm(t("cmcc.speaker.firmware.migrationConfirm"))) return;
+    firmwareUploadBusy = migrate.disabled = true;
+    setText("cmcc-firmware-result", t("cmcc.speaker.firmware.migrating"));
+    try {
+      await boardRequest("firmware-recovery", {confirm: "CMCC-S1-REC-v3"}, 165000);
+      setText("cmcc-firmware-result", t("cmcc.speaker.firmware.migrationRestart"));
+    } catch (err) {
+      firmwareUploadBusy = false;
+      setText("cmcc-firmware-result", t("cmcc.speaker.firmware.migrationCheck") + " " + err.message);
+    }
+  };
   let stagedFirmware;
   firmwareInstall.onclick = async () => {
     if (!stagedFirmware) return;
@@ -1339,6 +1361,15 @@ if (sharedFirmware) {
     ["miniUSBConfirm", "Restart to install {0}? Connect your computer with Micro-USB. After restart, open http://192.168.78.1/ and upload this same file.", "重启并安装 {0}？请用 Micro‑USB 连接电脑，重启后打开 http://192.168.78.1/ 并上传同一个固件文件。"],
     ["miniUSBRebooting", "Restarting into USB recovery. Open http://192.168.78.1/ after the USB network reconnects.", "正在进入 USB 恢复环境。USB 网络接通后打开 http://192.168.78.1/。"],
     ["miniVerifyOnly", "Package verification is available. Installation requires MINI S1I recovery.", "可以校验升级包，安装需要 MINI S1I 恢复环境。"],
+    ["migrate", "Back up and update Recovery", "备份并更新 Recovery"],
+    ["migration", "Finish migration with the bundled Recovery. No file selection is needed.", "请用过渡包内置的 Recovery 完成迁移，无需再选文件。"],
+    ["migrationLogin", "Sign in with a Web password or use the USB management link to finish migration.", "请用管理密码登录或通过 USB 管理网口完成迁移。"],
+    ["migrationConfirm", "Back up the current Recovery, install the bundled version and restart? Keep power connected.", "确认备份旧 Recovery、写入内置新版并在校验后重启？请保持供电。"],
+    ["migrating", "Checking, backing up and updating Recovery. Keep power connected.", "正在检查、备份并更新 Recovery，请勿断电。"],
+    ["migrationRestart", "Verified. Reopen System after restart to confirm read-only protection.", "回读校验通过。设备正在重启，请重新打开系统页确认只读保护。"],
+    ["migrationCheck", "Refresh the status before retrying.", "请先刷新状态再决定是否重试。"],
+    ["migrationBlocked", "Migration checks failed. Check the diagnostic report.", "迁移检查未通过，请查看诊断报告。"],
+    ["migrated", "Recovery verified and read-only. Regular updates are available.", "Recovery 校验通过，已恢复只读保护。现在可以安装普通固件。"],
     ["recoveryRequired", "Matching Recovery unavailable. Check the USB Recovery migration step before updating.", "未检测到配套的 Recovery。请先按本机型过渡指南完成 USB Recovery 更新，再升级固件。"],
     ["install", "Install the CMCC-S1 update image over Micro-USB with Amlogic USB Burning Tool.", "目前通过 Micro‑USB 和 Amlogic USB Burning Tool 安装 CMCC-S1 升级镜像。"],
     ["canInstall", "Upload a CMCC-S1 package and confirm to install in recovery.", "上传 CMCC-S1 升级包，确认后进入恢复环境安装。"],

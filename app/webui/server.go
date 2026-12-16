@@ -639,6 +639,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		sl1Firmware(w, r, action == "firmware-install")
 		return
 	}
+	if action == "firmware-recovery" {
+		s1MigrateRecovery(w, r)
+		return
+	}
 	if action == "firmware-stage" {
 		if model == miniModel {
 			verifyMiniS1Firmware(w, r)
@@ -755,6 +759,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		err = setCMCCSound(in.ID, *in.Value == 1)
 		result = cmccSoundPreferences()
 	case "reboot":
+		if migrationBusy() {
+			fail(w, 409, "Recovery operation busy")
+			return
+		}
 		if !sharedVoiceBoard() {
 			fail(w, 404, "reboot unavailable")
 			return

@@ -92,7 +92,7 @@ make BOARD=cmcc-mini-s1i JOBS=8 web-upgrade
 | SL1 | `out/cmcc-sl1/firmware/CMCC-SL1-ab-update.tar.gz` | 需要兼容 A/B 的 U-Boot。写入备用槽，试启动后由系统确认。 |
 | CMCC-MINI S1I | `out/cmcc-mini-s1i/nand-candidate/CMCC-MINI-S1I-web-upgrade.tar.gz` | Recovery 写入 `system` 和 `kernel`。空间不足时按页面提示通过 USB 再上传同一个包。 |
 
-**升级策略**：普通包只校验型号、格式、分区兼容性和完整性，不要求发布者密钥。SHA-256 不能证明来源，请只安装可信固件。旧签名系统使用独立的 `*-from-legacy.tar.gz`，SL1 保留 A/B 试启动，S1 和 MINI S1I 还要一次性通过 USB 更新独立 Recovery。过渡后需重新配网、配对和配置服务；新版之间升级保留新设置。参见[过渡包与 USB 工具](docs/transition.md)和[格式说明](docs/整合方案.md#升级校验)。
+**升级策略**：普通包只校验型号、格式、分区兼容性和完整性，不要求发布者密钥。SHA-256 不能证明来源，请只安装可信固件。旧签名系统可使用 `*-from-legacy.tar.gz`，SL1 保留 A/B 试启动，S1 和 MINI S1I 另通过 USB 更新独立 Recovery。S1 新增[机内迁移测试包](docs/s1-migration.md)，允许在过渡系统通过 Web 或 SSH 确认更新 Recovery。过渡后需重新配网、配对和配置服务；新版之间升级保留新设置。参见[过渡包与 USB 工具](docs/transition.md)和[格式说明](docs/整合方案.md#升级校验)。
 
 ## 开发与来源
 

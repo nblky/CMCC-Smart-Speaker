@@ -12,7 +12,7 @@ Amlogic A113X（Meson AXG），256 MiB RAM、256 MiB NAND。板上有 RTL8723DS�
 python3 tools/import-factory-wake.py /path/to/s1-rootfs
 ```
 
-普通构建与新版 Recovery 均不需要升级密钥。旧版项目系统须先安装[过渡包并通过 USB 更新 Recovery](../../docs/transition.md)，原厂系统按本页首刷。
+普通构建与新版 Recovery 均不需要升级密钥。旧版项目系统支持[专用机内迁移测试包](../../docs/s1-migration.md)和[原有 USB 过渡流程](../../docs/transition.md)。原厂系统按本页首刷。
 
 只制作网页包和校验清单时执行 `make BOARD=cmcc-s1 release`。内核版本自动从 `kernel.release` 读取。下面是额外构建 USB 安装包的示例，`FIRMWARE_VERSION` 可省略以使用项目统一版本。
 
@@ -38,7 +38,7 @@ make -j2 BOARD=cmcc-s1 JOBS=8 recovery-upgrade \
 2. **确认启动**。正常上电后打开[系统页](http://192.168.78.1/#system)，检查版本、持久化存储和升级状态。Wi-Fi、配对和面板设置保存在 `data` 的 `cmcc-settings-v2` 目录。数据卷挂载失败时，设置暂存在 RAM。
 3. **后续更新**。上传可信的 `CMCC-S1-web-upgrade.tar.gz`。校验型号和版本后确认安装，保持供电。系统将包暂存到 `data`，通过 `misc` 请求 U-Boot 启动 Recovery。Recovery 复验确认 ID、型号、镜像布局和 SHA-256，依次写入 `system` 的 `rootfs` 卷与 `boot`，读回校验成功后清除升级请求。
 
-网页升级的写入范围是 `system` 和 `boot`。更新独立 Recovery 或 `_aml_dtb` 需要对应的 USB 安装包。BL301 调频实验涉及引导组件，相关代码位于 [bootloader/bl301](bootloader/bl301/) 和 [dvfs](dvfs/)。
+网页升级的写入范围是 `system` 和 `boot`。常规系统更新独立 Recovery 或 `_aml_dtb` 使用对应的 USB 安装包。BL301 调频实验涉及引导组件，相关代码位于 [bootloader/bl301](bootloader/bl301/) 和 [dvfs](dvfs/)。
 
 ## 开发镜像
 
@@ -62,3 +62,16 @@ make BOARD=cmcc-s1 first-install-from-release STOCK_DIR="$STOCK_DIR" AML_PACKER=
 ```
 
 `first-install/<版本>/CMCC-S1-First-Install-1488.img` 比常规首刷额外写 `tpl`。BL301 提供最高 1488 MHz，`S37cmcc-s1-diagnostics` 将正常系统的 `scaling_max_freq` 限制到 1200000 kHz。这个限制在系统启动过程中生效。`CMCC-S1-TPL-1200-rollback.img` 只恢复匹配版本的 1200 MHz TPL。两份镜像均只适用于已验证的 BL2、FIP 和分区表组合。已发现另一版原厂 BL33，核对不符时请停止。已有系统通过普通 Web 更新不会改写 TPL。
+
+## S1 机内迁移开发包
+
+```sh
+# 从头构建普通固件和专用过渡包
+make BOARD=cmcc-s1 migration
+# 已保留同版 release、Recovery 及对应 Buildroot 构建卷时可仅执行此目标
+make BOARD=cmcc-s1 migration-from-release
+```
+
+产物在 `out/cmcc-s1/transition/<版本>/migration/`。旧密钥仅由主机侧 `cmcc-transition` 读取。打包程序检查原有 release、内核和 Buildroot 卷的 UBIFS 摘要，在独立临时目录重建过渡根文件系统，不将升级工具或内置 Recovery 写回常规 Buildroot 目标目录。`migration-from-release` 不覆盖常规包或原有 USB 过渡包。
+
+有些 U-Boot 会使用独立设备树。仅过渡内核编入 [S1 分区检查](migration/recovery-window.h)，在注册分区时检查机型、NAND 几何、启动参数、旧标签或可恢复的中断状态。内核只读取闪存。新 Recovery 全分区匹配时按设备树保持只读。[机内工具](../../app/webui/cmd/cmcc-s1-migrate/)负责备份、再次核对、擦写和回读。详见[操作指南](../../docs/s1-migration.md)。

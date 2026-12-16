@@ -39,11 +39,15 @@ for (const model of ['CMCC-S1', 'CMCC-SL1', 'CMCC-MINI S1I']) {
       telemetry: { load: [0, 0, 0], cpu: { jiffies: [], freq_khz: [] }, mem: {}, net: {}, temps: [], rails: [] },
     };
     let usbRecovery = false;
-    const uploads = [];
+    const uploads = [], recoveries = [];
     await page.route('**/*', route => {
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin !== origin) return route.abort();
+      if (url.pathname === '/api/firmware-recovery') {
+        recoveries.push(request);
+        return route.fulfill({status: 409, json:{error: 'mock rejection'}});
+      }
       if (url.pathname === '/api/firmware-install') {
         errors.push('install requested after cancellation');
         return route.abort();
@@ -117,10 +121,40 @@ for (const model of ['CMCC-S1', 'CMCC-SL1', 'CMCC-MINI S1I']) {
     const file = control('file'), check = control('check'), install = control('install');
     await control('current').filter({ hasText: upgrade.installedVersion }).waitFor();
     assert(await install.isHidden());
+    const recovery = control('recovery');
+    assert(await recovery.isHidden());
+    if (model === 'CMCC-S1') {
+      upgrade.recoveryMigration = 'pending';
+      await control('refresh').click();
+      await recovery.waitFor();
+      assert(await recovery.isDisabled());
+      assert(await control('check-form').isHidden());
+      api.session.reports = true;
+      await page.reload();
+      await page.waitForSelector('#cmcc-firmware-recovery:enabled');
+      page.once('dialog', d => d.dismiss());
+      await recovery.click();
+      assert.equal(recoveries.length, 0);
+      page.once('dialog', d => d.accept());
+      await recovery.click();
+      await control('result').filter({hasText: 'mock rejection'}).waitFor();
+      assert.equal(recoveries.length, 1);
+      assert.deepEqual(recoveries[0].postDataJSON(), {confirm: 'CMCC-S1-REC-v3'});
+      assert.equal(recoveries[0].headers()['x-cmcc-request'], '1');
+      assert(await recovery.isDisabled());
+      upgrade.recoveryMigration = 'blocked';
+      await control('refresh').click();
+      await control('install-note').filter({hasText:'迁移检查未通过'}).waitFor();
+      assert(await recovery.isHidden());
+      delete upgrade.recoveryMigration;
+      await control('refresh').click();
+      await control('install-note').filter({hasText:'USB Recovery 更新'}).waitFor();
+    }
     if (!sl1) {
       assert(await file.isDisabled());
       assert(await check.isDisabled());
       assert.match(await control('install-note').innerText(), /USB Recovery 更新/);
+      if (!mini) upgrade.recoveryMigration = 'ready';
       upgrade.installReady = true;
       upgrade.recoveryRequired = false;
       await control('refresh').click();

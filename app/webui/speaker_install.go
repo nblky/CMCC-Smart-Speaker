@@ -19,12 +19,18 @@ import (
 func s1InstallState() map[string]any {
 	persistent := s1UpgradeDataAvailable()
 	nand := persistent && fwupgrade.KernelOption("root=ubi0:rootfs")
-	ready := nand && fwupgrade.CheckRecovery() == nil
-	return map[string]any{
+	state, reason := migrationState()
+	ready := nand && (state == "" || state == "ready") && fwupgrade.CheckRecovery() == nil
+	result := map[string]any{
 		"recoveryRequired": nand && !ready,
 		"installReady":     ready,
 		"installedVersion": firmwareVersion(),
 	}
+	if state != "" {
+		result["recoveryMigration"] = state
+		result["reason"] = reason
+	}
+	return result
 }
 
 func s1UpgradeDataAvailable() bool {
@@ -51,7 +57,7 @@ func s1StageUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cmccFirmwareCheckMu.Unlock()
-	if !s1UpgradeDataAvailable() || !fwupgrade.KernelOption("root=ubi0:rootfs") || fwupgrade.CheckRecovery() != nil {
+	if !s1UpgradeDataAvailable() || !fwupgrade.KernelOption("root=ubi0:rootfs") || !migrationComplete() || fwupgrade.CheckRecovery() != nil {
 		fail(w, 409, "installation requires persistent data and matching CMCC-S1 recovery")
 		return
 	}
@@ -182,13 +188,37 @@ func confirmStagedUpgrade(w http.ResponseWriter, r *http.Request, arm func(strin
 
 func queueCMCCReboot() {
 	time.AfterFunc(500*time.Millisecond, func() {
+		// A direct SSH update could have started during the response delay.
+		// Hold the same lock until shutdown starts and bar any new writer.
+		if migrationMode() {
+			f, err := os.OpenFile(s1MigrationLock, os.O_RDWR|os.O_CREATE, 0600)
+			if err != nil {
+				log.Printf("Recovery reboot lock: %v", err)
+				return
+			}
+			defer f.Close()
+			if syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
+				log.Print("Recovery operation busy, reboot cancelled")
+				return
+			}
+			if err := os.WriteFile("/run/cmcc-s1-rebooting", []byte("1"), 0600); err != nil {
+				log.Print(err)
+				return
+			}
+		}
 		if err := exec.Command("/sbin/reboot").Run(); err != nil {
+			if migrationMode() {
+				_ = os.Remove("/run/cmcc-s1-rebooting")
+			}
 			log.Printf("CMCC restart: %v", err)
 		}
 	})
 }
 
 func requestSpeakerFactoryReset() error {
+	if migrationBusy() {
+		return errors.New("Recovery operation busy")
+	}
 	if configDir != "/run/cmcc-config" {
 		return errors.New("persistent settings unavailable")
 	}
@@ -220,6 +250,9 @@ func requestSpeakerFactoryReset() error {
 }
 
 func s1ArmUpgrade(id string) error {
+	if !migrationComplete() {
+		return errors.New("finish Recovery migration and reboot first")
+	}
 	if err := fwupgrade.CheckRecovery(); err != nil {
 		return err
 	}

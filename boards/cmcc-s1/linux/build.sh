@@ -34,6 +34,10 @@ if [ "${1:-}" = radio-ram ]; then
     release=/diag/kernel
     patch -F0 -p1 < "$board/linux/h5-diagnostics.patch"
 fi
+if [ "${1:-}" = migration ]; then
+    cp "$board/migration/recovery-window.h" drivers/mtd/parsers/cmcc-recovery-window.h
+    patch -F0 -p1 < "$board/migration/ofpart.patch"
+fi
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 make cmcc_s1_audio_defconfig
 sh /project/boards/common/kernel-profile.sh

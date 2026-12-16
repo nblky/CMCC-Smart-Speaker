@@ -1,0 +1,20 @@
+--- a/drivers/mtd/parsers/ofpart_core.c
++++ b/drivers/mtd/parsers/ofpart_core.c
+@@ -18,6 +18,7 @@
+ 
+ #include "ofpart_bcm4908.h"
+ #include "ofpart_linksys_ns.h"
++#include "cmcc-recovery-window.h"
+ 
+ struct fixed_partitions_quirks {
+ 	int (*post_parse)(struct mtd_info *mtd, struct mtd_partition *parts, int nr_parts);
+@@ -168,7 +169,8 @@
+ 			partname = of_get_property(pp, "name", &len);
+ 		parts[i].name = partname;
+ 
+-		if (of_property_read_bool(pp, "read-only"))
++		if (of_property_read_bool(pp, "read-only") &&
++		    !cmcc_recovery_window(master, &parts[i]))
+ 			parts[i].mask_flags |= MTD_WRITEABLE;
+ 
+ 		if (of_property_read_bool(pp, "lock"))

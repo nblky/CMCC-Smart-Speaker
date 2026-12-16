@@ -105,3 +105,21 @@ first-install-from-release:
 	docker run --rm --platform linux/arm64 --network none -v "$(CURDIR)/boards/cmcc-s1/bootloader/bl301:/src:ro" \
 		-v "$(CURDIR)/$(OUTPUT)/bl301:/out" $(BUILDER) sh /src/build.sh /out
 	python3 boards/cmcc-s1/dvfs/first-install.py "$(OUTPUT)" "$(STOCK_DIR)" "$(S1_TPL_BACKUP)" "$(OUTPUT)/bl301/dvfs.bin" "$(AML_PACKER)" "$(FIRMWARE_VERSION)"
+
+# Deliberately separate from images, release, transition and all USB targets.
+S1_MIGRATION := $(OUTPUT)/migration
+.PHONY: migration-kernel
+migration-kernel: $(S1_MIGRATION)/kernel/Image.gz
+$(S1_MIGRATION)/kernel/Image.gz: $(RTL_KERNEL_INPUTS) $(wildcard boards/cmcc-s1/linux/*) boards/cmcc-s1/migration/recovery-window.h boards/cmcc-s1/migration/ofpart.patch tools/docker/kernel.Dockerfile | sources kernel-builder
+	mkdir -p "$(@D)"
+	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" -e PROFILE \
+		$(PROJECT_MOUNT) -v "$(CURDIR)/$(@D):/out" \
+		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh migration
+
+.PHONY: migration migration-from-release
+migration: release
+	$(MAKE) BOARD=cmcc-s1 migration-from-release
+
+migration-from-release: migration-kernel
+	cd "$(RELEASE_DIR)" && shasum -a 256 -c SHA256SUMS
+	python3 boards/cmcc-s1/migration/build.py "$(OUTPUT)" "$(FIRMWARE_VERSION)" "$(LEGACY_KEY_DIR)" "$(BUILD_VOLUME)" "$(BUILDER)"
