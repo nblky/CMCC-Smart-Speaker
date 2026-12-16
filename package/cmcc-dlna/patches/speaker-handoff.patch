@@ -19,7 +19,7 @@
 +
 +static void hold_speaker_for_replacement(void)
 +{
-+	const char *mix = getenv("SL1_DLNA_HANDOFF_PCM");
++	const char *mix = getenv("CMCC_DLNA_HANDOFF_PCM");
 +	if (!mix || !*mix)
 +		return;
 +	if (!handoff_mixer && snd_pcm_open(&handoff_mixer, mix, SND_PCM_STREAM_PLAYBACK,
@@ -49,16 +49,17 @@
  	if (output_stop() != 0) {
  		upnp_set_error(event, 704, "Could not stop previous source");
  		service_unlock();
-@@ -800,6 +828,8 @@
- 	for (;;) {
+@@ -801,5 +829,8 @@
  		usleep(250000);
  		service_lock();
+-		if (cast_lease >= 0 && !cmcc_cast_wanted(cast_lease, CMCC_DLNA)) {
 +		if (handoff_mixer && g_get_monotonic_time() >= mixer_deadline)
 +			release_handoff_mixer();
- 		if (cast_lease >= 0 && !sl1_cast_wanted(cast_lease, SL1_DLNA)) {
++		if (cast_lease >= 0 &&
++		    !cmcc_cast_wanted(cast_lease, CMCC_DLNA)) {
  			if (output_stop() == 0)
  				change_transport_state(TRANSPORT_STOPPED);
-@@ -855,6 +885,7 @@
+@@ -855,6 +886,7 @@
  	}
  
  	service_lock();

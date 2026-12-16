@@ -7,7 +7,7 @@
 
 /* The byte records the latest play request. The flock, held until the
  * previous receiver closes its output, grants exclusive access to playback. */
-#define SL1_CAST_FOCUS "/run/sl1-cast-focus"
+#define SL1_CAST_FOCUS "/run/cmcc-cast-focus"
 enum { SL1_AIRPLAY = 'A', SL1_DLNA = 'D' };
 
 static inline int sl1_cast_wanted(int fd, char source)

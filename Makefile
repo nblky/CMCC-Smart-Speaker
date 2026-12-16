@@ -1,115 +1,104 @@
 BOARD ?= cmcc-s1
+BOARDS := cmcc-s1 cmcc-sl1 cmcc-mini-s1i
 JOBS ?= 8
-OUTPUT := out/$(BOARD)
-BUILDER := cmcc-speaker-buildroot:local
-KBUILDER := cmcc-speaker-kernel:local
-DOWNLOADS := $(CURDIR)/.cache/dl
+PROFILE ?= dev
+ifeq ($(PROFILE),dev)
+OUT_BASE := out
+else ifeq ($(PROFILE),stable)
+OUT_BASE := out/stable
+ifneq ($(filter radio-ram dvfs-ram ram-image buildroot-ram-image,$(MAKECMDGOALS)),)
+$(error RAM diagnostics require PROFILE=dev)
+endif
+else
+$(error PROFILE must be dev or stable)
+endif
+export PROFILE
 .DEFAULT_GOAL := firmware
 
+# Keep the existing Buildroot volume, install protocol and board sources for the renamed MINI.
 ifeq ($(BOARD),mini-s1)
-include boards/mini-s1/firmware.mk
-else ifeq ($(BOARD),cmcc-sl1)
-include boards/cmcc-sl1/firmware.mk
-else
-ifneq ($(strip $(CMCC_S1_KEY_DIR)),)
-RECOVERY_KEY_MOUNT := -v "$(abspath $(CMCC_S1_KEY_DIR))/public:/cmcc-s1-upgrade.pub:ro"
+override BOARD := cmcc-mini-s1i
 endif
-
-ifneq ($(BOARD),cmcc-s1)
-$(error No Buildroot configuration for $(BOARD))
+ifneq ($(words $(BOARD)),1)
+$(error Specify one BOARD or use firmware-all / release-all)
 endif
+ifeq ($(filter $(BOARDS),$(BOARD)),)
+$(error Unknown BOARD=$(BOARD); choose $(BOARDS))
+endif
+BOARD_ID := $(if $(filter cmcc-mini-s1i,$(BOARD)),mini-s1,$(BOARD))
+OUTPUT := $(OUT_BASE)/$(BOARD)
+DOWNLOADS := $(CURDIR)/.cache/dl
+BUILDER := cmcc-speaker-buildroot:local
+KBUILDER := cmcc-speaker-kernel:local
+KERNEL_DOCKERFILE := kernel
+ROOTFS_PLATFORM := linux/arm64
+# Do not mount the entire checkout: it also holds upgrade keys and factory dumps.
+PROJECT_INPUTS := Config.in external.desc external.mk app boards configs package tools .cache/sources
+PROJECT_MOUNT = $(foreach input,$(PROJECT_INPUTS) $(BOARD_INPUTS),-v "$(CURDIR)/$(input):/project/$(input):ro")
+RTL_KERNEL_INPUTS := boards/common/kernel-profile.sh boards/common/install-rtl8723ds.sh \
+	boards/common/rtl8723ds-address.patch boards/common/cmcc-radio.c boards/common/cmcc-radio.h \
+	boards/common/rtl8723ds-overlay/lib/firmware/rtw88/rtw8723d_fw.bin tools/sources.lock
+include boards/$(BOARD_ID)/firmware.mk
 
-.PHONY: firmware sources rootfs kernel images upgrade rootfs-builder kernel-builder
-firmware: images
+VERSION_BASE := $(shell cat VERSION)
+FIRMWARE_VERSION ?= $(or $(BOARD_VERSION),$(if $(filter stable,$(PROFILE)),$(patsubst %-dev,%,$(VERSION_BASE)),$(VERSION_BASE)))
+export FIRMWARE_VERSION
+ifneq ($(shell printf '%s\n' '$(subst ','"'"',$(FIRMWARE_VERSION))' | LC_ALL=C grep -Ex '[a-zA-Z0-9][a-zA-Z0-9._+-]{0,63}' | wc -l | tr -d ' '),1)
+$(error Invalid FIRMWARE_VERSION)
+endif
+RELEASE_DIR := $(OUTPUT)/release/$(FIRMWARE_VERSION)
+TRANSITION_DIR := $(OUTPUT)/transition/$(FIRMWARE_VERSION)
+TRANSITION_PACKAGE := $(TRANSITION_DIR)/$(BOARD)-from-legacy.tar.gz
+LEGACY_KEY_DIR ?= $(CURDIR)/.cache/$(if $(filter cmcc-mini-s1i,$(BOARD)),cmcc-mini-s1,$(BOARD))-upgrade-key
+
+.PHONY: list-boards firmware-all release-all firmware images release web-upgrade verify-package
+.PHONY: kernel rootfs sources rootfs-builder kernel-builder defconfig transition transition-all transition-from-release
+list-boards:
+	@printf '%s\n' $(BOARDS)
+
+firmware-all release-all transition-all:
+	@set -e; for board in $(BOARDS); do $(MAKE) BOARD=$$board $(@:-all=); done
 
 sources:
-	./tools/fetch-sources.sh
+	./tools/fetch-sources.sh $(SOURCES)
+
+defconfig:
+	@sh tools/defconfig.sh "$(BOARD_ID)"
 
 rootfs-builder:
-	docker build --platform linux/arm64 -t $(BUILDER) -f tools/docker/buildroot.Dockerfile tools/docker
+	docker build --platform $(ROOTFS_PLATFORM) -t $(BUILDER) -f tools/docker/buildroot.Dockerfile tools/docker
 
 kernel-builder:
-	docker build --platform linux/arm64 -t $(KBUILDER) -f tools/docker/kernel.Dockerfile tools/docker
+	docker build --platform linux/arm64 -t $(KBUILDER) -f tools/docker/$(KERNEL_DOCKERFILE).Dockerfile tools/docker
 
 rootfs: sources rootfs-builder
-	mkdir -p "$(OUTPUT)" "$(DOWNLOADS)"
-	docker run --rm --platform linux/arm64 -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" \
-		-v "$(CURDIR):/project" -v cmcc-speaker-s1-arm64:/build -v "$(DOWNLOADS):/downloads" $(RECOVERY_KEY_MOUNT) \
-		$(BUILDER) /project/tools/build-rootfs.sh
+	mkdir -p "$(OUTPUT)/rootfs" "$(DOWNLOADS)"
+	docker run --rm --platform $(ROOTFS_PLATFORM) -e FORCE_UNSAFE_CONFIGURE=1 -e JOBS="$(JOBS)" -e PROFILE \
+		-e CMCC_KERNEL_DIR="/project/$(OUTPUT)/kernel" \
+		-e FIRMWARE_VERSION -e CMCC_ROOTFS_IMAGES="/project/$(OUTPUT)/rootfs" \
+		$(PROJECT_MOUNT) -v "$(CURDIR)/$(OUTPUT)/rootfs:/project/$(OUTPUT)/rootfs" \
+		$(if $(filter cmcc-sl1,$(BOARD)),-v "$(CURDIR)/$(OUTPUT)/kernel:/project/$(OUTPUT)/kernel:ro") \
+		-v $(BUILD_VOLUME):/build -v "$(DOWNLOADS):/downloads" \
+		$(BUILDER) /project/tools/build-rootfs.sh $(BOARD_ID)
 
-kernel: sources kernel-builder
-	mkdir -p "$(OUTPUT)"
-	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
-		-v "$(CURDIR):/project" $(KBUILDER) /project/boards/cmcc-s1/linux/build.sh
+firmware: images
 
-RADIO_OUTPUT := $(OUTPUT)/radio-ram
-RADIO_ROOTFS ?= $(OUTPUT)/rootfs/rootfs.cpio.xz
-.PHONY: radio-ram
-radio-ram: sources kernel-builder
-	test -s "$(RADIO_ROOTFS)"
-	mkdir -p "$(RADIO_OUTPUT)"
-	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
-		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(RADIO_OUTPUT):/diag" \
-		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh radio-ram
-	python3 boards/cmcc-s1/make-images.py "$(RADIO_OUTPUT)" --ram-rootfs "$(RADIO_ROOTFS)"
+verify-package:
+	cd app/webui && go run ./cmd/cmcc-upgrade $(VERIFY_COMMAND) "$(abspath $(WEB_PACKAGE))"
 
-DVFS_OUTPUT := $(OUTPUT)/dvfs-ram
-DVFS_MHZ ?= 1296
-DVFS_MV ?= 1050
-DVFS_MHU_CPU ?=
-.PHONY: dvfs-ram
-dvfs-ram: sources kernel-builder
-	test -n "$(STOCK_DIR)"
-	mkdir -p "$(DVFS_OUTPUT)"
-	python3 boards/cmcc-s1/dvfs/analyze.py "$(STOCK_DIR)/u-boot.bin.usb.tpl" "$(DVFS_OUTPUT)" --mhz "$(DVFS_MHZ)" --mv "$(DVFS_MV)"
-	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" \
-		-v "$(CURDIR):/project:ro" -v "$(CURDIR)/$(DVFS_OUTPUT):/diag" \
-		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh dvfs-ram
-	python3 boards/cmcc-s1/dvfs/pack.py "$(DVFS_OUTPUT)" $(if $(DVFS_MHU_CPU),--mhu-cpu "$(DVFS_MHU_CPU)")
+release: web-upgrade
+	$(MAKE) BOARD=$(BOARD) verify-package
+	mkdir -p "$(RELEASE_DIR)"
+	cp "$(WEB_PACKAGE)" "$(RELEASE_DIR)/"
+	cd "$(RELEASE_DIR)" && shasum -a 256 "$(notdir $(WEB_PACKAGE))" > SHA256SUMS
 
-images: rootfs kernel
-	python3 boards/$(BOARD)/make-images.py "$(OUTPUT)"
+# Only this host-side target uses an existing, already trusted legacy key.
+transition: release
+	$(MAKE) BOARD=$(BOARD) transition-from-release
 
-upgrade:
-	test -n "$(STOCK_DIR)" && test -n "$(AML_PACKER)"
-	python3 boards/$(BOARD)/make-images.py "$(OUTPUT)" --stock-dir "$(STOCK_DIR)"
-	docker run --rm --platform linux/amd64 --network none -v "$(AML_PACKER):/packer:ro" \
-		-v "$(CURDIR)/boards/$(BOARD)/aml-burn-linux-upgrade.conf:/image.cfg:ro" \
-		-v "$(CURDIR)/$(OUTPUT):/out" --entrypoint /bin/sh debian:trixie-slim -ec \
-		'/packer -r /image.cfg /out/payloads /out/CMCC-S1-buildroot-update.img && /packer -c /out/CMCC-S1-buildroot-update.img'
-	cd "$(OUTPUT)" && shasum -a 256 CMCC-S1-buildroot-update.img > SHA256SUMS
-
-RECOVERY_OUTPUT := $(OUTPUT)/recovery-upgrade
-
-.PHONY: recovery-key recovery-upgrade
-recovery-key:
-	test -n "$(CMCC_S1_KEY_DIR)"
-	cd app/webui && go run ./cmd/cmcc-s1-upgrade keygen "$(abspath $(CMCC_S1_KEY_DIR))"
-
-# Uses the kernel and the rootfs built with the matching CMCC_S1_KEY_DIR.
-recovery-upgrade:
-	test -n "$(CMCC_S1_KEY_DIR)" && test -n "$(STOCK_DIR)" && test -n "$(AML_PACKER)"
-	test -n "$(FIRMWARE_VERSION)" && test -n "$(KERNEL_RELEASE)"
-	mkdir -p "$(RECOVERY_OUTPUT)"
-	cd app/webui && go build -o "$(CURDIR)/$(RECOVERY_OUTPUT)/cmcc-s1-upgrade" ./cmd/cmcc-s1-upgrade
-	cd app/webui && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" \
-		-o "$(CURDIR)/$(RECOVERY_OUTPUT)/cmcc-s1-upgrade-arm64" ./cmd/cmcc-s1-upgrade
-	docker run --rm --platform linux/arm64 --network none -v "$(CURDIR):/project" \
-		-v cmcc-speaker-s1-arm64:/build $(RECOVERY_KEY_MOUNT) \
-		-v "$(CURDIR)/$(RECOVERY_OUTPUT)/cmcc-s1-upgrade-arm64:/build/cmcc-s1-upgrade:ro" \
-		$(BUILDER) /project/boards/$(BOARD)/recovery/make-initramfs.sh "/project/$(RECOVERY_OUTPUT)/recovery.cpio.gz"
-	python3 boards/$(BOARD)/recovery/make-images.py "$(OUTPUT)/kernel" "$(RECOVERY_OUTPUT)" "$(CMCC_S1_KEY_DIR)/public"
-	"$(RECOVERY_OUTPUT)/cmcc-s1-upgrade" pack "$(CMCC_S1_KEY_DIR)" "$(FIRMWARE_VERSION)" "$(KERNEL_RELEASE)" \
-		"$(OUTPUT)/rootfs/rootfs.ubifs" "$(RECOVERY_OUTPUT)/boot.img" "$(RECOVERY_OUTPUT)/CMCC-S1-web-upgrade.tar.gz"
-	mkdir -p "$(RECOVERY_OUTPUT)/payloads"
-	cp "$(OUTPUT)/rootfs/rootfs.ubi" "$(RECOVERY_OUTPUT)/payloads/system.ubi"
-	cp "$(RECOVERY_OUTPUT)/boot.img" "$(RECOVERY_OUTPUT)/linux.dtb" "$(RECOVERY_OUTPUT)/recovery.img" \
-		boards/$(BOARD)/platform.conf "$(RECOVERY_OUTPUT)/payloads/"
-	cp "$(STOCK_DIR)/u-boot.bin.usb.bl2" "$(STOCK_DIR)/u-boot.bin.usb.tpl" "$(STOCK_DIR)/boot-multidtb.img" \
-		"$(RECOVERY_OUTPUT)/payloads/"
-	docker run --rm --platform linux/amd64 --network none -v "$(abspath $(AML_PACKER)):/packer:ro" \
-		-v "$(CURDIR)/boards/$(BOARD)/recovery/aml-burn.conf:/image.cfg:ro" \
-		-v "$(CURDIR)/$(RECOVERY_OUTPUT):/out" --entrypoint /bin/sh debian:trixie-slim -ec \
-		'/packer -r /image.cfg /out/payloads /out/CMCC-S1-recovery-install.img && /packer -c /out/CMCC-S1-recovery-install.img'
-	cd "$(RECOVERY_OUTPUT)" && shasum -a 256 CMCC-S1-recovery-install.img CMCC-S1-web-upgrade.tar.gz > SHA256SUMS
-endif
+transition-from-release:
+	cd "$(RELEASE_DIR)" && shasum -a 256 -c SHA256SUMS
+	mkdir -p "$(TRANSITION_DIR)"
+	cd app/webui && go run ./cmd/cmcc-transition "$(BOARD)" "$(FIRMWARE_VERSION)" "$(abspath $(LEGACY_KEY_DIR))" \
+		"$(abspath $(RELEASE_DIR))/$(notdir $(WEB_PACKAGE))" "$(abspath $(TRANSITION_PACKAGE))"
+	cd "$(TRANSITION_DIR)" && shasum -a 256 "$(notdir $(TRANSITION_PACKAGE))" > SHA256SUMS

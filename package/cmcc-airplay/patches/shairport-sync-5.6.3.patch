@@ -1,10 +1,10 @@
-SL1 AirPlay receiver build, Shairport Sync 5.6.3
+CMCC Smart Speaker AirPlay receiver, Shairport Sync 5.6.3
 
-Apply with patch -p1 in the upstream source directory. Copy
-firmware/airplay/sl1-airplay-volume.h and firmware/voice/sl1-volume.h
-into that directory before compiling. The SL1 receiver uses
+Apply with patch -p1 in the upstream source directory. The Buildroot
+package installs cmcc-airplay-volume.h, cmcc-volume.h and
+cmcc-cast-focus.h before compiling. All three boards use
 general.ignore_volume_control with media_speaker applying the shared
-0–100 gain curve. The optional sl1_factory profile is for other outputs.
+0–100 gain curve. The optional cmcc_factory profile is for other outputs.
 
 --- a/common.h
 +++ b/common.h
@@ -12,7 +12,7 @@ general.ignore_volume_control with media_speaker applying the shared
    VCP_standard = 0,
    VCP_flat,
    VCP_dasl_tapered,
-+  VCP_sl1_factory,
++  VCP_cmcc_factory,
  } volume_control_profile_type;
  
  typedef enum {
@@ -22,12 +22,12 @@ general.ignore_volume_control with media_speaker applying the shared
            config.volume_control_profile = VCP_flat;
          else if (strcasecmp(str, "dasl_tapered") == 0)
            config.volume_control_profile = VCP_dasl_tapered;
-+        else if (strcasecmp(str, "sl1_factory") == 0)
-+          config.volume_control_profile = VCP_sl1_factory;
++        else if (strcasecmp(str, "cmcc_factory") == 0)
++          config.volume_control_profile = VCP_cmcc_factory;
          else
            die("Invalid volume_control_profile choice \"%s\". It should be \"standard\" (default), "
 -              "\"dasl_tapered\", or \"flat\"",
-+              "\"dasl_tapered\", \"flat\", or \"sl1_factory\"",
++              "\"dasl_tapered\", \"flat\", or \"cmcc_factory\"",
                str);
        }
  
@@ -38,8 +38,8 @@ general.ignore_volume_control with media_speaker applying the shared
      shairport_sync_set_interpolation(SHAIRPORT_SYNC(shairportSyncSkeleton), "Soxr");
    }
 -  if (config.volume_control_profile == VCP_standard)
-+  if (config.volume_control_profile == VCP_sl1_factory)
-+    shairport_sync_set_volume_control_profile(SHAIRPORT_SYNC(shairportSyncSkeleton), "sl1_factory");
++  if (config.volume_control_profile == VCP_cmcc_factory)
++    shairport_sync_set_volume_control_profile(SHAIRPORT_SYNC(shairportSyncSkeleton), "cmcc_factory");
 +  else if (config.volume_control_profile == VCP_standard)
      shairport_sync_set_volume_control_profile(SHAIRPORT_SYNC(shairportSyncSkeleton), "Standard");
    else if (config.volume_control_profile == VCP_dasl_tapered)
@@ -50,7 +50,7 @@ general.ignore_volume_control with media_speaker applying the shared
  #include "common.h"
  #include "mdns/mdns.h"
  #include "player.h"
-+#include "sl1-airplay-volume.h"
++#include "cmcc-airplay-volume.h"
  #include "rtp.h"
  #include "rtsp.h"
  
@@ -60,7 +60,7 @@ general.ignore_volume_control with media_speaker applying the shared
  
 -  if (airplay_volume == -144.0) {
 +  if (airplay_volume == -144.0 ||
-+      (config.volume_control_profile == VCP_sl1_factory && !(airplay_volume > -30.0 && airplay_volume <= 0.0))) {
++      (config.volume_control_profile == VCP_cmcc_factory && !(airplay_volume > -30.0 && airplay_volume <= 0.0))) {
      // only mute if you're not ignoring the volume control
      if (config.ignore_volume_control == 0) {
        if ((config.output->mute) && (config.output->mute(1) == 0))
@@ -69,8 +69,8 @@ general.ignore_volume_control with media_speaker applying the shared
      if (config.ignore_volume_control == 0) {
  
 -      if (config.volume_control_profile == VCP_standard)
-+      if (config.volume_control_profile == VCP_sl1_factory)
-+        scaled_attenuation = sl1_factory_attenuation(airplay_volume, max_db, min_db);
++      if (config.volume_control_profile == VCP_cmcc_factory)
++        scaled_attenuation = cmcc_factory_attenuation(airplay_volume, max_db, min_db);
 +      else if (config.volume_control_profile == VCP_standard)
          scaled_attenuation = vol2attn(airplay_volume, max_db, min_db); // no cancellation points
        else if (config.volume_control_profile == VCP_flat)

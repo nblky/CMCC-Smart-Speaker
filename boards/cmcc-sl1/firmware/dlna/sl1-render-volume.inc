@@ -30,7 +30,7 @@ static void apply_panel_level(int level, int mute) {
 
 static int panel_volume_command(const char *cmd) {
 	struct sockaddr_un local = {.sun_family = AF_UNIX};
-	struct sockaddr_un remote = {.sun_family = AF_UNIX, .sun_path = "/run/sl1-media-volume.sock"};
+	struct sockaddr_un remote = {.sun_family = AF_UNIX, .sun_path = "/run/cmcc-media-volume.sock"};
 	int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 	if (fd < 0) return -1;
 	int rc = -1;

@@ -1,5 +1,5 @@
-export CMCC_MODEL=MINI-S1
-export CMCC_RELEASE_FILE=/run/cmcc-mini-s1-data/cmcc-mini-s1/update/installed
+export CMCC_MODEL="CMCC-MINI S1I"
+export CMCC_RELEASE_FILE=/etc/cmcc-release
 export CMCC_USB_IP=192.168.78.1
 export CMCC_USB_PEER=192.168.78.2
 export CMCC_WEB_ADDR="0.0.0.0:80"

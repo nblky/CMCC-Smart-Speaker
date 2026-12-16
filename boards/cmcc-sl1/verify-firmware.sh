@@ -2,9 +2,9 @@
 # Exercise the release SquashFS through the UBI block device on simulated NAND.
 set -eu
 board=$(cd "$(dirname "$0")" && pwd)
-out=$(cd "$board/../../out/cmcc-sl1" && pwd)
-kernel=${1:-$out/nandsim-Image}
-test -s "$kernel" || { echo "Missing test kernel: $kernel" >&2; exit 1; }
+out=$(cd "${1:-$board/../../out/cmcc-sl1}" && pwd)
+kernel=${2:-$out/nandsim-Image}
+test -f "$kernel" && test -s "$kernel" || { echo "Missing test kernel: $kernel" >&2; exit 1; }
 for image in BOOTIMG2.itb ROOTFS2.ubi SHA256SUMS; do
     test -s "$out/firmware/$image" || { echo "Missing $image; run make firmware BOARD=cmcc-sl1" >&2; exit 1; }
 done
@@ -52,12 +52,16 @@ chroot /rootfs /bin/sh -exc '
     export PATH=/usr/sbin:/usr/bin:/sbin:/bin
     . /etc/default/cmcc-web
     test "$CMCC_MODEL" = CMCC-SL1
-    mkdir -p /run/sl1-radio-nvram /run/sl1-config
+    test "$(/sbin/sysctl -n kernel.osrelease)" = "$(uname -r)"
+    test "$(/sbin/sysctl -n kernel.version)" = "$(uname -v)"
+    mkdir -p /run/sl1-radio-nvram /run/cmcc-config
     # Fixture for the six-byte Gen2 WLAN address, also usable before wlan0 appears.
     printf "\000\000\000\000\002\021\042\063\252\274" >/run/sl1-radio-nvram/WIFI
-    test "$(/opt/sl1-web/default-receiver-name)" = SL1-Souds-AABC
-    touch /run/sl1-settings-ready
-    echo "{\"operation\":false,\"startup\":true}" >/run/sl1-config/sounds.json
+    test "$(/opt/cmcc-web/default-receiver-name)" = SL1-Speaker-AABC
+    test "$(/opt/cmcc-web/default-receiver-name airplay)" = SL1-AirPlay-AABC
+    test "$(/opt/cmcc-web/default-receiver-name dlna)" = SL1-DLNA-AABC
+    touch /run/cmcc-settings-ready
+    echo "{\"operation\":false,\"startup\":true}" >/run/cmcc-config/sounds.json
     /usr/bin/cmcc-web load-sounds
     test -e /run/cmcc-operation-sounds-off
     test ! -e /run/cmcc-startup-chime-off

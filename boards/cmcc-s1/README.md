@@ -12,20 +12,13 @@ Amlogic A113X（Meson AXG），256 MiB RAM、256 MiB NAND。板上有 RTL8723DS�
 python3 tools/import-factory-wake.py /path/to/s1-rootfs
 ```
 
-**仅在首次建立自己的签名密钥时执行下一条命令。** 已安装的系统与 Recovery 通过公钥识别可用的升级包。换机构建时先恢复原密钥目录中的 `private` 和 `public`，再继续构建。
+普通构建与新版 Recovery 均不需要升级密钥。旧版项目系统须先安装[过渡包并通过 USB 更新 Recovery](../../docs/transition.md)，原厂系统按本页首刷。
+
+只制作网页包和校验清单时执行 `make BOARD=cmcc-s1 release`。内核版本自动从 `kernel.release` 读取。下面是额外构建 USB 安装包的示例，`FIRMWARE_VERSION` 可省略以使用项目统一版本。
 
 ```sh
-make BOARD=cmcc-s1 recovery-key CMCC_S1_KEY_DIR=.cache/cmcc-s1-upgrade-key
-```
-
-每次发布先构建包含公钥的根文件系统和内核，再打包。示例使用当前内核版本，`FIRMWARE_VERSION` 按本次发布填写。
-
-```sh
-make -j2 BOARD=cmcc-s1 JOBS=8 rootfs kernel \
-  CMCC_S1_KEY_DIR=.cache/cmcc-s1-upgrade-key
-make BOARD=cmcc-s1 recovery-upgrade \
-  CMCC_S1_KEY_DIR=.cache/cmcc-s1-upgrade-key \
-  FIRMWARE_VERSION=7.3.8-local.1 KERNEL_RELEASE=7.3.8 \
+make -j2 BOARD=cmcc-s1 JOBS=8 recovery-upgrade \
+  FIRMWARE_VERSION=2026.12.1-dev \
   STOCK_DIR=/path/to/stock-boot-components \
   AML_PACKER=/path/to/aml_image_v2_packer_new
 (cd out/cmcc-s1/recovery-upgrade && shasum -a 256 -c SHA256SUMS)
@@ -36,14 +29,14 @@ make BOARD=cmcc-s1 recovery-upgrade \
 | 文件 | 用途 |
 | --- | --- |
 | `CMCC-S1-recovery-install.img` | USB Burning Tool 首刷，包含配套的 Recovery 和设备树 |
-| `CMCC-S1-web-upgrade.tar.gz` | `#system` 网页升级，包含签名清单、内核启动镜像和 UBIFS 根卷 |
+| `CMCC-S1-web-upgrade.tar.gz` | `#system` 网页升级，包含清单、SHA-256、内核启动镜像和 UBIFS 根卷 |
 | `recovery-ram-test.img` | 从内存启动测试 Recovery，只读检查 `data` 中暂存的升级包 |
 
 ## 安装与升级
 
 1. **首刷**。先备份本机分区，使用 USB Burning Tool 加载 `CMCC-S1-recovery-install.img`。选择按分区写入，关闭全盘擦除，保留本机 `data`。安装会替换原厂 Recovery。写入项为 `_aml_dtb`、`boot`、`system` 和 `recovery`。[烧录清单](recovery/aml-burn.conf)
-2. **确认启动**。正常上电后打开[系统页](http://192.168.78.1/#system)，检查版本、持久化存储和升级状态。Wi-Fi、配对和面板设置保存在 `data` 的 `cmcc-s1-settings` 目录。数据卷挂载失败时，设置暂存在 RAM。
-3. **后续更新**。上传同一密钥签名的 `CMCC-S1-web-upgrade.tar.gz`。校验型号和版本后确认安装，保持供电。系统将包暂存到 `data`，通过 `misc` 请求 U-Boot 启动 Recovery。Recovery 复验 Ed25519 签名和 SHA-256，依次写入 `system` 的 `rootfs` 卷与 `boot`，读回校验成功后清除升级请求。
+2. **确认启动**。正常上电后打开[系统页](http://192.168.78.1/#system)，检查版本、持久化存储和升级状态。Wi-Fi、配对和面板设置保存在 `data` 的 `cmcc-settings-v2` 目录。数据卷挂载失败时，设置暂存在 RAM。
+3. **后续更新**。上传可信的 `CMCC-S1-web-upgrade.tar.gz`。校验型号和版本后确认安装，保持供电。系统将包暂存到 `data`，通过 `misc` 请求 U-Boot 启动 Recovery。Recovery 复验确认 ID、型号、镜像布局和 SHA-256，依次写入 `system` 的 `rootfs` 卷与 `boot`，读回校验成功后清除升级请求。
 
 网页升级的写入范围是 `system` 和 `boot`。更新独立 Recovery 或 `_aml_dtb` 需要对应的 USB 安装包。BL301 调频实验涉及引导组件，相关代码位于 [bootloader/bl301](bootloader/bl301/) 和 [dvfs](dvfs/)。
 
@@ -58,3 +51,14 @@ make BOARD=cmcc-s1 recovery-upgrade \
 - 扬声器以 48 kHz 播放。NTP8810 驱动在准备播放时写入原厂 50 条 EQ 系数，十段用户 EQ 在 PCM 层处理。选择「原厂」会让用户层直通。蓝牙串口配置为 2 Mbaud、RTS/CTS。[内核构建脚本](linux/build.sh)
 - `#sound` 的主音量为 0–100，触摸音量键按 12 档调节，橘色灯珠数量对应档位。短按电话键唤醒，长按 6 秒配网。长按播放／暂停键 3.5 秒切换蓝牙。短按麦克风键静音，长按 8 秒恢复出厂设置。[按键定义](../../app/webui/speaker_keys.go) · [提示音来源](rootfs-overlay/usr/share/cmcc-s1/sounds/sources.json)
 - 麦克风以 16 kHz 采集，播放参考来自 TDM-C 回采。`#voice` 的房间扫频用于测量声学响应，方向校准用于绑定四个拾音孔。按上、右、下、左逐一测量，播放／暂停一侧为 0°。结果存入 `acoustics.json`。[声学处理](../../app/webui/internal/acoustics/)
+
+### 支持 1488 MHz 引导的首刷包
+
+先生成同版 `release`，再运行下列命令。`STOCK_DIR`、`AML_PACKER` 同上，`S1_TPL_BACKUP` 指向已验证硬件版本的完整 8 MiB 逻辑 TPL 备份。
+
+```sh
+python3 boards/cmcc-s1/dvfs/check-tpl.py "$S1_TPL_BACKUP"
+make BOARD=cmcc-s1 first-install-from-release STOCK_DIR="$STOCK_DIR" AML_PACKER="$AML_PACKER" S1_TPL_BACKUP="$S1_TPL_BACKUP"
+```
+
+`first-install/<版本>/CMCC-S1-First-Install-1488.img` 比常规首刷额外写 `tpl`。BL301 提供最高 1488 MHz，`S37cmcc-s1-diagnostics` 将正常系统的 `scaling_max_freq` 限制到 1200000 kHz。这个限制在系统启动过程中生效。`CMCC-S1-TPL-1200-rollback.img` 只恢复匹配版本的 1200 MHz TPL。两份镜像均只适用于已验证的 BL2、FIP 和分区表组合。已发现另一版原厂 BL33，核对不符时请停止。已有系统通过普通 Web 更新不会改写 TPL。

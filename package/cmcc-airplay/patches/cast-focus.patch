@@ -4,7 +4,7 @@
  
    // other stuff...
    pthread_t *player_thread;
-+  int sl1_cast_lease; // descriptor + 1, protected by player_create_delete_mutex
++  int cmcc_cast_lease; // descriptor + 1, protected by player_create_delete_mutex
    abuf_t audio_buffer[BUFFER_FRAMES];
    unsigned int frames_per_packet, input_num_channels, input_bit_depth, input_effective_bit_depth,
        input_rate;
@@ -12,8 +12,8 @@
 +++ b/player.c
 @@ -94,4 +94,5 @@
  #include "player.h"
- #include "sl1-airplay-volume.h"
-+#include "sl1-cast-focus.h"
+ #include "cmcc-airplay-volume.h"
++#include "cmcc-cast-focus.h"
  #include "rtp.h"
  #include "rtsp.h"
 @@ -5496,6 +5497,19 @@
@@ -24,9 +24,9 @@
 +  int previous_cancel_state;
 +  pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &previous_cancel_state);
 +  pthread_mutex_lock(&conn->player_create_delete_mutex);
-+  if (conn->sl1_cast_lease == 0)
-+    conn->sl1_cast_lease = sl1_cast_take(SL1_AIRPLAY) + 1;
-+  int acquired = conn->sl1_cast_lease != 0;
++  if (conn->cmcc_cast_lease == 0)
++    conn->cmcc_cast_lease = cmcc_cast_take(CMCC_AIRPLAY) + 1;
++  int acquired = conn->cmcc_cast_lease != 0;
 +  pthread_mutex_unlock(&conn->player_create_delete_mutex);
 +  pthread_setcancelstate(previous_cancel_state, NULL);
 +  if (!acquired) {
@@ -41,9 +41,9 @@
      response = -1; // already deleted or never created...
    }
 +  // player_thread_cleanup_handler has closed ALSA before join returns.
-+  if (conn->sl1_cast_lease != 0) {
-+    close(conn->sl1_cast_lease - 1);
-+    conn->sl1_cast_lease = 0;
++  if (conn->cmcc_cast_lease != 0) {
++    close(conn->cmcc_cast_lease - 1);
++    conn->cmcc_cast_lease = 0;
 +  }
    pthread_cleanup_pop(1); // release the player_create_delete_mutex
    if (response == 0) {    // if the thread was just stopped and deleted...
@@ -54,7 +54,7 @@
  // play_lock_r get_play_lock(rtsp_conn_info *conn, int allow_session_interruption);
  // this will release the play lock only if the conn has it or if the conn is NULL
  
-+void sl1_check_cast_focus(void);
++void cmcc_check_cast_focus(void);
  void stop_play(); // stop and drop a playing connection
  
  extern rtsp_conn_info *principal_conn;
@@ -64,7 +64,7 @@
  #include "player.h"
  #include "rtp.h"
  #include "rtsp.h"
-+#include "sl1-cast-focus.h"
++#include "cmcc-cast-focus.h"
  
  #ifdef CONFIG_METADATA
  #include "metadata/core.h"
@@ -74,12 +74,12 @@
  // If a conn has play lock, kill the connection completely.
 +
 +// Close just the superseded RTSP session. The listener and mDNS stay up.
-+void sl1_check_cast_focus(void) {
++void cmcc_check_cast_focus(void) {
 +  if (pthread_rwlock_tryrdlock(&principal_conn_lock) != 0)
 +    return;
 +  rtsp_conn_info *conn = principal_conn;
 +  if (conn && pthread_mutex_trylock(&conn->player_create_delete_mutex) == 0) {
-+    if (conn->sl1_cast_lease && !sl1_cast_wanted(conn->sl1_cast_lease - 1, SL1_AIRPLAY))
++    if (conn->cmcc_cast_lease && !cmcc_cast_wanted(conn->cmcc_cast_lease - 1, CMCC_AIRPLAY))
 +      shutdown(conn->fd, SHUT_RDWR);
 +    pthread_mutex_unlock(&conn->player_create_delete_mutex);
 +  }
@@ -93,7 +93,7 @@
            conn->connection_number, get_category_string(conn->airplay_stream_category));
  
 -    if (conn->player_thread) {
-+    if (conn->player_thread || conn->sl1_cast_lease) {
++    if (conn->player_thread || conn->cmcc_cast_lease) {
        debug(4, "player stop in rtsp_conversation_thread_cleanup_function");
        player_stop(conn); // this nulls the player_thread and cancels the threads...
        activity_monitor_signify_activity(0); // inactive, and should be after command_stop()
@@ -105,7 +105,7 @@
  
 +static gboolean check_cast_focus(gpointer unused) {
 +  (void)unused;
-+  sl1_check_cast_focus();
++  cmcc_check_cast_focus();
 +  return G_SOURCE_CONTINUE;
 +}
 +

@@ -12,8 +12,8 @@ running() {
 case "${1:-}" in
     start)
         running && exit 0
-        [ -f /run/sl1-settings-ready ] || exit 1
-        dir=/run/sl1-config/dropbear
+        [ -f /run/cmcc-settings-ready ] || exit 1
+        dir=/run/cmcc-config/dropbear
         mkdir -p "$dir"
         key=$dir/host_ed25519
         if [ ! -s "$key" ]; then

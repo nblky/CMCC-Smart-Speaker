@@ -3,8 +3,8 @@
 # The panel handles local tracks. Send each remaining press to one sender.
 ap=org.gnome.ShairportSync
 ap_path=/org/gnome/ShairportSync
-last_bt=/run/sl1-play-key-bt
-last_ap=/run/sl1-play-key-airplay
+last_bt=/run/cmcc-play-key-bt
+last_ap=/run/cmcc-play-key-airplay
 
 call() {
     dbus-send --system --print-reply --reply-timeout=800 --dest="$1" "$2" "$3" 2>/dev/null
@@ -52,7 +52,7 @@ if [ "$ap_state" = Playing ]; then airplay Pause; exit $?; fi
 # BlueZ publishes MediaControl1 on the device and points Player to the selected AVRCP player.
 devices=$(call org.bluez / org.freedesktop.DBus.ObjectManager.GetManagedObjects |
     sed -n 's|.*object path "\(/org/bluez/hci[0-9]*/dev_[0-9A-F_]*\)"$|\1|p' | sort -u)
-focus=$(cat /run/sl1-bt/focus 2>/dev/null)
+focus=$(cat /run/cmcc-bt/focus 2>/dev/null)
 if [ -n "$focus" ] && [ "$(property org.bluez "$focus" org.bluez.Device1 Connected)" = true ]; then
     devices=$focus
 fi

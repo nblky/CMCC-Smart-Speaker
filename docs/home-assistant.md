@@ -3,10 +3,10 @@
 ## 连接音箱
 
 1. 在手机上用 Improv via BLE 或热点完成[无线配网](../README.md)。手机与音箱连入同一局域网后，打开音箱管理页的 `#home`。
-2. CMCC-S1 和 CMCC-SL1 通过 `linux-voice-assistant-cpp` 运行语音与音乐服务。启用 ESPHome 后，在 Home Assistant 的「设置 → 设备与服务」中添加发现的语音卫星，或手动填写 Wi-Fi IP 和端口 `6053`。选择 Assist 流水线后，用「和苗和苗」测试。
+2. CMCC-S1 和 CMCC-SL1 通过 `linux-voice-assistant-cpp` 运行语音与音乐服务。从 2026.12.2-dev 起，ESPHome 和 Sendspin 初始均关闭，未开启时不监听各自的 TCP 端口。新版升级保留已有开关状态。启用 ESPHome 后，在 Home Assistant 的「设置 → 设备与服务」中添加发现的语音卫星，或手动填写 Wi-Fi IP 和端口 `6053`。选择 Assist 流水线后，用「和苗和苗」测试。
 3. 启用 Sendspin 后，Music Assistant 的 Sendspin 提供方可通过 `_sendspin._tcp` 发现播放器，端口为 `8928`。HA 首选项和播放器身份保存在本机持久设置目录的 `ha/` 下。
 
-MINI-S1 的默认配置提供 Improv via BLE 配网和本地「小度小度」唤醒。MIPS32 下的 ESPHome 与 Sendspin 只做过单独的内存版握手实验。[MINI-S1 验证记录](../boards/mini-s1/README.md)
+CMCC-MINI S1I 的默认配置提供 Improv via BLE 配网和本地「小度小度」唤醒。MIPS32 下的 ESPHome 与 Sendspin 只做过单独的内存版握手实验。[CMCC-MINI S1I 验证记录](../boards/mini-s1/README.md)
 
 ## 协议与诊断
 
@@ -35,7 +35,9 @@ python3 tools/test-esphome-runtime.py cmcc-s1 /path/to/cmcc-s1/linux-voice-assis
 python3 tools/test-esphome-runtime.py cmcc-sl1 /path/to/cmcc-sl1/linux-voice-assistant-cpp
 ```
 
-CMCC-S1 和 CMCC-SL1 只使用原厂「和苗 和苗」（`hemiaohemiao`）。公共补丁 `0027` 至 `0029` 清理旧模型选择，忽略 HA 的替换和清空请求，隐藏无效的三个灵敏度调节项。原厂 ARM32 检测程序不可用时不加载替代词。MINI-S1 仍使用「小度小度」。
+运行时测试从对应的 Buildroot 卷读取动态库，请在该板构建结束后逐板运行。测试进程提前退出时，容器会把语音日志末尾输出到标准错误。2026-12-16 的一次并行联测中，S1 的状态刷新超时，SL1 在播放播报时发生段错误；两板随后各自连续四次单独运行通过。原因尚未确定，发布前仍需在实机上反复验证播放、播报切换和状态推送。
+
+CMCC-S1 和 CMCC-SL1 只使用原厂「和苗 和苗」（`hemiaohemiao`）。公共补丁 `0027` 至 `0029` 清理旧模型选择，忽略 HA 的替换和清空请求，隐藏无效的三个灵敏度调节项。原厂 ARM32 检测程序不可用时不加载替代词。CMCC-MINI S1I 仍使用「小度小度」。
 
 ## 家庭语音（S1、SL1，实验功能）
 
@@ -48,7 +50,7 @@ CMCC-S1 和 CMCC-SL1 只使用原厂「和苗 和苗」（`hemiaohemiao`）。�
 
 采用固定唤醒词的分段频谱、基频和频谱变化模板，不是通用说话人神经网络。额外的 1.6 秒本机循环缓冲仅用于录入、有模板的识别或多机评分，常规声纹流程不保存原始音频。相似嗓音、混响、音乐和设备差异均可能造成误识或拒识。合成信号测试不能代表真人准确率。
 
-**同一家庭多机协同（默认关闭）**：先为协调机保留一个固定的局域网 IPv4。在可信管理机用 `openssl rand -hex 32` 生成家庭独用密钥。每台音箱的持久设置目录 `/run/sl1-config/voice-group.json` 配置相同 `coordinator` 和 `key`，文件设为 0600，只有协调机将 `leader` 置为 `true`。首次设置后重启各台音箱，放行组内 TCP 16054。以下地址和密钥是占位示例，不可直接使用：
+**同一家庭多机协同（默认关闭）**：先为协调机保留一个固定的局域网 IPv4。在可信管理机用 `openssl rand -hex 32` 生成家庭独用密钥。每台音箱的持久设置目录 `/run/cmcc-config/voice-group.json` 配置相同 `coordinator` 和 `key`，文件设为 0600，只有协调机将 `leader` 置为 `true`。首次设置后重启各台音箱，放行组内 TCP 16054。以下地址和密钥是占位示例，不可直接使用：
 
 ```json
 {"coordinator":"192.168.1.20","leader":false,"key":"替换为同一家庭的64位随机十六进制密钥"}
@@ -63,7 +65,7 @@ CMCC-S1 和 CMCC-SL1 只使用原厂「和苗 和苗」（`hemiaohemiao`）。�
 - 播报或处理中再喊「和苗 和苗」中断旧轮次，新唤醒不继承上下文。同一台仍有 1 秒防重复保护。默认按 HA 要求追问，可选「自动追问 8 秒」；每次新唤醒最多额外自动追问 3 次，8 秒指等待开口而非限制语句长度。可调追问前延时，静音取消收音。
 - 「耳语模式」默认正常。自动轻声按 HA 标记的有效语音段估算音量，远场低音量也可能触发；始终轻声可手动指定。仅降低当前 HA 回复流增益到 25% 并调暗说话灯效，不改变主音量，不合成专门的耳语音色。
 - 「本地快速断句」默认关闭；收到 HA 的语音起点后，检测到至少 240 ms 人声及随后约 640 ms 低能量时提前结束输入。没收到起点时交给 HA。长停顿可能提前断句。
-- 「房间声学校准」会播放扫频并保存测量结果，请先暂停音乐。独立「环形夜灯」在待机时使用暖色，服从灯光总开关、亮度和静音提示；SL1 只有单颗 RGB 灯。语音计时器和广播走 HA Assist。OTA 仍使用各型号原有 `#system` 签名升级流程，不是 HA 内一键刷写。
+- 「房间声学校准」会播放扫频并保存测量结果，请先暂停音乐。独立「环形夜灯」在待机时使用暖色，服从灯光总开关、亮度和静音提示；SL1 只有单颗 RGB 灯。语音计时器和广播走 HA Assist。OTA 使用音箱 `#system` 页的机型与完整性校验流程，不是 HA 内一键刷写。[旧版过渡](transition.md)后需重新配置集成。
 
 运行带家庭组服务的离线联测（在 `app/webui` 中执行，语音程序路径替换为对应板型）：
 

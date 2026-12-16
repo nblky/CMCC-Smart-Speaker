@@ -4,7 +4,7 @@
  	replace_var(CONTROL_VAR_VOLUME_DB, db_volume);
  }
  
-+void sl1_sync_volume(void);
++void cmcc_sync_volume(void);
 +
  static int cmd_obtain_variable(struct action_event *event,
  			       control_variable_t varnum,
@@ -14,7 +14,7 @@
  		 __FUNCTION__, paramname, instance);
  
 +	if (varnum == CONTROL_VAR_VOLUME || varnum == CONTROL_VAR_VOLUME_DB || varnum == CONTROL_VAR_MUTE)
-+		sl1_sync_volume();
++		cmcc_sync_volume();
  	upnp_append_variable(event, varnum, paramname);
  	return 0;
  }
@@ -50,7 +50,7 @@
  			replace_var(TRANSPORT_VAR_ABS_TIME_POS, tbuf);
  		}
  		service_unlock();
--		if (active) sl1_sync_volume();
+-		if (active) cmcc_sync_volume();
  	}
  	return NULL;  // not reached.
  }

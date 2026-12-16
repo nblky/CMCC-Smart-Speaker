@@ -65,7 +65,7 @@ elif [ -n "$rootfs" ]; then
 		firmware_root=/work/firmware-root
 		"$board/../install-rootfs.sh" "$firmware_root"
 		install -D -m 0644 \
-			/project/boards/cmcc-s1/rootfs-overlay/lib/firmware/rtw88/rtw8723d_fw.bin \
+			/project/boards/common/rtl8723ds-overlay/lib/firmware/rtw88/rtw8723d_fw.bin \
 			"$firmware_root/lib/firmware/rtw88/rtw8723d_fw.bin"
 		sed -i '/^CONFIG_EXTRA_FIRMWARE=/d; /^CONFIG_EXTRA_FIRMWARE_DIR=/d' "$config"
 		# SPI-NAND status polls sleep for microseconds. Keep them off the 100 Hz tick.
@@ -135,11 +135,14 @@ printf '\nobj-$(CONFIG_INPUT_MINIS1_TOUCH) += minis1-touch.o\n' >> drivers/input
 cat >> drivers/input/Kconfig <<'KCONFIG'
 
 config INPUT_MINIS1_TOUCH
-	bool "DuerOS MINI-S1 touch keys"
+	bool "CMCC-MINI S1I touch keys"
 	depends on INPUT && I2C && GPIOLIB
 	select REGMAP_I2C
 KCONFIG
 KCONFIG_ALLCONFIG="$config" make allnoconfig
+case "$description" in
+	NAND|RAM) sh /project/boards/common/kernel-profile.sh ;;
+esac
 for option in BLK_DEV_INITRD INGENIC_CGU_X1830 INGENIC_IRQ INGENIC_SYSOST PINCTRL_INGENIC \
 	MIPS_RAW_APPENDED_DTB PHY_INGENIC_USB USB_DWC2_PERIPHERAL \
 	SPI_MEM MTD_OF_PARTS MTD_SPI_NAND MTD_UBI UBIFS_FS UBIFS_FS_LZO UBIFS_FS_ZLIB \
@@ -153,21 +156,21 @@ make -j "$jobs" vmlinuz.bin "ingenic/$dtb.dtb"
 
 boot=arch/mips/boot
 cat "$boot/vmlinuz.bin" "$boot/dts/ingenic/$dtb.dtb" > "/work/$image.bin"
-name="MINI-S1 $(make -s kernelrelease) $description"
+name="MINI-S1I $(make -s kernelrelease) $description"
 if [ "$description" = Recovery ]; then name=$3; fi
 mkimage -A mips -O linux -T kernel -C none -a 0x81f00000 -e 0x81f00000 \
 	-n "$name" -d "/work/$image.bin" "/work/$image.uImage"
 if [ "$description" = NAND ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((8 * 1024 * 1024)) ]; then
-	echo "MINI-S1 kernel exceeds its 8 MiB NAND partition" >&2
+	echo "CMCC-MINI S1I kernel exceeds its 8 MiB NAND partition" >&2
 	exit 1
 fi
 if [ "$description" = Recovery ] && [ "$(wc -c < "/work/$image.uImage")" -gt $((16 * 1024 * 1024)) ]; then
-	echo "MINI-S1 recovery exceeds its 16 MiB NAND partition" >&2
+	echo "CMCC-MINI S1I recovery exceeds its 16 MiB NAND partition" >&2
 	exit 1
 fi
 if [ "$description" = Installer ] && [ "$(wc -c < "/work/$image.bin")" -gt $((16 * 1024 * 1024)) ]; then
-	echo "MINI-S1 installer exceeds the BootROM RAM image limit" >&2
+	echo "CMCC-MINI S1I installer exceeds the BootROM RAM image limit" >&2
 	exit 1
 fi
 install -m 644 "/work/$image.uImage" "/work/$image.bin" \
-	"$boot/dts/ingenic/$dtb.dtb" .config /out/
+	"$boot/dts/ingenic/$dtb.dtb" .config include/config/kernel.release /out/

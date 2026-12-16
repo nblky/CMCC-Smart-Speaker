@@ -52,9 +52,9 @@ if [ -n "${SL1_VOICE_OVERLAY:-}" ]; then
     cp -a "$SL1_VOICE_OVERLAY/opt/sl1-voice" opt/
 fi
 if [ -n "${SL1_WEB_OVERLAY:-}" ]; then
-    test -x "$SL1_WEB_OVERLAY/opt/sl1-web/sl1-web"
+    test -x "$SL1_WEB_OVERLAY/opt/cmcc-web/sl1-web"
     mkdir -p opt
-    cp -a "$SL1_WEB_OVERLAY/opt/sl1-web" opt/
+    cp -a "$SL1_WEB_OVERLAY/opt/cmcc-web" opt/
     if [ -n "${SL1_WIFI_TOOLS:-}" ]; then tar -xzf "$SL1_WIFI_TOOLS"; fi
     if [ -n "${SL1_BLUEZ_TOOLS:-}" ]; then tar -xzf "$SL1_BLUEZ_TOOLS" ./usr; fi
     if [ -n "${SL1_BT_NAME_FILE:-}" ]; then
@@ -62,7 +62,7 @@ if [ -n "${SL1_WEB_OVERLAY:-}" ]; then
         install -m 644 "$SL1_BT_NAME_FILE" etc/sl1/bluetooth-name
     fi
     if [ -x opt/sl1-web/busybox-extras ] && [ ! -e usr/sbin/udhcpd ]; then
-        ln -s /opt/sl1-web/busybox-extras usr/sbin/udhcpd
+        ln -s /opt/cmcc-web/busybox-extras usr/sbin/udhcpd
     fi
 fi
 if [ -n "${SL1_A2DP_TOOLS:-}" ]; then tar -xzf "$SL1_A2DP_TOOLS"; fi

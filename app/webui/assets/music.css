@@ -8,8 +8,6 @@
 #music-browser input { width:100%; min-width:0; }
 #music-browser .field { margin-bottom:12px; min-width:0; }
 #music-browser .credentials { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
-#music-qr { text-align:center; margin:16px auto; }
-#music-qr img { display:block; margin:0 auto 10px; width:184px; max-width:100%; background:white; padding:8px; border-radius:8px; image-rendering:pixelated; }
 #music-results { max-height: min(56vh,620px); overflow:auto; overscroll-behavior:contain; }
 #music-results .stack { min-width:0; flex:1; }
 #music-results li.current .name, #music-results li.current .ib { color:var(--accent); }

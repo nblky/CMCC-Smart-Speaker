@@ -14,13 +14,13 @@ docker run --rm --platform linux/arm64 -v "$src:/src:ro" -v "$here:/board:ro" -v
     cp /sl1-cast-focus.h src/
     cp /board/sl1-render-volume.inc /sl1-volume.h src/
     sh autogen.sh
-    LIBS=-lasound ./configure --prefix=/opt/sl1-dlna
+    LIBS=-lasound ./configure --prefix=/opt/cmcc-dlna
     make -j8
     make install
     dst=/out
     mkdir -p "$dst/bin" "$dst/lib" "$dst/plugins" "$dst/share"
     install -m755 src/gmediarender "$dst/bin/"
-    cp -R /opt/sl1-dlna/share/gmediarender "$dst/share/"
+    cp -R /opt/cmcc-dlna/share/gmediarender "$dst/share/"
     plugins=/usr/lib/gstreamer-1.0
     for plugin in coreelements playback typefindfunctions audioconvert audioresample volume alsa autodetect audioparsers icydemux id3demux wavparse flac mpg123 soup; do
         test -f "$plugins/libgst$plugin.so" || { echo "Missing GST plugin $plugin"; exit 1; }

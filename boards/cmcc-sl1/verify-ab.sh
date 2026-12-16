@@ -2,9 +2,19 @@
 # Run the release web service and both upload requests against disposable NAND.
 set -eu
 board=$(cd "$(dirname "$0")" && pwd)
-out=$(cd "$board/../../out/cmcc-sl1" && pwd)
+out=$(cd "${1:-$board/../../out/cmcc-sl1}" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+root_image="$out/firmware/ROOTFS2.ubi"
+package="$out/firmware/CMCC-SL1-ab-update.tar.gz"
+mode=release
+if [ "$#" -eq 3 ]; then
+    root_image=$2
+    package=$3
+    mode=transition
+fi
+test -s "$root_image" && test -s "$package"
+printf '%s\n' "$mode" >"$tmp/mode"
 cat > "$tmp/init" <<'GUEST'
 #!/bin/busybox sh
 set -eu
@@ -13,6 +23,9 @@ export PATH=/sbin:/bin
 trap 'poweroff -f' EXIT
 mount -t devtmpfs none /dev
 mount -t proc none /proc
+test "$(cat /proc/sys/kernel/osrelease)" = "$(uname -r)"
+test "$(cat /proc/sys/kernel/version)" = "$(uname -v)"
+kernel="Linux $(uname -r) $(uname -v)"
 mount -t sysfs none /sys
 ip link set lo up
 # nandsim exposes real partition offsets and sizes. Give these virtual partitions
@@ -63,20 +76,60 @@ ln -s /bin/true /rootfs/sbin/reboot
 # Exercise the release settings mount on a separate disposable UBI volume.
 ubiattach /dev/ubi_ctrl -m 8 -d 1 -O 2048
 chroot /rootfs /usr/sbin/ubimkvol /dev/ubi1 -n 0 -N useradata -m
-mkdir -p /rootfs/run/sl1-web
+mkdir -p /rootfs/run/cmcc-web
+if [ "$(cat /mode)" = transition ]; then
+    test -s /rootfs/etc/cmcc-sl1-upgrade.pub
+    chroot /rootfs /usr/sbin/prepare-settings
+    test -f /rootfs/run/cmcc-settings-ready
+else
+test ! -e /rootfs/etc/cmcc-sl1-upgrade.pub
+base=/rootfs/mnt/sl1-userdata
+mount -t ubifs ubi1:useradata "$base"
+mkdir -p "$base/cmcc-sl1-settings/bluetooth"
+touch "$base/cmcc-sl1-settings/wpa.conf" "$base/cmcc-sl1-settings/bluetooth/old-bond"
+umount "$base"
 chroot /rootfs /usr/sbin/prepare-settings
-test -f /rootfs/run/sl1-settings-ready
+test -f /rootfs/run/cmcc-settings-ready
+test ! -e /rootfs/run/cmcc-config/wpa.conf
+test ! -e /rootfs/var/lib/bluetooth/old-bond
+test -f "$base/cmcc-sl1-settings/wpa.conf"
+touch /rootfs/run/cmcc-config/new-setting
+# Make sure snapshots survive a real unmount, not just a restart of cmcc-web.
+diag() { chroot /rootfs /usr/sbin/cmcc-diagnostics "$1"; }
+diag save
+diag check-boot
+umount /rootfs/var/lib/bluetooth
+umount /rootfs/run/cmcc-config
+umount /rootfs/mnt/sl1-userdata
+rm /rootfs/run/cmcc-settings-ready
+if diag save; then exit 1; fi
+chroot /rootfs /usr/sbin/prepare-settings
+test -f /rootfs/run/cmcc-config/new-setting
+diag export >/tmp/report
+grep -Fq "$kernel" /tmp/report
+grep -Fq '[diagnostic.txt]' /tmp/report
+if [ "$(cat /rootfs/etc/cmcc-profile)" = dev ]; then
+    grep -Fq '[boot-fault.txt]' /tmp/report
+    grep -Fq 'web service not running' /tmp/report
+else
+    test ! -e /rootfs/run/cmcc-config/boot-fault.txt
+fi
 # Verify a settings-only reset on this disposable USRDATA volume.
 base=/rootfs/mnt/sl1-userdata
-touch "$base/factory-record" /rootfs/run/sl1-config/old-setting
-printf 'pending\n' >"$base/.cmcc-sl1-factory-reset"
+touch "$base/factory-record" /rootfs/run/cmcc-config/old-setting
+printf 'pending\n' >"$base/.cmcc-settings-v2-reset"
 umount /rootfs/var/lib/bluetooth
-umount /rootfs/run/sl1-config
+umount /rootfs/run/cmcc-config
 umount "$base"
 chroot /rootfs /usr/sbin/prepare-settings
 test -f "$base/factory-record"
-test ! -e "$base/.cmcc-sl1-factory-reset"
-test ! -e /rootfs/run/sl1-config/old-setting
+test ! -e "$base/.cmcc-settings-v2-reset"
+test -f "$base/cmcc-sl1-settings/bluetooth/old-bond"
+test ! -e /rootfs/run/cmcc-config/new-setting
+test ! -e /rootfs/run/cmcc-config/old-setting
+test ! -e /rootfs/run/cmcc-config/diagnostic.txt
+test ! -e /rootfs/run/cmcc-config/boot-fault.txt
+fi
 
 start_web() {
 chroot /rootfs /bin/sh -c '
@@ -89,10 +142,11 @@ web=$!
 start_web
 for i in $(seq 1 30); do wget -qO /tmp/status http://127.0.0.1/api/firmware-status && break; sleep .2; done
 cat /tmp/status
+grep -Fq "\"kernel\":\"$kernel\"" /tmp/status
 grep -q '"installReady":true' /tmp/status
 upload() {
     {
-        printf 'POST /api/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nX-SL1-Request: 1\r\nContent-Type: application/octet-stream\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' "$2" "$(wc -c < "$1")"
+        printf 'POST /api/%s HTTP/1.1\r\nHost: 127.0.0.1\r\nX-CMCC-Request: 1\r\nContent-Type: application/octet-stream\r\nContent-Length: %s\r\nConnection: close\r\n\r\n' "$2" "$(wc -c < "$1")"
         cat "$1"
     } | nc 127.0.0.1 80 >/tmp/result
     cat /tmp/result
@@ -110,7 +164,7 @@ base=$(sha256sum "/dev/mtd${active}ro" "/dev/mtd${slot}ro")
 upload /tmp/update.tar.gz firmware-stage
 id=$(sed -n 's/.*"id":"\([a-f0-9]*\)".*/\1/p' /tmp/result)
 test "${#id}" = 64
-# Interrupt the second transfer after a signed header and some root data.
+# Interrupt the second transfer after the manifest and some root data.
 head -c 196608 /tmp/update.tar.gz >/tmp/short
 if upload /tmp/short "firmware-install?id=$id"; then exit 1; fi
 test "$base" = "$(sha256sum "/dev/mtd${active}ro" "/dev/mtd${slot}ro")"
@@ -136,7 +190,7 @@ if [ "$slot" = 1 ]; then
     printf '\000\000\000\001' >/dt/chosen/cmcc,ab-trial
     : >/dev/watchdog0
     # First simulate an unavailable settings volume. It must never confirm.
-    mv /rootfs/run/sl1-settings-ready /rootfs/run/ready.saved
+    mv /rootfs/run/cmcc-settings-ready /rootfs/run/ready.saved
     start_web
     for i in $(seq 1 30); do wget -qO /tmp/status http://127.0.0.1/api/firmware-status && break; sleep .2; done
     grep -q '"settingsPersistent":false' /tmp/status
@@ -144,7 +198,7 @@ if [ "$slot" = 1 ]; then
     dd if=/dev/mtd4ro bs=2048 count=1 | cmp - /blank-page
     kill "$web"
     wait "$web" || :
-    mv /rootfs/run/ready.saved /rootfs/run/sl1-settings-ready
+    mv /rootfs/run/ready.saved /rootfs/run/cmcc-settings-ready
     start_web
     for i in $(seq 1 60); do [ "$(cat /dev/watchdog0)" = V ] && break; sleep .2; done
     test "$(cat /dev/watchdog0)" = V || { cat /rootfs/tmp/web.log; exit 1; }
@@ -155,8 +209,7 @@ fi
 echo SL1_AB_WEB_WRITE_VERIFIED
 GUEST
 chmod +x "$tmp/init"
-package="$out/firmware/CMCC-SL1-ab-update.tar.gz"
-echo "$(( $(wc -c < "$out/firmware/ROOTFS2.ubi") / 512 ))" >"$tmp/root-sectors"
+echo "$(( $(wc -c < "$root_image") / 512 ))" >"$tmp/root-sectors"
 echo "$(( $(wc -c < "$package") ))" >"$tmp/package-size"
 shasum -a 256 "$out/rootfs/rootfs.squashfs" | cut -d' ' -f1 >"$tmp/root-digest"
 for slot in 2 1; do
@@ -180,24 +233,25 @@ PY
         for tool in flash_erase nandwrite ubiattach ubiblock ubiformat ubimkvol; do
             cp "/usr/sbin/$tool" sbin/
         done
-        cp /out/init /out/slot /out/blank-page /out/root-sectors /out/package-size /out/root-digest /out/confirmed-a /out/confirmed-b /out/expected-accepted /out/expected-trial .
+        cp /out/init /out/mode /out/slot /out/blank-page /out/root-sectors /out/package-size /out/root-digest /out/confirmed-a /out/confirmed-b /out/expected-accepted /out/expected-trial .
         mknod dev/console c 5 1
         find . | cpio -o -H newc | gzip -1 > /out/init.gz'
-    python3 - "$out" "$tmp" "$slot" <<'PY'
+    python3 - "$out" "$tmp" "$slot" "$root_image" "$package" "$mode" <<'PY'
 import subprocess, sys
 from pathlib import Path
 out,tmp,slot=Path(sys.argv[1]),Path(sys.argv[2]),sys.argv[3]
 # 18 eraseblocks to BOOTIMG1, 46 to BOOTIMG2, 5 past BOOTIMG2
 # to private MISC records, 24 past the records to ROOTFS1.
-with (out/"firmware/ROOTFS2.ubi").open("rb") as root, (out/"firmware/CMCC-SL1-ab-update.tar.gz").open("rb") as pkg:
+with Path(sys.argv[4]).open("rb") as root, Path(sys.argv[5]).open("rb") as pkg:
     cmd=["qemu-system-aarch64","-M","virt","-cpu","cortex-a53","-m","512M","-nographic","-no-reboot","-nic","none","-monitor","none","-kernel",str(out/"nandsim-Image"),"-initrd",str(tmp/"init.gz"),"-append","console=ttyAMA0 rdinit=/init panic=-1 nandsim.parts=18,46,46,5,3,24,360,360,153 nandsim.id_bytes=0xec,0xf1,0x00,0x95,0x40"]
     for tag,fd in [("root",root.fileno()),("pkg",pkg.fileno())]:
         cmd+=["-drive",f"file=/dev/fd/{fd},if=none,format=raw,readonly=on,id={tag}","-device",f"virtio-blk-device,drive={tag}"]
     p=subprocess.run(cmd,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,pass_fds=(root.fileno(),pkg.fileno()),timeout=150)
 log=p.stdout.decode(errors="replace")
-(out/f"ab-from-{slot}.log").write_text(log)
+prefix = "ab" if sys.argv[6] == "release" else "ab-transition"
+(out/f"{prefix}-from-{slot}.log").write_text(log)
 if p.returncode or "SL1_AB_WEB_WRITE_VERIFIED" not in log.splitlines():
     sys.exit(log[-3200:])
-print("Verified signed SL1 web upgrade from slot",slot)
+print("Verified SL1", sys.argv[6], "web upgrade from slot", slot)
 PY
 done

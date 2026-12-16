@@ -37,7 +37,7 @@ start() (
 	set -e
 	[ -d /sys/kernel/config/usb_gadget ] || mount -t configfs configfs /sys/kernel/config
 	if [ ! -e /sys/class/udc/13500000.usb ]; then
-		echo "MINI-S1 USB controller is unavailable" >&2
+		echo "CMCC-MINI S1I USB controller is unavailable" >&2
 		exit 1
 	fi
 
@@ -50,7 +50,7 @@ start() (
 		echo 0x02 > bDeviceSubClass
 		echo 0x01 > bDeviceProtocol
 		mkdir -p strings/0x409 configs/c.1/strings/0x409 "functions/$network" functions/acm.GS0
-		echo "MINI-S1" > strings/0x409/product
+		echo "CMCC-MINI S1I" > strings/0x409/product
 		echo "Smart Speaker Buildroot" > strings/0x409/manufacturer
 		echo "USB Ethernet and console" > configs/c.1/strings/0x409/configuration
 		if [ ! -L "configs/c.1/$network" ] && suffix=$(usb_mac_suffix); then

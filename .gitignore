@@ -3,6 +3,7 @@
 /out/
 /backup/
 /backups/
+/factory-firmware/*/images/
 /boards/cmcc-sl1/work/
 /boards/cmcc-sl1/output/
 
@@ -23,6 +24,8 @@ hemiao-voice-v1.json
 /app/webui/webui
 /app/webui/cmcc-web
 /app/webui/cmcc-s1-upgrade
+/app/webui/cmcc-upgrade
+/app/webui/cmcc-transition
 *.test
 *.py[cod]
 .DS_Store

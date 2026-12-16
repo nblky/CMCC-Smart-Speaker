@@ -113,7 +113,7 @@ index 0000000..ba83c3c
 +    std::function<void(const std::string&, const std::string&)> report;
 +    ~Household() { if (fd_ >= 0) { close(fd_); unlink(client); } }
 +    void Open() {
-+        grouped_ = access("/run/sl1-config/voice-group.json", F_OK) == 0;
++        grouped_ = access("/run/cmcc-config/voice-group.json", F_OK) == 0;
 +        history_.resize(25600);
 +        fd_ = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
 +        if (fd_ < 0) return;

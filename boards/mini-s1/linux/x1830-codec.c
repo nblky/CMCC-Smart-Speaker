@@ -36,7 +36,7 @@ static const struct reg_sequence x1830_power_up[] = {
 	{ CODEC_GLOBAL, 3, 10000 },
 	/* The internal codec supplies I2S clocks with two 32-bit slots. */
 	{ CODEC_MODE, 0x3e },
-	{ CODEC_ADC_FORMAT, 0x93 }, /* Mono, left/right swap as wired on MINI-S1. */
+	{ CODEC_ADC_FORMAT, 0x93 }, /* Mono, left/right swap as wired on CMCC-MINI S1I. */
 	{ CODEC_DAC_FORMAT, 0x10 },
 	{ CODEC_DAC_SLOT, 0x0e },
 	{ CODEC_SAMPLE_RATE, 1 }, /* 48 kHz */

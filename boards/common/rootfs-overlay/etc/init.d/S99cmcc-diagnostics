@@ -1,0 +1,8 @@
+#!/bin/sh
+case "$1" in
+    start)
+        [ "$(cat /etc/cmcc-profile)" = dev ] || exit 0
+        (sleep 45; /usr/sbin/cmcc-diagnostics check-boot) </dev/null >/run/cmcc-diagnostics.log 2>&1 &
+        ;;
+esac
+exit 0

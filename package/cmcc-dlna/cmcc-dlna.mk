@@ -8,7 +8,7 @@ CMCC_DLNA_CONF_ENV = LIBS=-lasound
 
 define CMCC_DLNA_BOARD_PATCHES
 	$(APPLY_PATCHES) $(@D) $(CMCC_DLNA_PKGDIR)/patches
-	$(INSTALL) -m 0644 $(CMCC_DLNA_PKGDIR)/*.h $(CMCC_DLNA_PKGDIR)/sl1-render-volume.inc $(@D)/src/
+	$(INSTALL) -m 0644 $(CMCC_DLNA_PKGDIR)/*.h $(CMCC_DLNA_PKGDIR)/cmcc-render-volume.inc $(@D)/src/
 endef
 CMCC_DLNA_POST_PATCH_HOOKS += CMCC_DLNA_BOARD_PATCHES
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""在 macOS 或 Windows 上通过 Micro-USB 首次安装 CMCC MINI-S1 固件。"""
+"""在 macOS 或 Windows 上通过 Micro-USB 首次安装 CMCC-MINI S1I 固件。"""
 import argparse
 from contextlib import contextmanager
 from datetime import datetime
@@ -29,7 +29,7 @@ PARTS = {
     "system": ("system.ubifs", 74 << 20),
 }
 INSTALL_STAGES = {
-    "verify_package": "音箱正在验签并检查可写容量",
+    "verify_package": "音箱正在校验机型、镜像与可写容量",
     "check_recovery": "正在读取现有 Recovery",
     "write_recovery": "正在写入 Recovery",
     "verify_recovery": "正在校验 Recovery",
@@ -96,8 +96,8 @@ def request(path, *, body=None, headers=None, timeout=8, address=DEVICE, sent=No
 def installer_status(timeout=8):
     with request("/installer", headers=USB_HEADER, timeout=timeout) as response:
         status = json.load(response)
-    if status.get("model") != "MINI-S1" or status.get("protocol") != 1:
-        raise RuntimeError("USB 设备未运行配套的 MINI-S1 首刷环境")
+    if status.get("model") != "CMCC-MINI S1I" or status.get("protocol") != 2:
+        raise RuntimeError("USB 设备未运行配套的 CMCC-MINI S1I 首刷环境")
     return status
 
 
@@ -125,7 +125,7 @@ def wait_for_installer():
             if os.name == "nt":
                 adapter = "在设备管理器检查 USB NCM 网卡（硬件 ID 含 VID_1D6B&PID_0105）。"
             else:
-                adapter = "请在系统网络设置中检查 MINI-S1 的 USB 网卡。"
+                adapter = "请在系统网络设置中检查 CMCC-MINI S1I 的 USB 网卡。"
             detail = f"电脑未取得 USB 地址 {HOST}。{adapter} 可将该网卡 IPv4 手动设为 {HOST}，掩码 {mask}。"
         else:
             detail = f"电脑已持有 {HOST}，但 {DEVICE} 的 RAM 安装服务未响应。请确认 USB 网卡仍连接到当前电脑。"
@@ -136,7 +136,7 @@ def wait_for_installer():
 
 
 def boot_installer(progress):
-    print("请将 MINI-S1 完全断电，等待 5 秒，再用 Micro-USB 的 ID 接 GND 接法接回数据线并上电，进入 BootROM。", flush=True)
+    print("请将 CMCC-MINI S1I 完全断电，等待 5 秒，再用 Micro-USB 的 ID 接 GND 接法接回数据线并上电，进入 BootROM。", flush=True)
     print("如果设备已在 BootROM，保持供电和 USB 连接即可。", flush=True)
     if os.name == "nt":
         print("首次使用时，在 Zadig 中为 USB ID A108:C309 安装 WinUSB，再返回本窗口。", flush=True)
@@ -160,7 +160,7 @@ def check_bundle():
     sums = dict(
         reversed(line.split(maxsplit=1)) for line in (HERE / "SHA256SUMS").read_text().splitlines()
     )
-    payloads = ("ddr.bin", "entry.bin", "minis1-installer.bin", "firmware.tar.gz")
+    payloads = ("ddr.bin", "entry.bin", "minis1-installer.bin", "firmware.tar.gz", "MODE")
     for name in payloads:
         digest = hashlib.sha256()
         with (HERE / name).open("rb") as data:
@@ -168,6 +168,10 @@ def check_bundle():
                 digest.update(chunk)
         if digest.hexdigest() != sums.get(name):
             raise RuntimeError(f"{name} 校验失败，请重新解压刷机包")
+    mode = (HERE / "MODE").read_text().strip()
+    if mode not in ("install", "recovery-only"):
+        raise RuntimeError("无法识别安装模式，请重新解压刷机包")
+    return mode
 
 
 def dump_uboot(destination, status):
@@ -271,7 +275,7 @@ def backup(destination, progress, resume):
 
 
 def upload_chunks(data, length, progress):
-    label = "签名固件上传"
+    label = "固件上传"
     sent = 0
     progress.update(label, sent, length)
     for chunk in iter(lambda: data.read(1 << 16), b""):
@@ -289,7 +293,7 @@ def show_install_stages(sent, stop):
     while not sent.wait(0.2):
         if stop.is_set():
             return
-    print("等待音箱验签、写入并回读。请保持供电与 USB 连接。", flush=True)
+    print("等待音箱校验、写入并回读。请保持供电与 USB 连接。", flush=True)
     previous = None
     while not stop.is_set():
         try:
@@ -303,7 +307,7 @@ def show_install_stages(sent, stop):
         stop.wait(0.5)
 
 
-def install(package, checksums, progress):
+def install(package, checksums, progress, recovery_only):
     length = package.stat().st_size
     headers = {
         **USB_HEADER, **{f"X-Backup-{name}": sha for name, sha in checksums.items()},
@@ -314,7 +318,8 @@ def install(package, checksums, progress):
     monitor.start()
     try:
         with package.open("rb") as data:
-            with request("/install", body=upload_chunks(data, length, progress), headers=headers,
+            path = "/recovery-only" if recovery_only else "/install"
+            with request(path, body=upload_chunks(data, length, progress), headers=headers,
                          timeout=420, sent=sent) as response:
                 return response.read().decode().strip()
     finally:
@@ -350,6 +355,7 @@ def main():
     modes.add_argument("--verify-boot", action="store_true", help="在正常接法上电后验证 NAND 固件版本")
     modes.add_argument("--dump-uboot", type=Path, metavar="FILE", help="只读导出 U-Boot 到指定的新文件")
     modes.add_argument("--install-status", action="store_true", help="只读查询当前 RAM 刷机结果")
+    modes.add_argument("--recovery-only", action="store_true", help="核对已安装的过渡固件，仅更新 Recovery")
     parser.add_argument("--backup-dir", type=Path, help="将原机数据备份到指定的新目录")
     parser.add_argument("--address", type=ipaddress.IPv4Address, help="用音箱的 Wi-Fi IPv4 地址检查 NAND 启动")
     args = parser.parse_args()
@@ -368,10 +374,12 @@ def main():
         installed = upgrade.get("installedVersion")
         if installed and installed != version:
             raise RuntimeError(f"设备记录的版本为 {installed}，与首刷包 {version} 不同")
-        print(f"从 NAND 启动成功，网页升级已就绪。Linux {status['kernel']}。")
+        print(f"从 NAND 启动成功，网页升级已就绪。{status['kernel']}。")
         return
 
-    check_bundle()
+    recovery_only = check_bundle() == "recovery-only" or args.recovery_only
+    if recovery_only:
+        print("过渡模式：只更新 Recovery，要求设备已装入本次过渡包的系统和内核。", flush=True)
     progress = Progress()
     try:
         first = installer_status(timeout=2)
@@ -386,7 +394,7 @@ def main():
             print(f"设备 U-Boot SHA-256 {first['ubootSHA256']}，坏块 {first['ubootBadBlocks']}。", flush=True)
             print(f"可运行 {launcher} --dump-uboot mini-s1-uboot.bin 只读导出。", flush=True)
         raise RuntimeError(f"已连接 RAM 安装服务，设备预检失败。{first['preflightError']}\n本次尚未开始写入 NAND。")
-    print("已核对 MINI-S1 主板、原厂引导和 NAND 分区。", flush=True)
+    print("已核对 CMCC-MINI S1I 主板、原厂引导和 NAND 分区。", flush=True)
     if args.check:
         return
     if first["installed"]:
@@ -401,13 +409,14 @@ def main():
         progress.finish_line()
         raise RuntimeError(f"{error}\n备份未完成。本次尚未开始写入 NAND。") from error
     print(f"备份及校验清单已保存到 {destination}", flush=True)
-    approved = input(f"即将写入 {version} 的 kernel、system 和 Recovery。输入 FLASH 确认。 ")
-    if approved != "FLASH":
+    action, token = ("只更新 Recovery", "RECOVERY") if recovery_only else ("写入 kernel、system 和 Recovery", "FLASH")
+    approved = input(f"版本 {version}，即将{action}。输入 {token} 确认。 ")
+    if approved != token:
         print("已取消。")
         return
-    print("正在上传签名固件。请保持供电与 USB 连接。", flush=True)
+    print("正在上传固件。请保持供电与 USB 连接。", flush=True)
     try:
-        installed = install(HERE / "firmware.tar.gz", checksums, progress)
+        installed = install(HERE / "firmware.tar.gz", checksums, progress, recovery_only)
     except (OSError, http.client.HTTPException) as error:
         progress.finish_line()
         installed = check_interrupted_install(version, error)

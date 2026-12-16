@@ -4,11 +4,11 @@
 
 start_wifi() {
     [ -d /sys/class/net/wlan0 ] || return 0
-    [ ! -e /run/sl1-setup-ap/ready ] || return 0
-    mkdir -p /run/wpa_supplicant /run/sl1-web
-    profile=/run/sl1-web/wpa.conf
-    if [ -e /run/sl1-settings-ready ]; then
-        profile=/run/sl1-config/wpa.conf
+    [ ! -e /run/cmcc-setup-ap/ready ] || return 0
+    mkdir -p /run/wpa_supplicant /run/cmcc-web
+    profile=/run/cmcc-web/wpa.conf
+    if [ -e /run/cmcc-settings-ready ]; then
+        profile=/run/cmcc-config/wpa.conf
     fi
     if [ ! -f "$profile" ]; then
         (umask 077; printf '%s\n' 'ctrl_interface=/run/wpa_supplicant' > "$profile")
@@ -24,7 +24,7 @@ start_wifi() {
         wpa_supplicant -B -P /run/cmcc-wpa.pid -D nl80211 -i wlan0 -c "$profile" || return
     fi
     if grep -q '^network=' "$profile"; then
-        /opt/sl1-web/dhcp-client start
+        /opt/cmcc-web/dhcp-client start
     fi
 }
 
@@ -33,8 +33,8 @@ case "$1" in
         start_wifi
         ;;
     start)
-        name=$(/opt/sl1-web/default-receiver-name)
-        case "$name" in *-Souds-????) hostname "$name" ;; esac
+        name=$(/opt/cmcc-web/default-receiver-name)
+        case "$name" in *-Speaker-????) hostname "$name" ;; esac
         start-stop-daemon -S -q -b -m -p /run/cmcc-web.pid -x /usr/bin/cmcc-web -O /run/cmcc-web.log
         web_status=$?
         start_wifi || logger -t cmcc-web "Wi-Fi station startup failed"

@@ -20,11 +20,11 @@ import (
 const airplayBus = "org.gnome.ShairportSync"
 const remoteControl = airplayBus + ".RemoteControl"
 
-var s1ReceiverPlaying atomic.Bool
+var cmccReceiverPlaying atomic.Bool
 
 // Keep receiver queries off the light ring's render loop. Metadata and
 // position requests are only needed by the management page.
-func followS1ReceiverPlayback() {
+func followCMCCReceiverPlayback() {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
 	for range ticker.C {
@@ -42,7 +42,7 @@ func followS1ReceiverPlayback() {
 			player, _ := bluetoothPlayer(ctx, bus)
 			bluetooth = player.State == "playing"
 			if player.State == "ready" {
-				pcm, _ := s1BluetoothPlayback(ctx, bus, "")
+				pcm, _ := cmccBluetoothPlayback(ctx, bus, "")
 				bluetooth = pcm.running
 			}
 			airplay = <-playing
@@ -58,7 +58,7 @@ func followS1ReceiverPlayback() {
 			}
 			active = err == nil && json.Unmarshal(raw, &local) == nil && local.Track != "" && !local.Paused
 		}
-		s1ReceiverPlaying.Store(active)
+		cmccReceiverPlaying.Store(active)
 	}
 }
 
@@ -85,7 +85,7 @@ func airplayStatus(ctx context.Context, bus *dbus.Conn) receiver {
 	case "Playing", "Paused":
 		r.State = strings.ToLower(state)
 	case "Stopped":
-		if peer != "" && read("/run/sl1-play-key-airplay") == peer {
+		if peer != "" && read("/run/cmcc-play-key-airplay") == peer {
 			r.State = "paused"
 		}
 	}
@@ -243,7 +243,7 @@ func transportCall(action string) (transportReply, error) {
 }
 
 func dlnaStatus() receiver {
-	if !exists("/opt/sl1-dlna/service") {
+	if !exists("/opt/cmcc-dlna/service") {
 		return receiver{State: "absent"}
 	}
 	info, err := transportCall("GetTransportInfo")
@@ -316,9 +316,9 @@ func remotePlayback(name, action string) error {
 			return err
 		}
 		if action == "Play" || action == "Stop" {
-			os.Remove("/run/sl1-play-key-airplay")
+			os.Remove("/run/cmcc-play-key-airplay")
 		} else if id, ok := peer.Value().(string); action == "Pause" && ok && id != "" {
-			return os.WriteFile("/run/sl1-play-key-airplay", []byte(id), 0600)
+			return os.WriteFile("/run/cmcc-play-key-airplay", []byte(id), 0600)
 		}
 		return nil
 	case "bluetooth":
@@ -339,7 +339,7 @@ func microphoneStatus() string {
 	switch model {
 	case "CMCC-S1":
 		capture = "/proc/asound/CMCCS1/pcm1c/sub0/status"
-	case "MINI-S1":
+	case miniModel:
 		capture = "/proc/asound/card0/pcm1c/sub0/status"
 	default:
 		if !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0040") || !exists("/sys/bus/i2c/drivers/sl1-es7210/0-0043") {

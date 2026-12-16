@@ -1,5 +1,3 @@
-/* SPDX-License-Identifier: GPL-2.0-only; lidar-mainline b4632ac */
-
 /* The project page's design system (installer/site.css): its tokens, the cyan of the ring, eyebrows, cards with
    a soft gradient edge and icon tiles, glowing primary buttons, the dotted glow behind a page's head. The page
    polls every 2 s, so nothing large is blurred or animated: no backdrop-filter behind changing content, glows
@@ -314,18 +312,18 @@ h4 { font-size: .7rem; font-weight: 700; letter-spacing: .13em; text-transform: 
 /* overview: the speaker, then what is connected, then the sensors */
 .hero { display: flex; align-items: center; gap: 32px; }
 .hero-main { flex: 1; min-width: 0; }
-/* the featured card: the Echo from above with the diffused glow of its ring behind it, as in the project
+/* the featured card: the speaker from above with the diffused glow of its ring behind it, as in the project
    page's hero, and an edge a little brighter */
 .card.hero { padding: 22px 26px; box-shadow: var(--lift), 0 30px 70px -46px color-mix(in srgb, var(--glow) 70%, transparent);
   background: radial-gradient(200px 170px at 112px 50%, color-mix(in srgb, var(--glow) 22%, transparent), transparent 72%) padding-box,
     linear-gradient(180deg, color-mix(in srgb, var(--accent) 6%, var(--surface)), var(--surface) 160px) padding-box,
     linear-gradient(160deg, color-mix(in srgb, var(--accent) 45%, var(--line)), var(--line) 45%) border-box; }
 .ringsvg { display: block; width: 172px; flex: none; overflow: visible; }
-/* the Echo from above (echoTop): its LEDs, each a 30-degree arc of the ring, blurred into one band as by the
+/* the speaker from above (speakerTop): its LEDs, each a 30-degree arc of the ring, blurred into one band as by the
    diffuser, with a wider glow behind */
-.echo .leds { fill: none; stroke-width: 2.8; }
-.echo .halos { stroke-width: 6; }
-.ringsvg .echo use { transition: stroke .25s, opacity .25s; }
+.speaker-top .leds { fill: none; stroke-width: 2.8; }
+.speaker-top .halos { stroke-width: 6; }
+.ringsvg .speaker-top use { transition: stroke .25s, opacity .25s; }
 .volrow { display: flex; align-items: center; gap: 12px; }
 .volrow input { flex: 1; }
 .vol-pct { min-width: 3.1rem; text-align: right; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -336,7 +334,7 @@ h4 { font-size: .7rem; font-weight: 700; letter-spacing: .13em; text-transform: 
 .tile { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 1px solid var(--line);
   border-radius: 16px; background: linear-gradient(180deg, color-mix(in srgb, var(--accent) 3%, var(--surface)), var(--surface));
   color: inherit; text-decoration: none; min-width: 0; box-shadow: var(--lift); transition: border-color .15s, transform .15s; }
-a.tile:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); transform: translateY(-1px); }
+a.tile:hover, #t-mic[aria-disabled="false"]:hover { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); transform: translateY(-1px); }
 .tile .i { width: 38px; height: 38px; padding: 9px; border-radius: 11px; background: var(--btn); color: var(--muted); }
 .tile.on .i { background: var(--accent-soft); color: var(--accent-ink);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent); }
@@ -509,13 +507,13 @@ form.join div { display: flex; flex-wrap: wrap; gap: 8px; }
 .kv + .rows, .rows + .kv { margin-top: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
 .rows + .kv { padding-top: 14px; }
 
-/* voice: the API key, the beams of the microphones, typing to the assistant */
+/* Microphone array */
 .keyrow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .keyrow input, .keyrow .pw { flex: 1 1 100%; }
 .sayrow { display: flex; gap: 8px; margin-bottom: 4px; }
 .sayrow input { flex: 1; }
 .left { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--accent-ink); }
-/* the twelve directions the microphones listen in, as tiles around the Echo, with the ring's glow behind; redrawn
+/* the twelve directions the microphones listen in, as tiles around the speaker, with the ring's glow behind; redrawn
    at every frame while Voice shows, so on a layer of its own: the card under it is not painted again */
 .beams { display: block; width: min(100%, 340px); margin: 2px auto 6px; overflow: visible; will-change: transform; }
 #vc-listen { background: radial-gradient(240px 220px at 50% 220px, color-mix(in srgb, var(--glow) 13%, transparent), transparent 72%) padding-box,
@@ -528,7 +526,7 @@ form.join div { display: flex; flex-wrap: wrap; gap: 8px; }
 .bt-beam { fill: none; stroke: var(--fg); stroke-opacity: .55; stroke-width: 1.2; stroke-linejoin: round; }
 .bt-voice { fill: var(--voice); }
 .bt-wedge { fill: url(#beam-wedge); }
-.beams .echo .leds { stroke: var(--led); }
+.beams .speaker-top .leds { stroke: var(--led); }
 .said { min-height: 1.5em; margin: 0 0 10px; text-align: center; color: var(--muted); font-size: .9rem; font-style: italic;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #vc-engines { display: grid; gap: 8px; margin-top: 12px; padding: 10px 12px; border-radius: 12px; background: var(--sunk);
@@ -611,16 +609,7 @@ body.setup #nav, body.setup #tabs, body.setup #pending { display: none; }
   background: var(--surface); }
 .wz-foot button { min-height: 40px; padding: 0 18px; border-radius: 11px; }
 #wz-why { flex: 1 1 6rem; min-width: 0; text-align: right; color: var(--muted); font-size: .8rem; line-height: 1.3; }
-/* the speech model: what is installed, its download with progress */
-.model { display: grid; gap: 8px; margin-top: 14px; padding: 12px 14px; border-radius: 14px; background: var(--sunk);
-  border: 1px solid var(--line); }
-.model .ch { margin: 0; }
-.model p { margin: 0; }
-.model .meter { margin: 2px 0; }
-.model .bar { margin: 2px 0 0; }
-.wz-step .model { margin: 0; }
-
-/* System, Backup and storage: updates, settings and data with their backup, the files and the image of Fire OS */
+/* Firmware and preference backup */
 #upd-card .callout, #data-card .callout { margin: 12px 0; }
 /* until ?update answers, or when it failed: one status line in place of the values */
 .load { display: none; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: .8rem; }
@@ -630,7 +619,7 @@ body.setup #nav, body.setup #tabs, body.setup #pending { display: none; }
 #data-what { display: none; }
 #data-card[data-status] > #data-what { display: block; }
 body:has(#data-card[data-status]) :is(#data-restore-need, #data-restore) { display: none; }
-#upd-card .check, #fireos-image-box .check { margin-top: 12px; }
+
 #upd-todo { margin-top: 14px; }
 /* across the page: the two values side by side */
 @media (min-width: 1160px) {
@@ -641,14 +630,11 @@ body:has(#data-card[data-status]) :is(#data-restore-need, #data-restore) { displ
   #th-card .kv dd { text-align: left; }
 }
 /* backup buttons are named by what they hold, which runs long in German: they wrap rather than overflow */
-:is(#backup-card, #fireos-card) .bar button { max-width: 100%; padding-block: 6px; white-space: normal; text-align: center; }
-@media (max-width: 560px) { :is(#backup-card, #fireos-card) .bar button { flex: 1 1 100%; justify-content: center; } }
+#backup-card .bar button { max-width: 100%; padding-block: 6px; white-space: normal; text-align: center; }
+@media (max-width: 560px) { #backup-card .bar button { flex: 1 1 100%; justify-content: center; } }
 #upd-run .meter { margin: 10px 0 4px; }
 #data-card .kv { margin-top: 12px; }
-#data-card, #fireos-card, #fireos-image-box { scroll-margin-top: 84px; }
-/* the files from Fire OS: a line per group; every file behind "Show the files" */
-#fireos-sum { margin-top: 12px; }
-#fireos-files .name { white-space: normal; overflow-wrap: anywhere; }
+
 
 @media (max-width: 899px) {
   body { display: block; }
@@ -666,6 +652,7 @@ body:has(#data-card[data-status]) :is(#data-restore-need, #data-restore) { displ
     border-left: 1px solid var(--line); border-top: 1px solid var(--line);
     transform: translateX(100%); visibility: hidden; transition: transform .22s ease, visibility 0s .22s; }
   body.menu .side-foot { transform: none; visibility: visible; transition: transform .22s ease; }
+  body:not(.menu):not(.setup) .side-foot { visibility: hidden; transition: none; }
   #side-ver { display: block; flex: 1 1 100%; padding: 0 10px; }
   /* in the setup there is no menu: they stay in the top bar */
   body.setup .brand { padding-right: 150px; }

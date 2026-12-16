@@ -36,8 +36,8 @@ case "$1" in
         mkdir -p /var /usr/share
         cp -a "$services/var/." /var/
         cp -a "$services/usr/share/." /usr/share/
-        mkdir -p /run/sl1-web
-        chmod 700 /run/sl1-web
+        mkdir -p /run/cmcc-web
+        chmod 700 /run/cmcc-web
         # Private recovery bundles may carry settings. Factory builds omit them.
         for path in sl1-web sl1-wpa.conf; do
             if [ -e "$services/run/$path" ]; then cp -a "$services/run/$path" /run/; fi

@@ -156,5 +156,5 @@ static struct platform_driver minis1_pwm_driver = {
 };
 module_platform_driver(minis1_pwm_driver);
 
-MODULE_DESCRIPTION("DuerOS MINI-S1 TCU PWM outputs");
+MODULE_DESCRIPTION("CMCC-MINI S1I TCU PWM outputs");
 MODULE_LICENSE("GPL");

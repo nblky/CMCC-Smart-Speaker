@@ -220,7 +220,7 @@ func (h *household) command(packet []byte) {
 		}
 		h.calibrating = true
 		h.send("calibration 正在测量，请保持安静")
-		go func() { err := calibrateS1Room(); h.completed <- voiceResult{key: "calibration", err: err} }()
+		go func() { err := calibrateCMCCRoom(); h.completed <- voiceResult{key: "calibration", err: err} }()
 	}
 }
 

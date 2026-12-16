@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const runtimeDir = "/run/sl1-web"
+const runtimeDir = "/run/cmcc-web"
 
 var configDir = runtimeDir
 var storageUnavailable bool
@@ -23,7 +23,7 @@ type loginConfig struct {
 // Replace the previous setting only after the new contents have reached storage.
 func saveSetting(name string, data []byte) error {
 	if storageUnavailable {
-		return errors.New("USRDATA settings unavailable")
+		return errors.New("persistent settings unavailable")
 	}
 	return saveSettingAt(configDir, name, data)
 }

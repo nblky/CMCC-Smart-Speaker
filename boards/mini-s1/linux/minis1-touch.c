@@ -112,7 +112,7 @@ static int minis1_touch_probe(struct i2c_client *client)
 	touch->input = devm_input_allocate_device(dev);
 	if (!touch->input)
 		return -ENOMEM;
-	touch->input->name = "MINI-S1 touch keys";
+	touch->input->name = "CMCC-MINI S1I touch keys";
 	touch->input->id.bustype = BUS_I2C;
 	for (i = 0; i < ARRAY_SIZE(minis1_keys); i++)
 		input_set_capability(touch->input, EV_KEY, minis1_keys[i]);
@@ -147,5 +147,5 @@ static struct i2c_driver minis1_touch_driver = {
 };
 module_i2c_driver(minis1_touch_driver);
 
-MODULE_DESCRIPTION("DuerOS MINI-S1 AW9163 capacitive keys");
+MODULE_DESCRIPTION("CMCC-MINI S1I AW9163 capacitive keys");
 MODULE_LICENSE("GPL");

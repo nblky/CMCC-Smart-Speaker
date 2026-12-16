@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
-"""Load the MINI-S1 diagnostic kernel through USB BootROM."""
+"""Load the CMCC-MINI S1I diagnostic kernel through USB BootROM."""
 import argparse
 from contextlib import contextmanager
 import ctypes as c
@@ -43,7 +43,7 @@ def assemble(source, llvm_bin, work):
 
 def build_stage1(stock, wrapper):
     if hashlib.sha256(stock).hexdigest() != STOCK_SHA256:
-        raise ValueError('Expected the verified MINI-S1 mtdblock0_uboot.img')
+        raise ValueError('Expected the verified CMCC-MINI S1I mtdblock0_uboot.img')
     flash_offset = 0x800
     stage = bytearray(stock[flash_offset:0x45a0])
     # Jump to the appended wrapper. The wrapper initializes the stock board
@@ -148,7 +148,7 @@ def connect():
         if not rom.device:
             if sys.platform == 'win32':
                 raise RuntimeError('请检查设备管理器中的 BootROM A108:C309，并用 Zadig 为它安装 WinUSB。')
-            raise RuntimeError('Attach the MINI-S1 in USB download mode (a108:c309)')
+            raise RuntimeError('Attach the CMCC-MINI S1I in USB download mode (a108:c309)')
         try:
             rom.check(lib.libusb_claim_interface(rom.device, 0), 'Claim BootROM USB interface')
             try:
@@ -219,7 +219,7 @@ def boot_image(stage, shim, kernel, progress=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('stock_backup', type=Path)
-    parser.add_argument('kernel', type=Path, help='Raw minis1-ram.bin from a MINI-S1 RAM image build')
+    parser.add_argument('kernel', type=Path, help='Raw minis1-ram.bin from a CMCC-MINI S1I RAM image build')
     parser.add_argument('--llvm-bin', type=Path, default=Path('/opt/homebrew/opt/llvm/bin'))
     args = parser.parse_args()
     kernel = args.kernel.read_bytes()

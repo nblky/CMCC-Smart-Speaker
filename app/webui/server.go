@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -13,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html/template"
 	"io"
 	"log"
 	"net"
@@ -30,7 +30,39 @@ import (
 //go:embed assets/*
 var assets embed.FS
 
-const musicDir = "/run/sl1-music"
+var dashboard = template.Must(template.ParseFS(assets, "assets/index.html"))
+
+func serveDashboard(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch r.URL.Path {
+	case "/favicon.ico":
+		w.WriteHeader(http.StatusNoContent)
+		return true
+	case "/", "/sl1":
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		if err := dashboard.Execute(w, map[string]string{"Model": model, "USB": usbAddress}); err != nil {
+			log.Print(err)
+		}
+		return true
+	case "/style.css", "/speaker-eq.css", "/overview-player.css", "/music.css":
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+	case "/app.js", "/theme.js", "/speaker.js", "/music.js", "/wifi-result.js":
+		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+	default:
+		return false
+	}
+	b, err := assets.ReadFile("assets" + r.URL.Path)
+	if err != nil {
+		http.NotFound(w, r)
+		return true
+	}
+	_, _ = w.Write(b)
+	return true
+}
+
+const musicDir = "/run/cmcc-music"
 const quota = 16 << 20
 
 var validID = regexp.MustCompile("^[a-f0-9]{32}$")
@@ -46,9 +78,11 @@ func boardValue(name, fallback string) string {
 	return fallback
 }
 
-var model = boardValue("CMCC_MODEL", "CMCC SL1")
-var usbAddress = boardValue("CMCC_USB_IP", "192.168.77.1")
-var usbPeer = boardValue("CMCC_USB_PEER", "192.168.77.2")
+const miniModel = "CMCC-MINI S1I"
+
+var model = os.Getenv("CMCC_MODEL")
+var usbAddress = os.Getenv("CMCC_USB_IP")
+var usbPeer = os.Getenv("CMCC_USB_PEER")
 var listenAddress = boardValue("CMCC_WEB_ADDR", "0.0.0.0:80")
 
 func randomID() string {
@@ -65,7 +99,7 @@ func command(seconds int, name string, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 func panel(cmd string) (json.RawMessage, error) {
-	local := &net.UnixAddr{Name: "/run/sl1-web/req-" + randomID(), Net: "unixgram"}
+	local := &net.UnixAddr{Name: "/run/cmcc-web/req-" + randomID(), Net: "unixgram"}
 	defer os.Remove(local.Name)
 	c, err := net.DialUnix("unixgram", local, &net.UnixAddr{Name: "/run/sl1-panel.sock", Net: "unixgram"})
 	if err != nil {
@@ -148,8 +182,22 @@ func sl1IndicatorRGB() [3]int {
 	return rgb
 }
 
+func firmwareVersion() string {
+	return read(boardValue("CMCC_RELEASE_FILE", "/etc/cmcc-release"))
+}
+
+func kernelRelease() string { return read("/proc/sys/kernel/osrelease") }
+
+func kernelDescription() string {
+	release := kernelRelease()
+	if release == "" {
+		return "Linux (osrelease unavailable)"
+	}
+	return strings.TrimSpace("Linux " + release + " " + read("/proc/sys/kernel/version"))
+}
+
 func state() map[string]any {
-	kernel := read("/proc/sys/kernel/osrelease")
+	kernel := kernelDescription()
 	usbIP := ""
 	if iface, err := net.InterfaceByName("usb0"); err == nil {
 		addrs, _ := iface.Addrs()
@@ -181,10 +229,10 @@ func state() map[string]any {
 	tracks, used := library()
 	mediaMu.Unlock()
 	var rgb []int
-	var audio *s1AudioState
+	var audio *cmccAudioState
 	var speakerEQ *s1SpeakerTuning
 	if usesSharedVolume() {
-		value, _ := s1Snapshot()
+		value, _ := cmccSnapshot()
 		audio = &value
 	}
 	if model == "CMCC-S1" {
@@ -207,15 +255,15 @@ func state() map[string]any {
 	}
 	aec := exists("/opt/sl1-voice/bin/sl1-aec")
 	calibrated := exists("/run/sl1-cal/front") && exists("/run/sl1-cal/right")
-	if model == "MINI-S1" {
-		s1Array.Lock()
-		aec = s1Array.referenceReady && time.Since(s1Array.last) < time.Second
-		calibrated = validS1Orientation(s1Array.profile.Orientation)
-		s1Array.Unlock()
+	if model == miniModel {
+		cmccArray.Lock()
+		aec = cmccArray.referenceReady && time.Since(cmccArray.last) < time.Second
+		calibrated = validCMCCOrientation(cmccArray.profile.Orientation)
+		cmccArray.Unlock()
 	}
-	return map[string]any{"model": model, "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
-		"setupAP": read(setupReady), "setupBLE": s1Improv.advertising.Load(), "music": currentMusic(),
-		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/sl1-bt/ready"),
+	return map[string]any{"model": model, "alarms": speakerClock.view(time.Now()), "version": firmwareVersion(), "release": "CMCC Speaker OS " + firmwareVersion(), "profile": read("/etc/cmcc-profile"), "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
+		"setupAP": read(setupReady), "setupBLE": cmccImprov.advertising.Load(), "music": currentMusic(),
+		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/cmcc-bt/ready"),
 		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": aec, "calibrated": calibrated,
 		"ringLights": ringLights, "songs": tracks, "used": used, "quota": quota, "settingsPersistent": configDir != runtimeDir, "ringRGB": rgb, "audio": audio, "speakerEQ": speakerEQ, "userEQ": currentUserEQ()}
 }
@@ -290,12 +338,18 @@ func usbClient(r *http.Request) bool {
 	peer, _, err := net.SplitHostPort(r.RemoteAddr)
 	return err == nil && addr.IP.Equal(net.ParseIP(usbAddress)) && peer == usbPeer
 }
+
+// Reports can include network and device identifiers. A password-free Web
+// session only grants report access over the dedicated USB management link.
+func reportAccess(r *http.Request) bool {
+	return session(r) && (usbClient(r) || loginSettings().Scope != "off")
+}
 func session(r *http.Request) bool {
 	cfg := loginSettings()
 	if cfg.Scope == "off" || (usbClient(r) && cfg.Scope == "wifi") {
 		return true
 	}
-	c, err := r.Cookie("sl1")
+	c, err := r.Cookie("cmcc")
 	if err != nil {
 		return false
 	}
@@ -334,7 +388,7 @@ func login(w http.ResponseWriter, password string) {
 	}
 	key := randomID()
 	sessions[key] = time.Now().Add(12 * time.Hour)
-	http.SetCookie(w, &http.Cookie{Name: "sl1", Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 43200})
+	http.SetCookie(w, &http.Cookie{Name: "cmcc", Value: key, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 43200})
 	reply(w, 200, true)
 }
 func scanWifi() ([]map[string]any, error) {
@@ -403,7 +457,7 @@ func scanWifi() ([]map[string]any, error) {
 }
 func serve(w http.ResponseWriter, r *http.Request) {
 	if sharedLightBoard() && setupClient(r) {
-		serveS1Provision(w, r)
+		serveCMCCProvision(w, r)
 		return
 	}
 	host := r.Host
@@ -415,7 +469,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 403, "use the device IP address")
 		return
 	}
-	if sharedSecurityBoard() && s1WebScope() == "usb" && !usbClient(r) {
+	if sharedSecurityBoard() && cmccWebScope() == "usb" && !usbClient(r) {
 		fail(w, 403, "Web access is limited to USB")
 		return
 	}
@@ -430,22 +484,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		serveSetupResult(w, r)
 		return
 	}
-	if serveLidar(w, r) {
-		return
-	}
-	routes := map[string]string{"/sl1": "index.html", "/lidar-sl1.js": "lidar-sl1.js", "/style.css": "style.css", "/app.js": "app.js", "/wifi-result.js": "wifi-result.js"}
-	if path, ok := routes[r.URL.Path]; ok && r.Method == "GET" {
-		t := map[string]string{"index.html": "text/html; charset=utf-8", "style.css": "text/css", "app.js": "application/javascript"}
-		if strings.HasSuffix(path, ".js") {
-			t[path] = "application/javascript"
-		}
-		w.Header().Set("Content-Type", t[path])
-		b, _ := assets.ReadFile("assets/" + path)
-		if model != "CMCC SL1" && path != "style.css" {
-			b = bytes.ReplaceAll(b, []byte("CMCC SL1"), []byte(model))
-			b = bytes.ReplaceAll(b, []byte("192.168.77.1"), []byte(usbAddress))
-		}
-		w.Write(b)
+	if serveDashboard(w, r) {
 		return
 	}
 	if !strings.HasPrefix(r.URL.Path, "/api/") {
@@ -464,14 +503,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		listen := "all"
 		manageLogin := session(r)
 		if sharedSecurityBoard() {
-			listen = s1WebScope()
+			listen = cmccWebScope()
 			manageLogin = manageLogin && !storageUnavailable && configDir != runtimeDir
 		}
-		reply(w, 200, map[string]any{"admin": session(r), "need_login": !bypass, "logged_in": session(r) && !bypass, "auth": scope, "auth_kind": kind, "done": true, "listen": listen, "manageLogin": manageLogin})
+		reply(w, 200, map[string]any{"reports": reportAccess(r), "admin": session(r), "need_login": !bypass, "logged_in": session(r) && !bypass, "auth": scope, "auth_kind": kind, "done": true, "listen": listen, "manageLogin": manageLogin})
 		return
 	}
 	if action == "security" && r.Method == "GET" && sharedSecurityBoard() {
-		s1Security(w, r)
+		cmccSecurity(w, r)
 		return
 	}
 	if action == "preview" && r.Method == "GET" && session(r) {
@@ -486,12 +525,12 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if action == "voice" && r.Method == "GET" && (sharedVoiceBoard() || model == "MINI-S1") {
+	if action == "voice" && r.Method == "GET" && (sharedVoiceBoard() || model == miniModel) {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
 		}
-		reply(w, 200, s1VoiceStatus())
+		reply(w, 200, cmccVoiceStatus())
 		return
 	}
 	if action == "integrations" && r.Method == "GET" && sharedVoiceBoard() {
@@ -499,7 +538,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, "login required")
 			return
 		}
-		reply(w, 200, s1Integrations())
+		reply(w, 200, cmccIntegrations())
 		return
 	}
 	if action == "sound-settings" && r.Method == "GET" && sharedSoundBoard() {
@@ -507,10 +546,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, "login required")
 			return
 		}
-		reply(w, 200, s1SoundPreferences())
+		reply(w, 200, cmccSoundPreferences())
 		return
 	}
-	if action == "firmware-status" && r.Method == "GET" && sharedLightBoard() {
+	if strings.HasPrefix(action, "firmware-") && !supportedModel() {
+		fail(w, 409, "unknown speaker model")
+		return
+	}
+	if action == "firmware-status" && r.Method == "GET" {
 		if !session(r) {
 			fail(w, 401, "login required")
 			return
@@ -518,9 +561,9 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		switch model {
 		case "CMCC-SL1":
 			reply(w, 200, sl1ABStatus())
-		case "MINI-S1":
+		case miniModel:
 			reply(w, 200, miniS1FirmwareStatus())
-		default:
+		case "CMCC-S1":
 			reply(w, 200, s1FirmwareStatus())
 		}
 		return
@@ -531,7 +574,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if action == "ring-settings" {
-			reply(w, 200, s1RingPreferences())
+			reply(w, 200, cmccRingPreferences())
 		} else {
 			reply(w, 200, speakerRingFrame())
 		}
@@ -549,7 +592,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 405, "POST required")
 		return
 	}
-	if r.Header.Get("X-SL1-Request") != "1" || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host) {
+	if r.Header.Get("X-CMCC-Request") != "1" || (r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+r.Host) {
 		fail(w, 403, "invalid origin")
 		return
 	}
@@ -557,12 +600,39 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 401, "login required")
 		return
 	}
+	if action == "alarms" {
+		serveAlarms(w, r)
+		return
+	}
+	if action == "diagnostics" || action == "diagnostics-save" {
+		if !reportAccess(r) {
+			fail(w, 403, "sign in with a Web password or connect via USB")
+			return
+		}
+		if !reportMu.TryLock() {
+			fail(w, 409, "diagnostics busy")
+			return
+		}
+		defer reportMu.Unlock()
+		if action == "diagnostics-save" {
+			if err := saveReport(manualReport, "manual"); err != nil {
+				fail(w, 409, err.Error())
+				return
+			}
+			reply(w, 200, true)
+			return
+		}
+		w.Header().Set("Content-Disposition", `attachment; filename="cmcc-diagnostics.txt"`)
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		_, _ = io.WriteString(w, exportReport())
+		return
+	}
 	if name, ok := strings.CutPrefix(action, "music/"); ok {
 		serveMusic(w, r, name)
 		return
 	}
 	if action == "security" && sharedSecurityBoard() {
-		s1Security(w, r)
+		cmccSecurity(w, r)
 		return
 	}
 	if model == "CMCC-SL1" && (action == "firmware-stage" || action == "firmware-install") {
@@ -570,15 +640,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action == "firmware-stage" {
-		if model == "MINI-S1" {
+		if model == miniModel {
 			verifyMiniS1Firmware(w, r)
 			return
 		}
-		s1StageSignedUpgrade(w, r)
+		s1StageUpgrade(w, r)
 		return
 	}
 	if action == "firmware-install" {
-		s1ConfirmUpgrade(w, r)
+		cmccConfirmUpgrade(w, r)
 		return
 	}
 	if action == "firmware-check" {
@@ -613,7 +683,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		login(w, in.Password)
 		return
 	case "logout":
-		c, _ := r.Cookie("sl1")
+		c, _ := r.Cookie("cmcc")
 		authMu.Lock()
 		if c != nil {
 			delete(sessions, c.Value)
@@ -656,14 +726,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		err = setLogin(cfg)
 	case "voice-calibrate", "voice-orient":
-		if !sharedVoiceBoard() && model != "MINI-S1" {
+		if !sharedVoiceBoard() && model != miniModel {
 			fail(w, 404, "microphone array is unavailable")
 			return
 		}
 		if action == "voice-calibrate" {
-			err = calibrateS1Room()
+			err = calibrateCMCCRoom()
 		} else if in.Value != nil {
-			err = calibrateS1Orientation(*in.Value)
+			err = calibrateCMCCOrientation(*in.Value)
 		} else {
 			err = errors.New("missing microphone position")
 		}
@@ -682,14 +752,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid sound setting")
 			return
 		}
-		err = setS1Sound(in.ID, *in.Value == 1)
-		result = s1SoundPreferences()
+		err = setCMCCSound(in.ID, *in.Value == 1)
+		result = cmccSoundPreferences()
 	case "reboot":
 		if !sharedVoiceBoard() {
 			fail(w, 404, "reboot unavailable")
 			return
 		}
-		queueS1Reboot()
+		queueCMCCReboot()
 		reply(w, 202, true)
 		return
 	case "volume", "volume-percent", "mic", "media-mute", "pause", "seek":
@@ -698,12 +768,12 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if (usesSharedVolume() && (action == "volume" || action == "volume-percent" || action == "media-mute")) ||
-			((model == "CMCC-S1" || model == "MINI-S1") && action == "mic") {
+			((model == "CMCC-S1" || model == miniModel) && action == "mic") {
 			if action == "mic" && *in.Value == 2 {
 				fail(w, 400, "expected 0 or 1")
 				return
 			}
-			err = changeS1Audio(action, *in.Value, nil)
+			err = changeCMCCAudio(action, *in.Value, nil)
 		} else if action == "volume-percent" {
 			result, err = panel(fmt.Sprintf("volume-percent %d", *in.Value))
 		} else {
@@ -724,13 +794,13 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 404, "light ring settings unavailable")
 			return
 		}
-		err = setS1RingSetting(in.ID, in.Name)
+		err = setCMCCRingSetting(in.ID, in.Name)
 	case "set-integration":
 		if !sharedVoiceBoard() {
 			fail(w, 404, "integration controls unavailable")
 			return
 		}
-		err = setS1Integration(in.ID, in.Value)
+		err = setCMCCIntegration(in.ID, in.Value)
 	case "play", "remove":
 		if !validID.MatchString(in.ID) {
 			fail(w, 400, "invalid track")
@@ -863,13 +933,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer radioMu.Unlock()
-		if sharedVoiceBoard() {
-			err = setS1BluetoothName(in.Name)
-			break
-		}
-		if _, err = command(4, "hciconfig", "hci0", "name", in.Name); err == nil {
-			err = os.WriteFile("/run/sl1-web/bt-name", []byte(in.Name), 0600)
-		}
+		err = setBluetoothName(in.Name)
 	case "wifi-provision":
 		if !sharedLightBoard() {
 			fail(w, 404, "provisioning unavailable")
@@ -886,7 +950,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 				fail(w, 409, "radio busy")
 				return
 			}
-			s1Provision.manual = true
+			cmccProvision.manual = true
 			// hostapd takes over wlan0, so acknowledge before dropping this connection.
 			acceptRadioChange(w, map[string]bool{"starting": true}, func() {
 				if err := openProvisioning(); err != nil {
@@ -905,7 +969,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 409, "radio busy")
 			return
 		}
-		s1Provision.manual = true
+		cmccProvision.manual = true
 		if !usbClient(r) {
 			acceptWifiJoin(w, r, in.Name, in.Password)
 			return
@@ -914,10 +978,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		err = switchWifi(in.Name, in.Password)
 		if err == nil {
 			result = map[string]string{"ip": stationIPv4()}
-			stopS1Improv()
-			playS1Prompt("net_connected")
+			stopCMCCImprov()
+			playCMCCPrompt("net_connected")
 		} else {
-			playS1Prompt("net_failed")
+			playCMCCPrompt("net_failed")
 		}
 	case "wifi-scan", "wifi-networks":
 		if !radioMu.TryLock() {
@@ -926,8 +990,8 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		defer radioMu.Unlock()
 		if sharedLightBoard() && !setupClient(r) {
-			s1Provision.manual = true
-			// S1 and MINI-S1 share wlan0 with hostapd. SL1 has a separate ap0.
+			cmccProvision.manual = true
+			// S1 and MINI S1I share wlan0 with hostapd. SL1 has a separate ap0.
 			if model != "CMCC-SL1" && exists(setupReady) {
 				if err = stopProvisioning(); err != nil {
 					fail(w, 409, err.Error())
@@ -978,33 +1042,43 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	reply(w, 200, result)
 }
 func sharedVoiceBoard() bool { return model == "CMCC-S1" || model == "CMCC-SL1" }
-func sharedLightBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
+func supportedModel() bool   { return sharedVoiceBoard() || model == miniModel }
+func sharedLightBoard() bool { return supportedModel() }
 
-func sharedSoundBoard() bool { return sharedVoiceBoard() || model == "MINI-S1" }
+func sharedSoundBoard() bool { return supportedModel() }
 
 func usesSharedVolume() bool {
-	return model == "CMCC-S1" || (model == "MINI-S1" && exists(boardValue("CMCC_PLAYBACK_NODE", "/dev/snd/pcmC0D0p")))
+	return model == "CMCC-S1" || (model == miniModel && exists(boardValue("CMCC_PLAYBACK_NODE", "/dev/snd/pcmC0D0p")))
 }
 
 func main() {
-	if filepath.Base(os.Args[0]) == "tr-volume" {
-		if err := s1AudioClient(os.Args[1:]); err != nil {
+	if len(os.Args) == 3 && os.Args[1] == "diagnostics" {
+		if err := diagnosticCommand(os.Args[2]); err != nil {
 			log.Fatal(err)
 		}
 		return
 	}
-	for _, path := range []string{"/run/sl1-web", musicDir} {
+	if filepath.Base(os.Args[0]) == "tr-volume" {
+		if err := cmccAudioClient(os.Args[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if !supportedModel() || net.ParseIP(usbAddress) == nil || net.ParseIP(usbPeer) == nil {
+		log.Fatal("missing or invalid board configuration in /etc/default/cmcc-web")
+	}
+	for _, path := range []string{runtimeDir, musicDir} {
 		if err := os.MkdirAll(path, 0700); err != nil {
 			log.Fatal(err)
 		}
 	}
-	if exists("/run/sl1-settings-ready") {
-		configDir = "/run/sl1-config"
-	} else if exists("/etc/sl1/persist-settings") {
+	if exists(settingsReady) {
+		configDir = settingsMount
+	} else if exists("/etc/cmcc/persist-settings") {
 		storageUnavailable = true
 	}
 	if len(os.Args) == 2 && os.Args[1] == "load-sounds" {
-		loadS1SoundSettings()
+		loadCMCCSoundSettings()
 		return
 	}
 	if !storageUnavailable {
@@ -1017,44 +1091,51 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	loadUserEQ()
 	if sharedVoiceBoard() {
-		loadUserEQ()
 		go serveHousehold()
 	}
 	if model == "CMCC-S1" {
 		loadS1EQ()
-		startS1Audio()
+		startCMCCAudio()
 	} else if model == "CMCC-SL1" {
-		loadS1Ring()
+		loadCMCCRing()
 		go followSpeakerLights()
-		go followS1ReceiverPlayback()
-		loadS1SoundSettings()
-		go listenS1HABoard()
+		go followCMCCReceiverPlayback()
+		loadCMCCSoundSettings()
+		go listenCMCCHABoard()
 		go listenSpeakerKeys()
 		go confirmSL1Trial()
-		go listenS1Array()
-		go publishS1HABoard()
-		go provisionS1AtBoot()
-	} else if model == "MINI-S1" {
-		loadS1Ring()
+		go listenCMCCArray()
+		go publishCMCCHABoard()
+		go provisionCMCCAtBoot()
+	} else if model == miniModel {
+		loadCMCCRing()
 		if usesSharedVolume() {
 			loadSharedVolume()
-			loadS1SoundSettings()
-			startS1Prompts("/usr/share/cmcc-mini-s1/sounds")
-			muteMiniWake(s1Audio.MicMuted)
-			go listenS1Array()
+			loadCMCCSoundSettings()
+			startCMCCPrompts("/usr/share/cmcc-mini-s1/sounds")
+			muteMiniWake(cmccAudio.MicMuted)
+			go listenCMCCArray()
 			go followMiniWake()
-			go listenS1Volume()
-			go followS1AirPlayVolume()
-			go followS1BluetoothConnections()
-			go followS1BluetoothVolume()
+			go listenCMCCVolume()
+			go followCMCCAirPlayVolume()
+			go followCMCCBluetoothConnections()
+			go followCMCCBluetoothVolume()
 		}
-		go provisionS1AtBoot()
+		go provisionCMCCAtBoot()
 		go followSpeakerLights()
-		go followS1ReceiverPlayback()
+		go followCMCCReceiverPlayback()
 		go listenSpeakerKeys()
 	}
 
+	if model == "CMCC-SL1" && userEQ.Initial > 0 {
+		if _, err := panel(fmt.Sprintf("volume-percent %d", userEQ.Initial)); err != nil {
+			log.Printf("initial volume: %v", err)
+		}
+	}
+	speakerClock.start()
 	s := http.Server{Addr: listenAddress, Handler: http.HandlerFunc(serve), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, WriteTimeout: 3 * time.Minute, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192}
+	go limitServiceLogs()
 	log.Fatal(s.ListenAndServe())
 }

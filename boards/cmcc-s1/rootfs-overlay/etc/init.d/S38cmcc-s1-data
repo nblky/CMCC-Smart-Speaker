@@ -3,8 +3,8 @@
 set -eu
 umask 077
 base=/run/cmcc-s1-data
-settings=/run/sl1-config
-ready=/run/sl1-settings-ready
+settings=/run/cmcc-config
+ready=/run/cmcc-settings-ready
 bt_state=/var/lib/bluetooth
 
 find_data_ubi() {
@@ -36,23 +36,7 @@ prepare_settings() {
     mkdir -p "$base" "$settings" || return 1
     mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$ubi:data" "$base" || return 1
 
-    cfg=$base/cmcc-s1-settings
-    if [ -f "$base/factory-reset" ]; then
-        if [ -L "$cfg" ] || ! rm -rf -- "$cfg" || ! mkdir -m 0700 "$cfg"; then
-            umount "$base"
-            return 1
-        fi
-        sync
-        unlink "$base/factory-reset" || return 1
-        sync
-    fi
-    if [ -L "$cfg" ] || ! mkdir -p "$cfg" || ! chmod 700 "$cfg" ||
-        ! mount --bind "$cfg" "$settings"; then
-        umount "$base"
-        return 1
-    fi
-    if ! touch "$ready"; then
-        umount "$settings"
+    if ! /usr/sbin/cmcc-prepare-settings "$base"; then
         umount "$base"
         return 1
     fi

@@ -4,8 +4,8 @@ umask 077
 . /etc/default/cmcc-web
 
 dropbear=/usr/sbin/dropbear
-pidfile=/run/cmcc-s1-dropbear.pid
-config=/run/sl1-config
+pidfile=/run/cmcc-dropbear.pid
+config=/run/cmcc-config
 hostkey=$config/dropbear_ed25519_host_key
 
 running() {
@@ -16,11 +16,11 @@ running() {
 }
 
 start() {
-    [ -f /run/sl1-settings-ready ] && [ -s "$config/authorized_keys" ] || return 0
+    [ -f /run/cmcc-settings-ready ] && [ -s "$config/authorized_keys" ] || return 0
     read -r mode < "$config/authorized_keys" || return 0
     case "$mode" in
-        '# cmcc-s1-ssh usb') listen="$CMCC_USB_IP:22" ;;
-        '# cmcc-s1-ssh any') listen="0.0.0.0:22" ;;
+        '# cmcc-ssh usb'|'# cmcc-s1-ssh usb') listen="$CMCC_USB_IP:22" ;;
+        '# cmcc-ssh any'|'# cmcc-s1-ssh any') listen="0.0.0.0:22" ;;
         *) return 0 ;;
     esac
     running && return 0

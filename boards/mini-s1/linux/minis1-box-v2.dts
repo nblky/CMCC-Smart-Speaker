@@ -10,7 +10,7 @@
 
 / {
 	compatible = "baidu,minis1-box-v2", "ingenic,x1830";
-	model = "DuerOS MINI-S1 (miniS1-box-v2)";
+	model = "CMCC-MINI S1I (miniS1-box-v2)";
 
 	aliases {
 		serial0 = &uart0;

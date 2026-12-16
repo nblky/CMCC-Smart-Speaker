@@ -8,10 +8,10 @@ function initNetworkMusic() {
   browser.id = "music-browser";
   library.before(browser);
   const text = (zh, en) => lang === "zh" ? zh : en;
-  const names = () => ({nas:text("网络曲库", "NAS"), radio:text("电台", "Radio"), netease:text("网易云", "NetEase"), qq:text("QQ 音乐", "QQ Music")});
+  const names = () => ({nas:text("网络曲库", "NAS"), radio:text("电台", "Radio")});
   const request = (action, data = {}) => boardRequest("music/" + action, data, 15000);
-  let source = "nas", dir = "", query = "", entries = [], settings, epoch = 0, timer;
-  let selected, pendingLogin, mounted = false;
+  let source = "nas", dir = "", entries = [], settings, epoch = 0;
+  let selected, mounted = false;
   const sources = el("div", "seg");
   sources.id = "music-sources";
   sources.setAttribute("role", "group");
@@ -38,11 +38,6 @@ function initNetworkMusic() {
   }
   function reset() {
     epoch++;
-    clearTimeout(timer);
-    if (pendingLogin) {
-      request("cancel", pendingLogin).catch(() => {});
-      pendingLogin = null;
-    }
     tools.replaceChildren();
     note.textContent = "";
     results.replaceChildren();
@@ -68,7 +63,7 @@ function initNetworkMusic() {
     const token = epoch;
     note.textContent = text("正在打开…", "Opening…");
     try {
-      await request("play", {source, dir, query, id:item.id});
+      await request("play", {source, dir, id:item.id});
       if (token === epoch) note.textContent = "";
       expires = 0;
       await refreshPlayer();
@@ -165,105 +160,11 @@ function initNetworkMusic() {
     } catch (err) { warn(err, token); }
   }
 
-  function cloud() {
-    const token = epoch;
-    const signed = settings[source];
-    const bar = el("div", "bar"), qr = el("div");
-    qr.id = "music-qr";
-    qr.hidden = true;
-    const provider = source;
-    const buttons = [];
-    function toggleButtons(disabled) {
-      for (const b of buttons) b.disabled = disabled;
-    }
-    async function login(method) {
-      toggleButtons(true);
-      clearTimeout(timer);
-      pendingLogin = null;
-      qr.hidden = true;
-      note.textContent = "";
-      try {
-        if (signed) {
-          await request("logout", {source:provider});
-          if (epoch === token) open(source);
-          return;
-        }
-        const data = await request("login", {source:provider, method});
-        const session = {source:provider, id:data.id};
-        if (token !== epoch) {
-          await request("cancel", session);
-          return;
-        }
-        pendingLogin = session;
-        const img = el("img"), state = el("p", "meta");
-        img.src = data.image;
-        img.alt = names()[source];
-        const app = provider === "netease" ? text("网易云音乐", "NetEase Music") :
-          method === "app" ? text("QQ 音乐 App", "QQ Music") : text("手机 QQ", "QQ");
-        state.textContent = text(`请用 ${app} 扫码`, `Scan with ${app}`);
-        qr.replaceChildren(img, state, button(text("取消", "Cancel"), () => open(source), "link"));
-        qr.hidden = false;
-        if (provider === "qq") buttons[method === "app" ? 1 : 0].disabled = false;
-        async function check() {
-          if (epoch !== token || pendingLogin !== session) return;
-          try {
-            const status = await request("poll", session);
-            if (epoch !== token || pendingLogin !== session) return;
-            if (status === "ok") {
-              pendingLogin = null;
-              return open(source);
-            }
-            if (status === "canceled") throw new Error(text("已取消登录", "Sign-in canceled"));
-            if (status === "expired") throw new Error(text("二维码已过期，请重新扫码", "QR code expired. Try again."));
-            if (status === "confirm") state.textContent = text(`请在 ${app} 中确认`, `Confirm in ${app}`);
-            timer = setTimeout(check, 2200);
-          } catch (err) {
-            if (epoch !== token || pendingLogin !== session) return;
-            pendingLogin = null;
-            request("cancel",session).catch(() => {});
-            warn(err,token);
-            qr.hidden = true;
-            toggleButtons(false);
-          }
-        }
-        timer = setTimeout(check, 2200);
-      } catch (err) { warn(err,token); toggleButtons(false); }
-    }
-    if (provider === "qq" && !signed) {
-      buttons.push(button(text("QQ 音乐扫码", "QQ Music QR"), () => login("app"), "btn pri"),
-        button(text("手机 QQ 扫码", "QQ QR"), () => login("")));
-    } else {
-      buttons.push(button(signed ? text("退出登录", "Sign out") : text("扫码登录", "Sign in with QR"), () => login("")));
-    }
-    bar.append(el("span", "muted", signed ? text("已登录", "Signed in") : text("未登录", "Signed out")), ...buttons);
-    const form = el("form", "bar"), input = el("input"), search = el("button", "btn pri", text("搜索", "Search"));
-    input.type = "search";
-    input.placeholder = text("歌名或歌手", "Song or artist");
-    input.setAttribute("aria-label", input.placeholder);
-    input.required = true;
-    form.append(input, search);
-    tools.append(bar, qr, form);
-    form.onsubmit = async e => {
-      e.preventDefault();
-      if (search.disabled) return;
-      const keyword = input.value.trim();
-      search.disabled = true;
-      note.textContent = text("搜索中…", "Searching…");
-      try {
-        const list = await request("list", {source, query:keyword});
-        if (token !== epoch) return;
-        query = keyword;
-        entries = list;
-        rows();
-      } catch (err) { warn(err,token); }
-      finally { search.disabled = false; }
-    };
-  }
   async function open(name) {
     reset();
     const token = epoch;
     source = name;
-    query = dir = "";
+    dir = "";
     sources.replaceChildren();
     for (const [key,title] of Object.entries(names())) {
       const tab = button(title, () => open(key), "");
@@ -283,8 +184,7 @@ function initNetworkMusic() {
       if (epoch !== token) return;
       settings = data;
       mounted = !!settings.share.url;
-      if (source === "nas") return mounted ? browse("") : shareForm();
-      cloud();
+      return mounted ? browse("") : shareForm();
     } catch (err) { warn(err,token); }
   }
   const previousView = showView;

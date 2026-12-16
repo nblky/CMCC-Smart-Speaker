@@ -13,6 +13,12 @@ PAGE_SIZE = 2048
 BOOT_PARTITION_SIZE = 15 * 1024 * 1024
 SYSTEM_PARTITION_SIZE = 98 * 1024 * 1024
 CONSOLE = "console=ttyS0,115200 earlycon=aml_uart,0xff803000"
+# Some installed loaders use a separate DTB. Only map RAM reserved by Linux.
+NAND_CMDLINE = ("console=ttyAML0,115200 earlycon panic=5"
+                " ubi.mtd=system,2048 root=ubi0:rootfs rootfstype=ubifs ro init=/sbin/init"
+                " loglevel=7 reserve_mem=256K:64M:s1log ramoops.mem_name=s1log"
+                " ramoops.record_size=131072 ramoops.console_size=131072"
+                " ramoops.ftrace_size=0 ramoops.pmsg_size=0")
 
 
 def android_boot_image(destination, kernel, ramdisk, dtb, command_line, *,

@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+. /etc/default/cmcc-web
+exec /usr/bin/cmcc-web diagnostics "${1:-export}"

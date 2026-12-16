@@ -7,7 +7,7 @@
 
 #define CMCC_EQ_STATE "/run/cmcc-user-eq"
 struct eq_section { double b0,b1,b2,a1,a2, history[2][2]; };
-struct eq_bank { int count; double gain; struct eq_section bands[10]; };
+struct eq_bank { int count; double gain, boost_ceiling; struct eq_section bands[10]; };
 struct user_eq {
     struct eq_bank current, previous;
     struct timespec modified;
@@ -44,6 +44,11 @@ static inline void eq_update(struct user_eq *eq, int frames)
         struct eq_section *b = &next.bands[i];
         ok = fscanf(f, "%lf%lf%lf%lf%lf", &b->b0,&b->b1,&b->b2,&b->a1,&b->a2) == 5;
     }
+    // Optional last line is the post-EQ soft limiter ceiling, including
+    // the user's maximum attenuation. No boost preserves exact bypass.
+    double ceiling;
+    if (ok && fscanf(f, "%lf", &ceiling) == 1 && ceiling > 0 && ceiling <= 1)
+        next.boost_ceiling = ceiling * 32767;
     fclose(f);
     if (!ok) return;
     eq->previous = eq->current;
@@ -63,6 +68,12 @@ static inline double eq_filter(struct eq_bank *bank, int channel, double x)
         h[0] = b->b1*x - b->a1*y + h[1];
         h[1] = b->b2*x - b->a2*y;
         x = y;
+    }
+    if (bank->boost_ceiling > 0) {
+        // +3 dB for quiet material, smoothly compress approaching full scale.
+        double magnitude = fabs(x) * 1.4125375 / bank->boost_ceiling;
+        if (magnitude > 0.5) magnitude = 1.0 - 0.25 / magnitude;
+        x = copysign(magnitude * bank->boost_ceiling, x);
     }
     return x;
 }

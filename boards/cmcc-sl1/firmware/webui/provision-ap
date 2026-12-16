@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-d=/run/sl1-setup-ap
+d=/run/cmcc-setup-ap
 ctrl=/sys/class/net/wlan0/softap
 mkdir -p "$d"
 exec 9>"$d/lock"
@@ -29,10 +29,10 @@ case "$1" in
     start) ;;
     *) exit 2 ;;
 esac
-[ -f /run/sl1-settings-ready ] && [ -e "$ctrl" ] || exit 1
+[ -f /run/cmcc-settings-ready ] && [ -e "$ctrl" ] || exit 1
 [ ! -e "$d/ready" ] || exit 0
 trap 'stop' EXIT
-ssid=$(/opt/sl1-web/default-receiver-name)
+ssid=$(/opt/cmcc-web/default-receiver-name)
 [ -n "$ssid" ]
 echo 1 >"$ctrl"
 ip link set ap0 up

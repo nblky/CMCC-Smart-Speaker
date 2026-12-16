@@ -9,7 +9,7 @@ import shutil
 BOARD = Path(__file__).resolve().parent
 pack = runpy.run_path(str(BOARD / "post-image.py"))
 COMMON_CMDLINE = "console=ttyAML0,115200 earlycon panic=5"
-NAND_CMDLINE = COMMON_CMDLINE + " ubi.mtd=system,2048 root=ubi0:rootfs rootfstype=ubifs ro init=/sbin/init"
+NAND_CMDLINE = pack["NAND_CMDLINE"]
 # While the compressed archive is reserved, the default tmpfs limit on this
 # 256 MiB board is smaller than the full Buildroot filesystem.
 RAM_CMDLINE = COMMON_CMDLINE + " rdinit=/init rootfstype=ramfs"

@@ -19,7 +19,7 @@ func listenSpeakerKeys() {
 		name := read(filepath.Join(input, "device/name"))
 		adc := model == "CMCC-S1" && name == "keys"
 		sl1 := model == "CMCC-SL1" && (name == "matrix-keypad" || name == "gpio-keys")
-		mini := model == "MINI-S1" && name == "MINI-S1 touch keys"
+		mini := model == miniModel && name == "MINI S1I touch keys"
 		if !adc && !sl1 && !mini {
 			continue
 		}
@@ -33,32 +33,32 @@ func listenSpeakerKeys() {
 }
 
 const (
-	s1KeyVolumeDown           = 114
-	s1KeyVolumeUp             = 115
-	s1KeyPlayPause            = 164
-	s1KeyPhone                = 169
-	s1KeyMicMute              = 248
-	s1KeyQuietTime            = 75 * time.Millisecond
-	s1KeyDirectionTail        = 180 * time.Millisecond
+	cmccKeyVolumeDown         = 114
+	cmccKeyVolumeUp           = 115
+	cmccKeyPlayPause          = 164
+	cmccKeyPhone              = 169
+	cmccKeyMicMute            = 248
+	cmccKeyQuietTime          = 75 * time.Millisecond
+	cmccKeyDirectionTail      = 180 * time.Millisecond
 	sl1VolumeCueDirectionHold = 760 * time.Millisecond
-	s1KeyMinHold              = 55 * time.Millisecond
+	cmccKeyMinHold            = 55 * time.Millisecond
 	miniFactoryResetHold      = 8 * time.Second
 	speakerKeyProvision       = 1 << 14
-	s1KeyHoldFlag             = 1 << 15
+	cmccKeyHoldFlag           = 1 << 15
 )
 
-type s1KeyEvent struct {
+type cmccKeyEvent struct {
 	at    time.Duration
 	code  uint16
 	value uint32
 }
 
-type s1KeyContact struct {
+type cmccKeyContact struct {
 	active, best uint16
 	down, held   time.Duration
 }
 
-func (c *s1KeyContact) observe(event s1KeyEvent) {
+func (c *cmccKeyContact) observe(event cmccKeyEvent) {
 	if event.value == 1 {
 		c.active, c.down = event.code, event.at
 	} else if event.value == 0 && c.active == event.code {
@@ -69,8 +69,8 @@ func (c *s1KeyContact) observe(event s1KeyEvent) {
 	}
 }
 
-func (c s1KeyContact) key() uint16 {
-	if c.held < s1KeyMinHold {
+func (c cmccKeyContact) key() uint16 {
+	if c.held < cmccKeyMinHold {
 		return 0
 	}
 	return speakerKeyGesture(c.best, c.held)
@@ -78,21 +78,21 @@ func (c s1KeyContact) key() uint16 {
 
 func speakerKeyGesture(code uint16, held time.Duration) uint16 {
 	switch code {
-	case s1KeyPlayPause:
+	case cmccKeyPlayPause:
 		if held >= 3500*time.Millisecond {
-			return code | s1KeyHoldFlag
+			return code | cmccKeyHoldFlag
 		}
-	case s1KeyPhone:
+	case cmccKeyPhone:
 		if held >= 6*time.Second {
 			return speakerKeyProvision
 		}
-	case s1KeyMicMute:
+	case cmccKeyMicMute:
 		if model == "CMCC-SL1" {
 			if held >= 6*time.Second {
 				return speakerKeyProvision
 			}
-		} else if model != "MINI-S1" && held >= 8*time.Second {
-			return code | s1KeyHoldFlag
+		} else if model != miniModel && held >= 8*time.Second {
+			return code | cmccKeyHoldFlag
 		}
 	}
 	return code
@@ -103,14 +103,14 @@ type miniResetKeys struct {
 	suppress          bool
 }
 
-func (keys *miniResetKeys) observe(event s1KeyEvent) bool {
+func (keys *miniResetKeys) observe(event cmccKeyEvent) bool {
 	if event.value > 1 {
 		return false
 	}
 	switch event.code {
-	case s1KeyMicMute:
+	case cmccKeyMicMute:
 		keys.micDown = event.value == 1
-	case s1KeyPlayPause:
+	case cmccKeyPlayPause:
 		keys.playDown = event.value == 1
 	default:
 		return false
@@ -127,7 +127,7 @@ func readSpeakerKeys(path string, adc bool) error {
 		return err
 	}
 	defer input.Close()
-	events := make(chan s1KeyEvent, 32)
+	events := make(chan cmccKeyEvent, 32)
 	done := make(chan error, 1)
 	go func() {
 		defer close(events)
@@ -150,7 +150,7 @@ func readSpeakerKeys(path string, adc bool) error {
 			typ := binary.LittleEndian.Uint16(raw[2*wordSize:])
 			code := binary.LittleEndian.Uint16(raw[2*wordSize+2:])
 			if typ == 0 && code == 3 { // SYN_DROPPED
-				events <- s1KeyEvent{}
+				events <- cmccKeyEvent{}
 				dropping = true
 			}
 			if dropping {
@@ -163,17 +163,17 @@ func readSpeakerKeys(path string, adc bool) error {
 				continue
 			}
 			value := binary.LittleEndian.Uint32(raw[2*wordSize+4:])
-			if model == "MINI-S1" && value <= 1 {
-				log.Printf("MINI-S1 touch key %d value %d", code, value)
+			if model == miniModel && value <= 1 {
+				log.Printf("MINI S1I touch key %d value %d", code, value)
 			}
 			if value == 0 || value == 1 {
 				switch code {
-				case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyPlayPause, s1KeyPhone, s1KeyMicMute:
+				case cmccKeyVolumeDown, cmccKeyVolumeUp, cmccKeyPlayPause, cmccKeyPhone, cmccKeyMicMute:
 					// Nearby microphones pick up the contact and case vibration.
-					suppressSpeakerDirection(s1KeyDirectionTail)
+					suppressSpeakerDirection(cmccKeyDirectionTail)
 				}
 			}
-			events <- s1KeyEvent{
+			events <- cmccKeyEvent{
 				at: getTime(raw[:wordSize])*time.Second +
 					getTime(raw[wordSize:2*wordSize])*time.Microsecond,
 				code: code, value: value,
@@ -188,7 +188,7 @@ func readSpeakerKeys(path string, adc bool) error {
 		}
 	}()
 	pressed := make(map[uint16]time.Duration)
-	var contact s1KeyContact
+	var contact cmccKeyContact
 	var quiet <-chan time.Time
 	var resetKeys miniResetKeys
 	var resetTimer *time.Timer
@@ -210,14 +210,14 @@ func readSpeakerKeys(path string, adc bool) error {
 				clear(pressed)
 				stopResetTimer()
 				resetKeys = miniResetKeys{}
-				contact = s1KeyContact{}
+				contact = cmccKeyContact{}
 				quiet = nil
 				continue
 			}
 			if !adc {
-				if model == "MINI-S1" && resetKeys.observe(event) {
-					delete(pressed, s1KeyMicMute)
-					delete(pressed, s1KeyPlayPause)
+				if model == miniModel && resetKeys.observe(event) {
+					delete(pressed, cmccKeyMicMute)
+					delete(pressed, cmccKeyPlayPause)
 					if !resetKeys.micDown || !resetKeys.playDown {
 						stopResetTimer()
 					} else if resetTimer == nil {
@@ -236,29 +236,29 @@ func readSpeakerKeys(path string, adc bool) error {
 			if contact.active == 0 && contact.best != 0 {
 				// The ADC ladder can cross another key on the way to idle.
 				// Commit the longest hold once the whole contact has ended.
-				quiet = time.After(s1KeyQuietTime)
+				quiet = time.After(cmccKeyQuietTime)
 			}
 		case <-resetDeadline:
 			resetDeadline = nil
 			go func() {
 				if err := requestSpeakerFactoryReset(); err != nil {
-					log.Printf("MINI-S1 factory reset: %v", err)
+					log.Printf("MINI S1I factory reset: %v", err)
 				}
 			}()
 		case <-quiet:
 			if code := contact.key(); code != 0 {
 				actions <- code
 			}
-			contact = s1KeyContact{}
+			contact = cmccKeyContact{}
 			quiet = nil
 		}
 	}
 }
 
 // GPIO, matrix and capacitive keys are independent.
-func discreteKey(pressed map[uint16]time.Duration, event s1KeyEvent) uint16 {
+func discreteKey(pressed map[uint16]time.Duration, event cmccKeyEvent) uint16 {
 	switch event.code {
-	case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause, s1KeyPhone:
+	case cmccKeyVolumeDown, cmccKeyVolumeUp, cmccKeyMicMute, cmccKeyPlayPause, cmccKeyPhone:
 	default:
 		return 0
 	}
@@ -276,23 +276,26 @@ func discreteKey(pressed map[uint16]time.Duration, event s1KeyEvent) uint16 {
 }
 
 func handleSpeakerKey(code uint16) {
+	if code == cmccKeyPlayPause && speakerClock.silence() {
+		return
+	}
 	var err error
-	if model == "MINI-S1" && !usesSharedVolume() {
+	if model == miniModel && !usesSharedVolume() {
 		return
 	}
 	if model == "CMCC-SL1" {
 		switch code {
-		case s1KeyVolumeDown, s1KeyVolumeUp, s1KeyMicMute, s1KeyPlayPause:
-			if (code == s1KeyVolumeDown || code == s1KeyVolumeUp) && s1SoundPreferences().Operation {
+		case cmccKeyVolumeDown, cmccKeyVolumeUp, cmccKeyMicMute, cmccKeyPlayPause:
+			if (code == cmccKeyVolumeDown || code == cmccKeyVolumeUp) && cmccSoundPreferences().Operation {
 				// The panel delays the 250 ms volume cue until after the gain change.
 				suppressSpeakerDirection(sl1VolumeCueDirectionHold)
 			}
 			var result json.RawMessage
 			result, err = panel(fmt.Sprintf("key %d", code))
-			if err == nil && (code == s1KeyVolumeDown || code == s1KeyVolumeUp) {
+			if err == nil && (code == cmccKeyVolumeDown || code == cmccKeyVolumeUp) {
 				var state struct{ SliderPercent int }
 				if json.Unmarshal(result, &state) == nil {
-					showS1VolumeRing(sl1LightStep(state.SliderPercent))
+					showCMCCVolumeRing(sl1LightStep(state.SliderPercent))
 				}
 			}
 			if err != nil {
@@ -302,25 +305,25 @@ func handleSpeakerKey(code uint16) {
 		}
 	}
 	switch code {
-	case s1KeyVolumeDown:
-		err = changeS1Audio("volume-step", -1, nil)
-	case s1KeyVolumeUp:
-		err = changeS1Audio("volume-step", 1, nil)
-	case s1KeyMicMute:
-		err = changeS1Audio("mic", 2, nil)
-	case s1KeyPlayPause:
+	case cmccKeyVolumeDown:
+		err = changeCMCCAudio("volume-step", -1, nil)
+	case cmccKeyVolumeUp:
+		err = changeCMCCAudio("volume-step", 1, nil)
+	case cmccKeyMicMute:
+		err = changeCMCCAudio("mic", 2, nil)
+	case cmccKeyPlayPause:
 		toggleReceiverPlayback()
-	case s1KeyPhone:
-		if model == "MINI-S1" {
+	case cmccKeyPhone:
+		if model == miniModel {
 			triggerMiniWake(true)
 		} else {
-			err = sendS1VoiceControl("CMCC_WAKE")
+			err = sendCMCCVoiceControl("CMCC_WAKE")
 		}
-	case s1KeyPlayPause | s1KeyHoldFlag:
-		err = toggleS1BluetoothPower()
+	case cmccKeyPlayPause | cmccKeyHoldFlag:
+		err = toggleCMCCBluetoothPower()
 	case speakerKeyProvision:
-		err = startS1Provisioning()
-	case s1KeyMicMute | s1KeyHoldFlag:
+		err = startCMCCProvisioning()
+	case cmccKeyMicMute | cmccKeyHoldFlag:
 		err = requestSpeakerFactoryReset()
 	}
 	if err != nil {

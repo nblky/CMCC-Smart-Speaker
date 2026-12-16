@@ -1,150 +1,152 @@
-<!-- SPDX-License-Identifier: GPL-2.0-only; based on LeagueRaINi/lidar-mainline tools/webui/index.html @ b4632ac -->
-<!doctype html>
+<!-- SPDX-License-Identifier: GPL-2.0-only -->
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>CMCC SL1</title>
-<link rel="stylesheet" href="/style.css"><script defer src="/wifi-result.js"></script><script defer src="/app.js"></script></head>
-<body class="login">
+<title>{{.Model}}</title>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/speaker-eq.css">
+<link rel="stylesheet" href="/overview-player.css">
+<link rel="stylesheet" href="/music.css">
+</head>
+<body>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"></rect><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"></rect><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"></rect><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"></rect></symbol>
-  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"></path><circle cx="6.5" cy="18" r="2.5"></circle><circle cx="17.5" cy="16" r="2.5"></circle></symbol>
-  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M6 4v5.5M6 14.5V20M12 4v1.5M12 10.500V20M18 4v8.5M18 17.5V20"></path><circle cx="6" cy="12" r="2.5"></circle><circle cx="12" cy="8" r="2.5"></circle><circle cx="18" cy="15" r="2.5"></circle></symbol>
-  <symbol id="i-voice" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"></path></symbol>
-  <symbol id="i-ring" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.6" stroke-width="3.4" stroke-linecap="butt" stroke-dasharray="2.9 1.08"></circle></symbol>
-  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.5a13.5 13.5 0 0 1 19 0M5.8 13a9 9 0 0 1 12.4 0M9 16.4a4.5 4.5 0 0 1 6 0"></path><circle cx="12" cy="19.6" r="1.1" fill="currentColor" stroke="none"></circle></symbol>
-  <symbol id="i-bluetooth" viewBox="0 0 24 24"><path d="M7 7.5l10 9-5 4.5V3l5 4.500-10 9"></path></symbol>
-  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11.500 12 4l8.5 7.5M6 9.500V20h12V9.500M10 20v-5.500h4V20"></path></symbol>
-  <symbol id="i-security" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.500c0 4.600-3.100 8-7.500 9.500-4.400-1.500-7.500-4.900-7.500-9.500V6zM9 12l2.200 2.200L15 10.500"></path></symbol>
-  <symbol id="i-system" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"></rect><rect x="9.750" y="9.750" width="4.500" height="4.500" rx=".8"></rect><path d="M9.500 3v3M14.500 3v3M9.500 18v3M14.500 18v3M3 9.500h3M3 14.500h3M18 9.500h3M18 14.500h3"></path></symbol>
-  <symbol id="i-debug" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"></rect><path d="M7.500 9.500l3 2.500-3 2.500M13 15h3.500"></path></symbol>
-  <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 7.500a2 2 0 0 1 2-2h4.200l2 2.500H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></symbol>
-  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.500a2 2 0 0 1 2-2h4.200l2 2.500H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></symbol>
-  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.500 3.500h7.500l4 4v13h-11.500zM14 3.500v4h4"></path></symbol>
-  <symbol id="i-more" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"></path></symbol>
-  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"></path></symbol>
-  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M5 9.500h8.500a5 5 0 0 1 0 10H9M5 9.500l4-4M5 9.500l4 4"></path></symbol>
-  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.500"></circle><path d="M12 9v4l2.500 2M5 4.500L2.800 6.700M19 4.500l2.200 2.200"></path></symbol>
-  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"></rect><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"></path></symbol>
-  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.200v13.600L19 12z" fill="currentColor"></path></symbol>
-  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7.500 5.500h2.600v13H7.500zM13.900 5.500h2.600v13h-2.600z" fill="currentColor"></path></symbol>
-  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.500" y="6.500" width="11" height="11" rx="1.200" fill="currentColor"></rect></symbol>
-  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18.500 6v12L9.500 12z" fill="currentColor"></path><path d="M6 6v12"></path></symbol>
-  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5.500 6v12l9-6z" fill="currentColor"></path><path d="M18 6v12"></path></symbol>
-  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3.500 9.500h3.200l5-4v13l-5-4H3.500zM15.500 9a4.200 4.200 0 0 1 0 6M18.200 6.300a8 8 0 0 1 0 11.400"></path></symbol>
-  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3.500 9.500h3.200l5-4v13l-5-4H3.500zM16 9.500l5 5M21 9.500l-5 5"></path></symbol>
-  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l.9 12.500h9.200L17.500 7M10 11v5M14 11v5"></path></symbol>
-  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15.500V4M7.500 8.500L12 4l4.500 4.500M4 15.500V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.500"></path></symbol>
-  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11.500M7.500 11l4.500 4.500 4.500-4.500M5 20h14"></path></symbol>
-  <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"></circle><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"></path></symbol>
-  <symbol id="i-memory" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="1.8"></rect><path d="M7 10.5v3M10.5 10.5v3M14 10.5v3M17 10.5v3M6.5 17v2.5M17.5 17v2.5"></path></symbol>
-  <symbol id="i-temp" viewBox="0 0 24 24"><path d="M10 13.6V5.5a2 2 0 0 1 4 0v8.1a4 4 0 1 1-4 0z"></path><path d="M12 10v6"></path></symbol>
-  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 11v5.5M12 7.8v.1"></path></symbol>
-  <symbol id="i-transfer" viewBox="0 0 24 24"><path d="M8 19.5V5M4.5 8.5L8 5l3.5 3.5M16 4.5V19M12.5 15.5L16 19l3.5-3.5"></path></symbol>
-  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5.5 13.5H12L11 21l7.5-10.5H12z"></path></symbol>
-  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2" fill="currentColor"></circle><circle cx="12" cy="12" r="1.2" fill="currentColor"></circle><circle cx="18" cy="12" r="1.2" fill="currentColor"></circle></symbol>
-  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"></path><circle cx="15" cy="7" r="2.2"></circle><circle cx="9" cy="17" r="2.2"></circle></symbol>
-  <symbol id="i-speaker" viewBox="0 0 24 24"><rect x="5.5" y="3" width="13" height="18" rx="2.5"></rect><circle cx="12" cy="14" r="3.3"></circle><circle cx="12" cy="7.3" r=".9" fill="currentColor" stroke="none"></circle></symbol>
-  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"></circle><path d="M10.9 12.6L19.5 4M16.5 7l2.5 2.5M14.2 9.3l2 2"></path></symbol>
-  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 5h15a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1H10L5.5 20v-3.5h-1a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"></path></symbol>
-  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"></circle><path d="M3.5 12h17M12 3.5c2.4 2.6 3.6 5.4 3.6 8.5s-1.2 5.9-3.6 8.5c-2.4-2.6-3.6-5.4-3.6-8.5s1.2-5.9 3.6-8.5z"></path></symbol>
-  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"></path></symbol>
-  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6"></circle><path d="M8.3 8.3a5.2 5.2 0 0 0 0 7.4M15.7 8.3a5.2 5.2 0 0 1 0 7.4M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"></path></symbol>
-  <symbol id="i-zigbee" viewBox="0 0 24 24"><path d="M5.5 6.5h13L5.5 17.5h13"></path></symbol>
-  <symbol id="i-thread" viewBox="0 0 24 24"><circle cx="12" cy="5.5" r="2"></circle><circle cx="5.5" cy="17" r="2"></circle><circle cx="18.5" cy="17" r="2"></circle><path d="M11 7.3l-4.5 7.9M13 7.3l4.5 7.9M7.5 17h9"></path></symbol>
-  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"></rect><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3M12 14.5v2.5"></path></symbol>
-  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"></rect><path d="M3 9h18M6.5 6.8h.1M9 6.8h.1"></path></symbol>
-  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7.2 6.2a7.5 7.5 0 1 0 9.6 0"></path></symbol>
-  <symbol id="i-steps" viewBox="0 0 24 24"><path d="M10 6.5h10M10 12h10M10 17.5h10M4 6.5l1.2 1.2L7.5 5.3M4 12l1.2 1.2 2.3-2.4M4 17.5l1.2 1.2 2.3-2.4"></path></symbol>
-  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="5" rx="1.2"></rect><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"></path></symbol>
-  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"></path></symbol>
-  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"></path><circle cx="4.8" cy="6.5" r=".9" fill="currentColor"></circle><circle cx="4.8" cy="12" r=".9" fill="currentColor"></circle><circle cx="4.8" cy="17.5" r=".9" fill="currentColor"></circle></symbol>
-  <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"></ellipse><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"></path></symbol>
-  <symbol id="i-cast" viewBox="0 0 24 24"><rect x="3.5" y="5" width="9" height="14" rx="2"></rect><circle cx="8" cy="13.5" r="2.3"></circle><circle cx="8" cy="8.3" r=".8" fill="currentColor" stroke="none"></circle><path d="M16 9.5a3.5 3.5 0 0 1 0 5M18.8 7a7 7 0 0 1 0 10"></path></symbol>
-  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"></path><circle cx="12" cy="12" r="3"></circle></symbol>
-  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.9 5.8A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.3 7.4A16.5 16.5 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.6 9.6 0 0 0 4.6-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"></path></symbol>
+  <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M6 4v5.5M6 14.5V20M12 4v1.5M12 10.500V20M18 4v8.5M18 17.5V20"/><circle cx="6" cy="12" r="2.5"/><circle cx="12" cy="8" r="2.5"/><circle cx="18" cy="15" r="2.5"/></symbol>
+  <symbol id="i-voice" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-ring" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.6" stroke-width="3.4" stroke-linecap="butt" stroke-dasharray="2.9 1.08"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.5a13.5 13.5 0 0 1 19 0M5.8 13a9 9 0 0 1 12.4 0M9 16.4a4.5 4.5 0 0 1 6 0"/><circle cx="12" cy="19.6" r="1.1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-bluetooth" viewBox="0 0 24 24"><path d="M7 7.5l10 9-5 4.5V3l5 4.500-10 9"/></symbol>
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 11.500 12 4l8.5 7.5M6 9.500V20h12V9.500M10 20v-5.500h4V20"/></symbol>
+  <symbol id="i-security" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.500c0 4.600-3.100 8-7.500 9.500-4.400-1.500-7.500-4.900-7.500-9.500V6zM9 12l2.200 2.200L15 10.500"/></symbol>
+  <symbol id="i-system" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2.2"/><rect x="9.750" y="9.750" width="4.500" height="4.500" rx=".8"/><path d="M9.500 3v3M14.500 3v3M9.500 18v3M14.500 18v3M3 9.500h3M3 14.500h3M18 9.500h3M18 14.500h3"/></symbol>
+  <symbol id="i-debug" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M7.500 9.500l3 2.500-3 2.500M13 15h3.500"/></symbol>
+  <symbol id="i-files" viewBox="0 0 24 24"><path d="M3 7.500a2 2 0 0 1 2-2h4.200l2 2.500H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.500a2 2 0 0 1 2-2h4.200l2 2.500H19a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6.500 3.500h7.500l4 4v13h-11.500zM14 3.500v4h4"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M5 9.500h8.500a5 5 0 0 1 0 10H9M5 9.500l4-4M5 9.500l4 4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="13" r="7.500"/><path d="M12 9v4l2.500 2M5 4.500L2.800 6.700M19 4.500l2.200 2.200"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.200v13.600L19 12z" fill="currentColor"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><path d="M7.500 5.500h2.600v13H7.500zM13.900 5.500h2.600v13h-2.600z" fill="currentColor"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6.500" y="6.500" width="11" height="11" rx="1.200" fill="currentColor"/></symbol>
+  <symbol id="i-prev" viewBox="0 0 24 24"><path d="M18.500 6v12L9.500 12z" fill="currentColor"/><path d="M6 6v12"/></symbol>
+  <symbol id="i-next" viewBox="0 0 24 24"><path d="M5.500 6v12l9-6z" fill="currentColor"/><path d="M18 6v12"/></symbol>
+  <symbol id="i-vol" viewBox="0 0 24 24"><path d="M3.500 9.500h3.200l5-4v13l-5-4H3.500zM15.500 9a4.200 4.200 0 0 1 0 6M18.200 6.300a8 8 0 0 1 0 11.400"/></symbol>
+  <symbol id="i-mute" viewBox="0 0 24 24"><path d="M3.500 9.500h3.200l5-4v13l-5-4H3.500zM16 9.500l5 5M21 9.500l-5 5"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l.9 12.500h9.200L17.500 7M10 11v5M14 11v5"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 15.500V4M7.500 8.500L12 4l4.500 4.500M4 15.500V19a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3.500"/></symbol>
+  <symbol id="i-down" viewBox="0 0 24 24"><path d="M12 4v11.500M7.500 11l4.500 4.500 4.500-4.500M5 20h14"/></symbol>
+  <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 3.500a8.500 8.500 0 0 1 0 17z" fill="currentColor"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="10" rx="1.8"/><path d="M7 10.5v3M10.5 10.5v3M14 10.5v3M17 10.5v3M6.5 17v2.5M17.5 17v2.5"/></symbol>
+  <symbol id="i-temp" viewBox="0 0 24 24"><path d="M10 13.6V5.5a2 2 0 0 1 4 0v8.1a4 4 0 1 1-4 0z"/><path d="M12 10v6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.1"/></symbol>
+  <symbol id="i-transfer" viewBox="0 0 24 24"><path d="M8 19.5V5M4.5 8.5L8 5l3.5 3.5M16 4.5V19M12.5 15.5L16 19l3.5-3.5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3L5.5 13.5H12L11 21l7.5-10.5H12z"/></symbol>
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="6" cy="12" r="1.2" fill="currentColor"/><circle cx="12" cy="12" r="1.2" fill="currentColor"/><circle cx="18" cy="12" r="1.2" fill="currentColor"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></symbol>
+  <symbol id="i-speaker" viewBox="0 0 24 24"><rect x="5.5" y="3" width="13" height="18" rx="2.5"/><circle cx="12" cy="14" r="3.3"/><circle cx="12" cy="7.3" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15.5" r="4"/><path d="M10.9 12.6L19.5 4M16.5 7l2.5 2.5M14.2 9.3l2 2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4.5 5h15a1 1 0 0 1 1 1v9.5a1 1 0 0 1-1 1H10L5.5 20v-3.5h-1a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.6 3.6 5.4 3.6 8.5s-1.2 5.9-3.6 8.5c-2.4-2.6-3.6-5.4-3.6-8.5s1.2-5.9 3.6-8.5z"/></symbol>
+  <symbol id="i-wave" viewBox="0 0 24 24"><path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/></symbol>
+  <symbol id="i-radar" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6"/><path d="M8.3 8.3a5.2 5.2 0 0 0 0 7.4M15.7 8.3a5.2 5.2 0 0 1 0 7.4M5.6 5.6a9 9 0 0 0 0 12.8M18.4 5.6a9 9 0 0 1 0 12.8"/></symbol>
+
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="2.2"/><path d="M8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3M12 14.5v2.5"/></symbol>
+  <symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9h18M6.5 6.8h.1M9 6.8h.1"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7.2 6.2a7.5 7.5 0 1 0 9.6 0"/></symbol>
+  <symbol id="i-steps" viewBox="0 0 24 24"><path d="M10 6.5h10M10 12h10M10 17.5h10M4 6.5l1.2 1.2L7.5 5.3M4 12l1.2 1.2 2.3-2.4M4 17.5l1.2 1.2 2.3-2.4"/></symbol>
+  <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="5" rx="1.2"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/></symbol>
+  <symbol id="i-sparkle" viewBox="0 0 24 24"><path d="M11 3.5l1.9 5.1 5.1 1.9-5.1 1.9L11 17.5l-1.9-5.1L4 10.5l5.1-1.9zM18.5 15l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8z"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.8" cy="6.5" r=".9" fill="currentColor"/><circle cx="4.8" cy="12" r=".9" fill="currentColor"/><circle cx="4.8" cy="17.5" r=".9" fill="currentColor"/></symbol>
+  <symbol id="i-disk" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="7.5" ry="2.8"/><path d="M4.5 6v12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8V6M4.5 12c0 1.5 3.4 2.8 7.5 2.8s7.5-1.3 7.5-2.8"/></symbol>
+  <symbol id="i-cast" viewBox="0 0 24 24"><rect x="3.5" y="5" width="9" height="14" rx="2"/><circle cx="8" cy="13.5" r="2.3"/><circle cx="8" cy="8.3" r=".8" fill="currentColor" stroke="none"/><path d="M16 9.5a3.5 3.5 0 0 1 0 5M18.8 7a7 7 0 0 1 0 10"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M9.9 5.8A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.3 7.4A16.5 16.5 0 0 0 2.5 12s3.5 6.5 9.5 6.5a9.6 9.6 0 0 0 4.6-1.2M9.9 9.9a3 3 0 0 0 4.2 4.2M3.5 3.5l17 17"/></symbol>
 </svg>
 
 <a class="skip" href="#main" id="skip" data-i18n="com.skip">Skip to the content</a>
 <aside id="side">
   <div class="brand">
-    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"></circle><g class="spin"><circle class="arc t1" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="34 100"></circle><circle class="arc t2" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="18 100" stroke-dashoffset="-16"></circle><circle class="arc head" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="7 100" stroke-dashoffset="-27"></circle></g></svg>
+    <svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"/><g class="spin"><circle class="arc t1" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="34 100"/><circle class="arc t2" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="18 100" stroke-dashoffset="-16"/><circle class="arc head" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="7 100" stroke-dashoffset="-27"/></g></svg>
     <div>
-      <h1 id="model">CMCC SL1</h1>
-      <div class="ver" id="brand-ver">CMCC SL1 · Linux</div>
+      <h1 id="model">{{.Model}}</h1>
+      <div class="ver" id="brand-ver">–</div>
       <div id="conn" role="status" data-i18n="com.connecting">Connecting…</div>
     </div>
   </div>
   <nav id="nav" aria-label="Categories" data-i18n-aria="nav.label">
-    <div class="nav-head"><span data-i18n="nav.menu">Menu</span><button id="menu-close" class="ib ghost" aria-label="Close the menu" data-i18n-aria="nav.close"><svg class="i" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+    <div class="nav-head"><span data-i18n="nav.menu">Menu</span><button id="menu-close" class="ib ghost" aria-label="Close the menu" data-i18n-aria="nav.close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <p class="ng" data-i18n="nav.speaker">Speaker</p>
-    <a href="#overview" data-view="overview"><svg class="i" aria-hidden="true"><use href="#i-overview"></use></svg><span data-i18n="nav.overview">Overview</span></a>
-    <a href="#music" data-view="music"><svg class="i" aria-hidden="true"><use href="#i-music"></use></svg><span data-i18n="nav.music">Music</span></a>
-    <a href="#sound" data-view="sound"><svg class="i" aria-hidden="true"><use href="#i-sound"></use></svg><span data-i18n="nav.sound">Sound</span></a>
-    <a href="#voice" data-view="voice"><svg class="i" aria-hidden="true"><use href="#i-voice"></use></svg><span data-i18n="nav.voice">Voice</span></a>
-    <a href="#ring" data-view="ring"><svg class="i" aria-hidden="true"><use href="#i-ring"></use></svg><span data-i18n="nav.ring">Indicator</span></a>
+    <a href="#overview" data-view="overview"><svg class="i" aria-hidden="true"><use href="#i-overview"/></svg><span data-i18n="nav.overview">Overview</span></a>
+    <a href="#music" data-view="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span data-i18n="nav.music">Music</span></a>
+    <a href="#sound" data-view="sound"><svg class="i" aria-hidden="true"><use href="#i-sound"/></svg><span data-i18n="nav.sound">Sound</span></a>
+    <a href="#voice" data-view="voice"><svg class="i" aria-hidden="true"><use href="#i-voice"/></svg><span data-i18n="nav.voice">Voice</span></a>
+    <a href="#ring" data-view="ring"><svg class="i" aria-hidden="true"><use href="#i-ring"/></svg><span data-i18n="nav.ring">Light ring</span></a>
     <p class="ng" data-i18n="nav.connections">Connections</p>
-    <a href="#wifi" data-view="wifi"><svg class="i" aria-hidden="true"><use href="#i-wifi"></use></svg><span data-i18n="nav.wifi">Wi-Fi</span></a>
-    <a href="#bluetooth" data-view="bluetooth"><svg class="i" aria-hidden="true"><use href="#i-bluetooth"></use></svg>Bluetooth</a>
+    <a href="#wifi" data-view="wifi"><svg class="i" aria-hidden="true"><use href="#i-wifi"/></svg><span data-i18n="nav.wifi">Wi-Fi</span></a>
+    <a href="#bluetooth" data-view="bluetooth"><svg class="i" aria-hidden="true"><use href="#i-bluetooth"/></svg>Bluetooth</a>
+    <a href="#home" data-view="home"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg><span data-i18n="nav.home">Smart home</span></a>
     <p class="ng" data-i18n="nav.device">Device</p>
-    <a href="#security" data-view="security"><svg class="i" aria-hidden="true"><use href="#i-security"></use></svg><span data-i18n="nav.security">Security</span></a>
-    <a href="#system" data-view="system"><svg class="i" aria-hidden="true"><use href="#i-system"></use></svg><span data-zh="系统">System</span></a>
-    <a href="#storage" data-view="storage"><svg class="i" aria-hidden="true"><use href="#i-archive"></use></svg><span data-i18n="nav.storage">Backup and storage</span></a>
-    <a href="#debug" data-view="debug"><svg class="i" aria-hidden="true"><use href="#i-debug"></use></svg><span data-i18n="nav.debug">Diagnostics</span></a>
+    <a href="#security" data-view="security"><svg class="i" aria-hidden="true"><use href="#i-security"/></svg><span data-i18n="nav.security">Security</span></a>
+    <a href="#system" data-view="system"><svg class="i" aria-hidden="true"><use href="#i-system"/></svg>System</a>
+    <a href="#storage" data-view="storage"><svg class="i" aria-hidden="true"><use href="#i-archive"/></svg><span data-i18n="nav.storage">Backup and storage</span></a>
+    <a href="#debug" data-view="debug"><svg class="i" aria-hidden="true"><use href="#i-debug"/></svg><span data-i18n="nav.debug">Diagnostics</span></a>
     <a href="#files" data-view="files"><svg class="i" aria-hidden="true"><use href="#i-files"/></svg><span data-i18n="nav.files">Files</span></a>
   </nav>
   <div class="side-foot">
-    <span class="ver" id="side-ver">CMCC SL1 · Linux</span>
-    <button id="theme" class="ghost"><svg class="i" aria-hidden="true"><use href="#i-theme"></use></svg><span id="theme-label">Theme</span></button>
-    <div class="seg langsw" role="radiogroup" aria-label="Language" data-i18n-aria="com.language"><button role="radio" data-lang="en" lang="en">EN</button><button role="radio" data-lang="zh" lang="zh">中文</button></div>
+    <span class="ver" id="side-ver">–</span>
+    <button id="theme" class="ghost"><svg class="i" aria-hidden="true"><use href="#i-theme"/></svg><span id="theme-label">Theme</span></button>
+    <div class="seg langsw" role="radiogroup" aria-label="Language" data-i18n-aria="com.language"><button role="radio" data-lang="en" lang="en">EN</button><button role="radio" data-lang="de" lang="de">DE</button></div>
     <button id="logout" class="ghost" hidden data-i18n="com.logout">Log out</button>
   </div>
 </aside>
 <nav id="tabs" aria-label="Shortcuts" data-i18n-aria="nav.shortcuts">
-  <a href="#overview" data-view="overview"><svg class="i" aria-hidden="true"><use href="#i-overview"></use></svg><span data-i18n="nav.overview">Overview</span></a>
-  <a href="#music" data-view="music"><svg class="i" aria-hidden="true"><use href="#i-music"></use></svg><span data-i18n="nav.music">Music</span></a>
-  <a href="#sound" data-view="sound"><svg class="i" aria-hidden="true"><use href="#i-sound"></use></svg><span data-i18n="nav.sound">Sound</span></a>
-  <a href="#wifi" data-view="wifi"><svg class="i" aria-hidden="true"><use href="#i-wifi"></use></svg><span data-i18n="nav.wifi">Wi-Fi</span></a>
-  <button id="menu-open" aria-haspopup="true" aria-controls="nav"><svg class="i" aria-hidden="true"><use href="#i-more"></use></svg><span data-i18n="nav.more">More</span></button>
+  <a href="#overview" data-view="overview"><svg class="i" aria-hidden="true"><use href="#i-overview"/></svg><span data-i18n="nav.overview">Overview</span></a>
+  <a href="#music" data-view="music"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg><span data-i18n="nav.music">Music</span></a>
+  <a href="#sound" data-view="sound"><svg class="i" aria-hidden="true"><use href="#i-sound"/></svg><span data-i18n="nav.sound">Sound</span></a>
+  <a href="#wifi" data-view="wifi"><svg class="i" aria-hidden="true"><use href="#i-wifi"/></svg><span data-i18n="nav.wifi">Wi-Fi</span></a>
+  <button id="menu-open" aria-haspopup="true" aria-controls="nav"><svg class="i" aria-hidden="true"><use href="#i-more"/></svg><span data-i18n="nav.more">More</span></button>
 </nav>
 <div id="scrim"></div>
 
 <main id="main" tabindex="-1">
 <p id="banner" role="alert" hidden></p>
+<div class="callout" id="busy" role="status" hidden><span class="spin" aria-hidden="true"></span><span id="busy-text"></span></div>
+<div class="callout" id="pending" role="status" hidden>
+  <span data-i18n="com.pending">Some changes take effect after a reboot.</span>
+  <button id="pending-reboot" data-admin data-i18n="com.rebootNow">Reboot now</button>
+</div>
+<p class="callout info" id="guest" hidden data-i18n="com.guest">Over Wi-Fi you see the speaker and play music. To change settings, connect the speaker to a computer with the USB cable and open its USB address there: <span class="mono">http://{{.USB}}/</span></p>
+
+<section id="view-guest" hidden>
+  <div class="vh"><div><p class="eyebrow" id="guest-eyebrow"></p><h2 id="guest-title"></h2></div></div>
+  <div class="card" id="guest-card">
+    <svg class="i" aria-hidden="true"><use href="#i-lock"/></svg>
+    <h3 data-i18n="gst.title">Only over the USB cable</h3>
+    <p class="muted" data-i18n="gst.text">This is for the computer connected to the speaker with the USB cable. Connect it and open the USB address of the speaker there: <span class="mono">http://{{.USB}}/</span>. Over Wi-Fi you have the overview, the volume, the music and the state of the connections.</p>
+  </div>
+</section>
+
 <section id="view-overview">
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.overview">Overview</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.overview">Overview</h2><p class="lead" data-i18n="ov.lead">The speaker as it is right now.</p></div></div>
   <div class="grid">
     <div class="card s2 hero">
-      <svg class="ringsvg" viewBox="-53 -53 106 106" role="img" aria-label="Light ring" data-i18n-aria="nav.ring"><g transform="translate(-50 -50)"><defs>
-    <radialGradient id="sl1-m1-rim" cx="50%" cy="40%" r="62%"><stop offset="0" stop-color="#3b4048"/><stop offset="1" stop-color="#17191d"/></radialGradient>
-    <radialGradient id="sl1-m1-cap" cx="42%" cy="30%" r="78%"><stop offset="0" stop-color="#434951"/><stop offset=".6" stop-color="#2d3137"/><stop offset="1" stop-color="#22262b"/></radialGradient>
-    <linearGradient id="sl1-m1-btn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#25292e"/><stop offset="1" stop-color="#3a3f46"/></linearGradient>
-    <filter id="sl1-m1-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.4"/></filter>
-    <filter id="sl1-m1-diffuse" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation=".75"/></filter>
-    <mask id="sl1-m1-cut" maskUnits="userSpaceOnUse" x="40" y="19" width="20" height="20"><rect x="40" y="19" width="20" height="20" fill="#fff"/><path d="M47.15 26.15l5.7 5.7" stroke="#000" stroke-width="2.3" stroke-linecap="round"/></mask>
-    </defs>
-    <circle cx="50" cy="50" r="49.6" fill="url(#sl1-m1-rim)"/>
-    <circle cx="50" cy="50" r="45.5" fill="none" stroke="#090b0d" stroke-width="3.8"/>
-    <circle cx="50" cy="50" r="45.5" fill="none" stroke="#5fe3f0" stroke-opacity=".1" stroke-width="2.8"/>
-    <circle cx="50" cy="50" r="43.5" fill="url(#sl1-m1-cap)"/>
-    <circle cx="50" cy="50" r="43.3" fill="none" stroke="#fff" stroke-opacity=".07" stroke-width=".4"/>
-    <g fill="#111316"><circle cx="50" cy="17.5" r=".8"/><circle cx="78.1" cy="33.75" r=".8"/><circle cx="78.1" cy="66.25" r=".8"/><circle cx="50" cy="82.5" r=".8"/><circle cx="21.9" cy="66.25" r=".8"/><circle cx="21.9" cy="33.75" r=".8"/></g>
-    <g fill="url(#sl1-m1-btn)" stroke="#121417" stroke-width=".7"><circle cx="50" cy="29" r="6.4"/><circle cx="71" cy="50" r="6.4"/><circle cx="50" cy="71" r="6.4"/><circle cx="29" cy="50" r="6.4"/></g>
-    <g fill="none" stroke="#fff" stroke-opacity=".06" stroke-width=".5"><circle cx="50" cy="29" r="5.8"/><circle cx="71" cy="50" r="5.8"/><circle cx="50" cy="71" r="5.8"/><circle cx="29" cy="50" r="5.8"/></g>
-    <g fill="none" stroke="#8d959f" stroke-width=".75" stroke-linecap="round" pointer-events="none">
-      <circle cx="50" cy="29" r="2.4" mask="url(#sl1-m1-cut)"/><path d="M47.15 26.15l5.7 5.7M71 47.6v4.8M68.6 50h4.8M29 47.6v4.8"/>
-      <path d="M48 68.5l5 2.5-5 2.5z" fill="#c9ced4" stroke="none"/></g>
-<circle class="sl1-lamp" cx="50" cy="50" r="2.5" stroke="#747982" stroke-width=".5"/></g></svg>
+      <svg class="ringsvg" viewBox="-53 -53 106 106" role="img" aria-label="Light ring" data-i18n-aria="nav.ring"></svg>
       <div class="hero-main">
         <div class="volrow">
-          <button class="ib mute" aria-pressed="false" aria-label="Mute" title="Mute media" data-i18n-aria="com.mute" data-i18n-title="com.mute" disabled><svg class="i" aria-hidden="true"><use href="#i-vol"></use></svg></button>
+          <button class="ib mute" aria-pressed="false" aria-label="Mute" title="Mute" data-i18n-aria="com.mute" data-i18n-title="com.mute" disabled><svg class="i" aria-hidden="true"><use href="#i-vol"/></svg></button>
           <input class="vol" type="range" min="0" max="100" step="1" aria-label="Volume" data-i18n-aria="com.volume" disabled>
           <span class="vol-pct">–</span>
         </div>
         <div class="note vol-info" data-short></div>
         <div class="np">
-          <button id="np-toggle" class="ib round pri" title="Play" aria-label="Play" data-i18n-title="pl.play" data-i18n-aria="pl.play" disabled><svg class="i" aria-hidden="true"><use href="#i-play"></use></svg></button>
+          <button id="np-toggle" class="ib round pri" title="Play" aria-label="Play" data-i18n-title="pl.play" data-i18n-aria="pl.play" disabled><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
           <div class="stack">
             <span class="name muted" id="np-title" data-i18n="pl.nothing">Nothing playing</span>
             <span class="meta" id="np-sub">–</span>
@@ -154,129 +156,175 @@
       </div>
     </div>
     <div class="tiles s2">
-      <div class="tile" id="t-mic"><svg class="i" aria-hidden="true"><use href="#i-mic"></use></svg><span><small data-i18n="feature.voice">Microphones</small><b>–</b></span></div>
-      <a class="tile" id="t-voice" href="#voice"><svg class="i" aria-hidden="true"><use href="#i-sparkle"></use></svg><span><small data-i18n="feature.assistant">Voice assistant</small><b>–</b></span></a>
-      <a class="tile" id="t-next" href="#system"><svg class="i" aria-hidden="true"><use href="#i-transfer"></use></svg><span><small>USB NCM</small><b>–</b></span></a>
-      <a class="tile" id="t-wifi" href="#wifi"><svg class="i" aria-hidden="true"><use href="#i-wifi"></use></svg><span><small><span data-i18n="nav.wifi">Wi-Fi</span><span id="t-wifi-sig"></span></small><b>–</b></span></a>
-      <a class="tile" id="t-bt" href="#bluetooth"><svg class="i" aria-hidden="true"><use href="#i-bluetooth"></use></svg><span><small>Bluetooth</small><b>–</b></span></a>
-      <a class="tile" id="t-dsp" href="#sound"><svg class="i" aria-hidden="true"><use href="#i-sound"></use></svg><span><small data-zh="音频">Audio</small><b>–</b></span></a>
+      <div class="tile" id="t-mic"><svg class="i" aria-hidden="true"><use href="#i-mic"/></svg><span><small data-i18n="feature.voice">Microphones</small><b>–</b></span></div>
+      <a class="tile" id="t-voice" href="#voice"><svg class="i" aria-hidden="true"><use href="#i-sparkle"/></svg><span><small data-i18n="feature.assistant">Voice assistant</small><b>–</b></span></a>
+      <a class="tile" id="t-next" href="#alarm-dialog" aria-haspopup="dialog"><svg class="i" aria-hidden="true"><use href="#i-clock"/></svg><span><small data-i18n="ov.next">Next alarm or timer</small><b>–</b></span></a>
+      <a class="tile" id="t-wifi" href="#wifi"><svg class="i" aria-hidden="true"><use href="#i-wifi"/></svg><span><small><span data-i18n="nav.wifi">Wi-Fi</span><span id="t-wifi-sig"></span></small><b>–</b></span></a>
+      <a class="tile" id="t-bt" href="#bluetooth"><svg class="i" aria-hidden="true"><use href="#i-bluetooth"/></svg><span><small>Bluetooth</small><b>–</b></span></a>
+      <a class="tile" id="t-dsp" href="#sound"><svg class="i" aria-hidden="true"><use href="#i-sound"/></svg><span><small data-i18n="feature.dsp">Speaker tuning</small><b>–</b></span></a>
     </div>
   </div>
 </section>
 
 <section id="view-music" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.music">Music</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.music">Music</h2><p class="lead" data-i18n="mu.lead">Drop songs onto the page and play them on the speaker.</p></div></div>
   <div class="music">
     <div class="card" id="player">
       <div class="now">
-        <div class="art"><svg class="i" aria-hidden="true"><use href="#i-music"></use></svg></div>
+        <div class="art"><svg class="i" aria-hidden="true"><use href="#i-music"/></svg></div>
         <div class="stack">
           <span class="name muted" id="p-title" data-i18n="pl.nothing">Nothing playing</span>
           <span class="meta"><span id="p-state">–</span><button id="p-add" class="link" hidden data-i18n="mu.add">Add songs</button></span>
         </div>
       </div>
-      <div id="p-bar" class="idle" role="slider" tabindex="0" aria-label="Seek" data-i18n-aria="pl.seek" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><div class="trk"><div id="p-fill"></div></div></div>
+      <div id="p-bar" class="idle" role="slider" tabindex="0" aria-label="Seek" data-i18n-aria="pl.seek" aria-valuemin="0"
+           aria-valuemax="0" aria-valuenow="0"><div class="trk"><div id="p-fill"></div></div></div>
       <div class="times"><span id="p-el">0:00</span><span id="p-dur">0:00</span></div>
       <div class="p-ctl">
-        <button id="p-prev" class="ib round ghost" title="Previous" aria-label="Previous" data-i18n-title="pl.prev" data-i18n-aria="pl.prev" disabled><svg class="i" aria-hidden="true"><use href="#i-prev"></use></svg></button>
-        <button id="p-toggle" class="ib round pri" title="Play" aria-label="Play" data-i18n-title="pl.play" data-i18n-aria="pl.play" disabled><svg class="i" aria-hidden="true"><use href="#i-play"></use></svg></button>
-        <button id="p-next" class="ib round ghost" title="Next" aria-label="Next" data-i18n-title="pl.next" data-i18n-aria="pl.next" disabled><svg class="i" aria-hidden="true"><use href="#i-next"></use></svg></button>
-        <button id="p-stop" class="ib round ghost" title="Stop" aria-label="Stop" data-i18n-title="pl.stop" data-i18n-aria="pl.stop" disabled><svg class="i" aria-hidden="true"><use href="#i-stop"></use></svg></button>
+        <button id="p-prev" class="ib round ghost" title="Previous" aria-label="Previous" data-i18n-title="pl.prev" data-i18n-aria="pl.prev" disabled><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
+        <button id="p-toggle" class="ib round pri" title="Play" aria-label="Play" data-i18n-title="pl.play" data-i18n-aria="pl.play" disabled><svg class="i" aria-hidden="true"><use href="#i-play"/></svg></button>
+        <button id="p-next" class="ib round ghost" title="Next" aria-label="Next" data-i18n-title="pl.next" data-i18n-aria="pl.next" disabled><svg class="i" aria-hidden="true"><use href="#i-next"/></svg></button>
+        <button id="p-stop" class="ib round ghost" title="Stop" aria-label="Stop" data-i18n-title="pl.stop" data-i18n-aria="pl.stop" disabled><svg class="i" aria-hidden="true"><use href="#i-stop"/></svg></button>
       </div>
       <div class="volrow">
-        <button class="ib mute" aria-pressed="false" aria-label="Mute" title="Mute media" data-i18n-aria="com.mute" data-i18n-title="com.mute" disabled><svg class="i" aria-hidden="true"><use href="#i-vol"></use></svg></button>
+        <button class="ib mute" aria-pressed="false" aria-label="Mute" title="Mute" data-i18n-aria="com.mute" data-i18n-title="com.mute" disabled><svg class="i" aria-hidden="true"><use href="#i-vol"/></svg></button>
         <input class="vol" type="range" min="0" max="100" step="1" aria-label="Volume" data-i18n-aria="com.volume" disabled>
         <span class="vol-pct">–</span>
       </div>
     </div>
     <div class="card">
-      <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-music"></use></svg><span data-i18n="mu.library">Library</span></h3><span class="muted" id="storage">–</span></div>
+      <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-music"/></svg><span data-i18n="mu.library">Library</span></h3><span class="muted" id="storage">–</span></div>
       <div class="meter"><div id="storage-bar"></div></div>
       <label id="drop">
         <input id="files" type="file" accept="audio/*" multiple>
-        <svg class="i" aria-hidden="true"><use href="#i-up"></use></svg>
+        <svg class="i" aria-hidden="true"><use href="#i-up"/></svg>
         <span class="fine" data-i18n="mu.drop">Drop audio files here or <b>choose files</b></span><span class="coarse" data-i18n="mu.choose"><b>Choose audio files</b></span>
       </label>
       <ul class="rows" id="uploads"></ul>
       <ul class="rows" id="songs"></ul>
       <div id="songs-empty" hidden data-i18n="mu.empty">No songs yet.</div>
       <ul class="rows" data-rows="webui.storage_mb"></ul>
-      <p class="note" data-i18n="mu.note">Files are converted in your browser and kept in RAM.</p>
+      <p class="note" data-i18n="mu.note">Songs are converted in the browser and kept in the speaker's memory until it reboots.</p>
     </div>
   </div>
 </section>
 
 <section id="view-sound" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.sound">Sound</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.sound">Sound</h2><p class="lead" data-i18n="snd.lead">Volume, tone and the tuning of the speaker.</p></div></div>
   <div class="cols">
     <div class="col">
-      <div class="card first" id="sl1-sound">
-        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-vol"></use></svg><span data-i18n="com.volume">Volume</span></h3>
+      <div class="card first">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-vol"/></svg><span data-i18n="com.volume">Volume</span></h3>
         <div class="volrow">
-          <button class="ib mute" aria-pressed="false" aria-label="Mute" title="Mute media" data-i18n-aria="com.mute" data-i18n-title="com.mute" disabled><svg class="i" aria-hidden="true"><use href="#i-vol"></use></svg></button>
+          <button class="ib mute" aria-pressed="false" aria-label="Mute" title="Mute" data-i18n-aria="com.mute" data-i18n-title="com.mute" disabled><svg class="i" aria-hidden="true"><use href="#i-vol"/></svg></button>
           <input class="vol" type="range" min="0" max="100" step="1" aria-label="Volume" data-i18n-aria="com.volume" disabled>
           <span class="vol-pct">–</span>
         </div>
         <div class="note vol-info">–</div>
-        <dl class="kv"><dt data-zh="模拟增益">Analogue gain</dt><dd id="amp">–</dd><dt data-zh="固定提示音">Fixed prompts</dt><dd id="fixed">–</dd></dl></div>
+        <ul class="rows" id="playback-controls"></ul>
+        <p class="note" data-i18n="snd.ringNote">Whether volume changes show on the ring is set under <a href="#ring">Light ring</a>.</p>
+      </div>
+      <div class="card" data-more="sound" hidden>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-dots"/></svg><span data-i18n="com.advanced">Advanced</span></h3>
+        <ul class="rows"></ul>
       </div>
     </div>
+    <div class="col">
+      <div class="card first">
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-sound"/></svg><span data-i18n="snd.tone">Tone</span></h3><button id="eq-flat" hidden data-i18n="snd.flat">Flat</button></div>
+        <p class="muted" data-i18n="snd.toneNote">On top of the speaker tuning. Changes are heard at once.</p>
+        <ul class="rows" id="tone-controls"></ul>
+      </div>
+      <div class="card">
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-speaker"/></svg><span data-i18n="feature.dsp">Equalizer</span></h3><span class="hsw"><span class="pill" id="sd-dsp">–</span><span data-switch="dsp" data-pill></span></span></div>
+        <p class="muted" data-i18n="snd.dspNote">Equalizer</p>
+      </div>
+    </div>
+    <div class="card wide" data-optional id="sound-aux" hidden>
+      <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-music"/></svg><span data-i18n="feature.aux">Aux input</span></h3>
+      <ul class="rows split three" data-rows="mode:aux speaker.channel speaker.output"></ul>
+    </div>
+  </div>
 </section>
 
 <section id="view-voice" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.voice">Voice</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.voice">Voice</h2><p class="lead" data-i18n="vc.lead">The wake word, the assistant and what it needs.</p></div></div>
   <div class="cols">
     <div class="col">
-      <div class="card" id="sl1-voice">
-        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-sparkle"></use></svg><span data-i18n="vc.assistant">Assistant</span></h3>
-        <dl class="kv"><dt data-zh="麦克风">Microphones</dt><dd id="mic">–</dd><dt data-zh="唤醒词库">Wake model</dt><dd id="wake">–</dd><dt data-zh="回声消除">Echo cancellation</dt><dd id="aec">–</dd><dt data-zh="方位校准">Direction calibration</dt><dd id="cal">–</dd></dl><div class="bar"><button id="mic-toggle"></button></div></div>
+
+      <div class="card" id="vc-listen" hidden>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="vc.listen">Listening</span></h3><span class="pill" id="vc-state">–</span></div>
+        <svg class="beams" id="beams" viewBox="-103 -103 206 206" role="img" aria-label="The speaker from above, and how loud each direction is" data-i18n-aria="vc.beamsAria"></svg>
+        <p class="said" id="vc-said"></p>
+        <dl class="kv">
+          <dt data-i18n="vc.direction">Direction</dt><dd id="vc-beam">–</dd>
+          <dt data-i18n="vc.snr">Over the noise</dt><dd id="vc-snr">–</dd>
+          <dt data-i18n="vc.wakeHeard">Wake word</dt><dd id="vc-wake">–</dd>
+        </dl>
+
+        <div class="legend" aria-hidden="true">
+          <span><svg viewBox="0 0 16 12"><rect y="1" width="16" height="10" rx="2" fill="var(--tile)"/><rect y="5" width="16" height="6" rx="2" fill="var(--level)" opacity=".8"/></svg><span data-i18n="vc.lgLevel">Level over the noise</span></span>
+          <span><svg viewBox="0 0 16 12"><rect x=".6" y="1.6" width="14.8" height="8.8" rx="2" fill="none" stroke="var(--fg)" stroke-opacity=".55" stroke-width="1.2"/></svg><span data-i18n="vc.lgBeam">Beam in use</span></span>
+          <span><svg viewBox="0 0 16 12"><circle cx="8" cy="6" r="3.2" fill="var(--voice)"/><circle cx="8" cy="6" r="5.6" fill="var(--voice)" opacity=".2"/></svg><span data-i18n="vc.lgVoice">Voice</span></span>
+          <span><svg viewBox="0 0 16 12"><path d="M1 9a9 9 0 0 1 14 0" fill="none" stroke="var(--led)" stroke-width="2.4"/></svg><span data-i18n="nav.ring">Light ring</span></span>
+        </div>
+        <p class="note" id="vc-hint" data-i18n="vc.hint">The speaker from above: Volume down at the top, the microphone button on the right, Volume up at the bottom, Action on the left. Each tile is one direction the microphones listen in and fills when a sound comes from there; the outlined one is in use.</p>
+        <div class="bar" id="vc-hint-bar" hidden><button id="vc-reboot" data-admin data-i18n="com.rebootNow">Reboot now</button></div>
+      </div>
+
+    </div>
+    <div class="col">
+      <div class="card" id="voice-calibration">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-mic"/></svg><span data-i18n="cmcc.speaker.calibration">Calibration</span></h3>
       </div>
     </div>
+  </div>
 </section>
 
 <section id="view-ring" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.ring">Indicator</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.speaker">Speaker</p><h2 data-i18n="nav.ring">Light ring</h2><p class="lead" data-i18n="lr.lead">What the twelve lights on top show, and how bright.</p></div></div>
   <div class="cols">
     <div class="col">
       <div class="card hero">
-        <svg class="ringsvg" viewBox="-53 -53 106 106" role="img" aria-label="Light ring" data-i18n-aria="nav.ring"><g transform="translate(-50 -50)"><defs>
-    <radialGradient id="sl1-m2-rim" cx="50%" cy="40%" r="62%"><stop offset="0" stop-color="#3b4048"/><stop offset="1" stop-color="#17191d"/></radialGradient>
-    <radialGradient id="sl1-m2-cap" cx="42%" cy="30%" r="78%"><stop offset="0" stop-color="#434951"/><stop offset=".6" stop-color="#2d3137"/><stop offset="1" stop-color="#22262b"/></radialGradient>
-    <linearGradient id="sl1-m2-btn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#25292e"/><stop offset="1" stop-color="#3a3f46"/></linearGradient>
-    <filter id="sl1-m2-blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="2.4"/></filter>
-    <filter id="sl1-m2-diffuse" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation=".75"/></filter>
-    <mask id="sl1-m2-cut" maskUnits="userSpaceOnUse" x="40" y="19" width="20" height="20"><rect x="40" y="19" width="20" height="20" fill="#fff"/><path d="M47.15 26.15l5.7 5.7" stroke="#000" stroke-width="2.3" stroke-linecap="round"/></mask>
-    </defs>
-    <circle cx="50" cy="50" r="49.6" fill="url(#sl1-m2-rim)"/>
-    <circle cx="50" cy="50" r="45.5" fill="none" stroke="#090b0d" stroke-width="3.8"/>
-    <circle cx="50" cy="50" r="45.5" fill="none" stroke="#5fe3f0" stroke-opacity=".1" stroke-width="2.8"/>
-    <circle cx="50" cy="50" r="43.5" fill="url(#sl1-m2-cap)"/>
-    <circle cx="50" cy="50" r="43.3" fill="none" stroke="#fff" stroke-opacity=".07" stroke-width=".4"/>
-    <g fill="#111316"><circle cx="50" cy="17.5" r=".8"/><circle cx="78.1" cy="33.75" r=".8"/><circle cx="78.1" cy="66.25" r=".8"/><circle cx="50" cy="82.5" r=".8"/><circle cx="21.9" cy="66.25" r=".8"/><circle cx="21.9" cy="33.75" r=".8"/></g>
-    <g fill="url(#sl1-m2-btn)" stroke="#121417" stroke-width=".7"><circle cx="50" cy="29" r="6.4"/><circle cx="71" cy="50" r="6.4"/><circle cx="50" cy="71" r="6.4"/><circle cx="29" cy="50" r="6.4"/></g>
-    <g fill="none" stroke="#fff" stroke-opacity=".06" stroke-width=".5"><circle cx="50" cy="29" r="5.8"/><circle cx="71" cy="50" r="5.8"/><circle cx="50" cy="71" r="5.8"/><circle cx="29" cy="50" r="5.8"/></g>
-    <g fill="none" stroke="#8d959f" stroke-width=".75" stroke-linecap="round" pointer-events="none">
-      <circle cx="50" cy="29" r="2.4" mask="url(#sl1-m2-cut)"/><path d="M47.15 26.15l5.7 5.7M71 47.6v4.8M68.6 50h4.8M29 47.6v4.8"/>
-      <path d="M48 68.5l5 2.5-5 2.5z" fill="#c9ced4" stroke="none"/></g>
-<circle class="sl1-lamp" cx="50" cy="50" r="2.5" stroke="#747982" stroke-width=".5"/></g></svg>
+        <svg class="ringsvg" viewBox="-53 -53 106 106" role="img" aria-label="Light ring" data-i18n-aria="nav.ring"></svg>
         <div class="hero-main">
           <h3 data-i18n="lr.now">Right now</h3>
           <dl class="kv" style="margin-top:12px">
             <dt data-i18n="feature.voice">Microphones</dt><dd id="lr-mic">–</dd>
-            <dt>RGB</dt><dd id="lr-light">–</dd>
+            <dt data-i18n="lr.light">Light sensor (raw)</dt><dd id="lr-light">–</dd>
           </dl>
-          <div class="bar"><input type="color" id="idle-color" aria-label="Idle RGB"><button id="reset-color" data-zh="恢复默认白灯">Default white</button></div></div>
+          <p class="note" data-i18n="lr.red">Red all around: the microphones are muted with the button on top.</p>
+        </div>
       </div>
+      <div class="card" data-optional>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-wave"/></svg><span data-i18n="feature.visualizer">Sound display</span></h3><span class="hsw" data-switch="visualizer"></span></div>
+        <p class="muted" data-i18n="lr.vizNote">The ring moves with whatever the speaker plays.</p>
+        <ul class="rows" data-rows="visualizer.style"></ul>
       </div>
     </div>
+    <div class="col">
+      <div class="card" data-more="ring" hidden>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-dots"/></svg><span data-i18n="com.advanced">Advanced</span></h3>
+        <ul class="rows"></ul>
+      </div>
+    </div>
+    <div class="card wide" data-optional>
+      <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-ring"/></svg><span data-i18n="lr.ring">Ring</span></h3><span class="hsw" data-switch="ring"></span></div>
+      <ul class="rows split" data-rows="ring.auto_brightness ring.min_brightness volume.ring svc:bootanim"></ul>
+    </div>
+  </div>
 </section>
 
 <section id="view-wifi" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.connections">Connections</p><h2 data-i18n="nav.wifi">Wi-Fi</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.connections">Connections</p><h2 data-i18n="nav.wifi">Wi-Fi</h2><p class="lead" data-i18n="wf.lead">The network the speaker joins at every start.</p></div></div>
   <div class="cols">
+    <div class="card wide" data-optional>
+      <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-sliders"/></svg><span data-i18n="wf.radio">Wi-Fi radio</span></h3><span class="hsw" data-switch="wifi"></span></div>
+      <ul class="rows" data-rows="wifi.country"></ul>
+    </div>
     <div class="col">
       <div class="card first">
-        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-wifi"></use></svg><span data-i18n="wf.network">Network</span></h3><span class="pill" id="wifi-state">–</span></div>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-wifi"/></svg><span data-i18n="wf.network">Network</span></h3><span class="pill" id="wifi-state">–</span></div>
         <div class="sum"><span id="wifi-bars"></span><span id="wifi-ssid">–</span></div>
         <dl class="kv">
           <dt>Signal</dt><dd id="wifi-signal">–</dd>
@@ -289,25 +337,39 @@
         <div class="bar">
           <button id="wifi-scan" data-admin data-i18n="com.scan">Scan</button>
           <button id="wifi-other" data-admin data-i18n="wf.other">Other…</button>
-          </div>
+          <button id="wifi-forget" class="ghost danger" data-admin><span data-i18n="wf.forget">Forget network</span></button>
+        </div>
         <form id="wifi-form" class="join" hidden>
           <input id="wifi-ssid-in" type="text" placeholder="Network name" maxlength="32" required aria-label="Network name" data-i18n-ph="wf.ssid" data-i18n-aria="wf.ssid">
-          <input id="wifi-pass-in" type="password" placeholder="Passphrase" minlength="8" maxlength="63" required autocomplete="off" aria-label="Passphrase" data-i18n-ph="wf.pass" data-i18n-aria="wf.pass">
+          <input id="wifi-pass-in" type="password" placeholder="Passphrase" minlength="8" maxlength="63" required
+                 autocomplete="off" aria-label="Passphrase" data-i18n-ph="wf.pass" data-i18n-aria="wf.pass">
           <div><button type="submit" class="pri" data-i18n="wf.connect">Connect</button><button type="button" id="wifi-cancel" class="ghost" data-i18n="com.cancel">Cancel</button></div>
         </form>
         <ul class="rows wrap" id="wifi-list"></ul>
-        <p class="note" data-i18n="wf.note">The speaker saves the network after connecting.</p>
+        <p class="note" data-i18n="wf.note">WPA2-Personal. The network is saved on the speaker and joined at every start.</p>
       </div>
     </div>
+    <div class="col">
+      <div class="card" data-optional>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-cast"/></svg>AirPlay</h3><span class="hsw" data-switch="airplay"></span></div>
+        <p class="muted" data-i18n="wf.airplay">iPhones, iPads and Macs on this Wi-Fi network play on the speaker through Shairport Sync, an AirPlay 2 compatible receiver.</p>
+        <ul class="rows" data-rows="name:device"></ul>
+        <p class="note" data-i18n="wf.airplayNote">The volume slider on the iPhone or Mac and the buttons on the speaker set the same volume, up to the maximum volume under <a href="#sound">Sound</a>. While an iPhone or Mac plays, Bluetooth phones and the song library pause; notification sounds can still be heard.</p>
+      </div>
+      <div class="card" data-more="wifi" hidden>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-dots"/></svg><span data-i18n="com.advanced">Advanced</span></h3>
+        <ul class="rows"></ul>
+      </div>
     </div>
+  </div>
 </section>
 
 <section id="view-bluetooth" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.connections">Connections</p><h2>Bluetooth</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.connections">Connections</p><h2>Bluetooth</h2><p class="lead" data-i18n="bt.lead">Phones play on the speaker as on any Bluetooth speaker.</p></div></div>
   <div class="cols">
     <div class="col">
       <div class="card">
-        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-bluetooth"></use></svg><span data-i18n="bt.radio">Bluetooth radio</span></h3>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-bluetooth"/></svg><span data-i18n="bt.radio">Bluetooth radio</span></h3>
           <button id="bt-power" class="sw" role="switch" aria-checked="false" aria-label="Bluetooth power" data-i18n-aria="bt.power" disabled></button></div>
         <dl class="kv">
           <dt>Bluetooth</dt><dd id="bt-state">–</dd>
@@ -315,104 +377,218 @@
           <dt data-i18n="bt.addr">Address</dt><dd id="bt-addr">–</dd>
           <dt data-i18n="bt.speaker">Speaker</dt><dd id="bt-speaker">–</dd>
         </dl>
-        <div class="bar"><button id="bt-pair" data-zh="配对手机">Pair phone</button></div>
-        <div id="bt-pair-prompt" class="stack" hidden aria-live="polite">
-          <p id="bt-pair-message"></p><input id="bt-pin" type="text" autocomplete="off" hidden aria-label="Pairing code">
-          <div class="bar"><button id="bt-accept" data-zh="确认配对">Confirm</button><button id="bt-decline" data-zh="拒绝">Decline</button></div>
-        </div>
-        <div class="bar"><input id="bt-custom" type="text" maxlength="48" aria-label="Bluetooth name"><button id="bt-rename" data-zh="设置蓝牙名">Set name</button></div></div>
+        <div class="ch sub"><h4 data-i18n="bt.paired">Paired phones</h4><button id="bt-pair" disabled data-admin data-i18n="bt.pairing">Pairing mode</button></div>
+        <ul class="rows wrap" id="bt-paired"></ul>
+        <p class="note" data-i18n="bt.note">Pairing mode: also by holding the action button 3 s. Paired phones connect by themselves; the speaker never connects to them. The switch turns the radio off until the next start.</p>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card" data-optional>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-sliders"/></svg><span data-i18n="feature.bluetooth">Bluetooth speaker</span></h3><span class="hsw" data-switch="bluetooth"></span></div>
+        <ul class="rows" data-rows="name:device bluetooth.pair_seconds bluetooth.sound"></ul>
+      </div>
+      <div class="card" data-more="bluetooth" hidden>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-dots"/></svg><span data-i18n="com.advanced">Advanced</span></h3>
+        <ul class="rows"></ul>
+      </div>
     </div>
     <div class="card wide">
-      <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-radar"></use></svg><span data-i18n="bt.nearby">Nearby devices</span></h3><button id="bt-scan" disabled data-admin data-i18n="com.scan">Scan</button></div>
+      <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-radar"/></svg><span data-i18n="bt.nearby">Nearby devices</span></h3><button id="bt-scan" disabled data-admin data-i18n="com.scan">Scan</button></div>
       <ul class="rows wrap split" id="bt-list"></ul>
       <p class="muted" data-i18n="bt.nearbyNote">A look at what the radio hears, to check that it works.</p>
     </div>
   </div>
 </section>
 
+<section id="view-home" hidden>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.connections">Connections</p><h2 data-i18n="nav.home">Smart home</h2><p class="lead" data-i18n="sh.lead">Home Assistant</p></div></div>
+  <div class="cols">
+
+  </div>
+</section>
+
 <section id="view-security" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.security">Security</h2></div><span class="pill warn" id="sec-open" role="status" hidden></span></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.security">Security</h2><p class="lead" data-i18n="sec.lead">Who reaches the speaker, and what they are asked for.</p></div><span class="pill warn" id="sec-open" role="status" hidden></span></div>
   <div class="cols">
     <div class="col">
       <div class="card">
-        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-lock"></use></svg><span data-i18n="sec.login">Login</span></h3><span class="pill" id="auth-state">–</span></div>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-lock"/></svg><span data-i18n="sec.login">Login</span></h3><span class="pill" id="auth-state">–</span></div>
+        <p class="muted" data-i18n="sec.loginNote">One PIN or password for the whole web interface, asked once per browser and again after 30 days or a restart of the speaker. Forgotten: restart the speaker and, once the ring lights up, hold both volume buttons until it flashes green three times (about 10 s).</p>
+        <p class="muted" id="auth-msg" hidden data-i18n="sec.usbOnly">The login is changed over the USB network only.</p>
         <div id="auth-box">
-          <div id="auth-form" class="wz-step"><label class="field"><span data-zh="新 PIN 或密码">New PIN or password</span><input id="new-pin" type="password" minlength="6" maxlength="100" autocomplete="new-password"></label><div class="bar"><button id="usb-auto"></button></div></div>
+          <div id="auth-form" class="wz-step"></div>
           <div class="bar"><button id="auth-save" class="pri" data-i18n="com.save">Save</button><span class="muted" id="auth-problem" role="status"></span></div>
         </div>
       </div>
     </div>
+    <div class="col">
+      <div class="card" data-optional>
+        <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-window"/></svg><span data-i18n="feature.webui">Web interface</span></h3><span class="hsw" data-switch="webui"></span></div>
+        <p class="muted" data-i18n="sec.webuiNote">Nothing is encrypted on the way (no HTTPS). Settings can be changed over USB only, whatever is set here: over Wi-Fi there are the overview, the volume and the music.</p>
+        <ul class="rows" data-rows="webui.listen"></ul>
+      </div>
+      <div class="card" id="ssh-card"></div>
+      <div class="card" data-more="security" hidden>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-dots"/></svg><span data-i18n="com.advanced">Advanced</span></h3>
+        <ul class="rows"></ul>
+      </div>
     </div>
+  </div>
 </section>
 
 <section id="view-system" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2>System</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2>System</h2><p class="lead" data-i18n="sys.lead">The software on the speaker, its updates, and restarting.</p></div></div>
   <div class="cols">
     <div class="col">
       <div class="card">
-        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-info"></use></svg><span data-i18n="sys.about">About</span></h3>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-info"/></svg><span data-i18n="sys.about">About</span></h3>
         <dl class="kv">
           <dt data-i18n="nav.device">Device</dt><dd id="sys-model">–</dd>
           <dt data-i18n="sys.release">Release</dt><dd id="release">–</dd>
           <dt>Kernel</dt><dd id="kernel">–</dd>
           <dt data-i18n="sys.running">Running for</dt><dd id="sys-uptime">–</dd>
-        <dt>USB NCM</dt><dd id="sys-usb">–</dd><dt>Wi-Fi</dt><dd id="sys-wifi">–</dd></dl>
+        </dl>
+
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <div class="ch flat">
+          <svg class="i ico" aria-hidden="true"><use href="#i-power"/></svg><div class="stack"><h3 data-i18n="sys.restart">Restart</h3><span class="meta" data-i18n="sys.restartNote">Music, timers and alarms stop for about a minute. The page reconnects by itself.</span></div>
+          <button id="reboot" data-admin data-i18n="sys.reboot">Reboot</button>
         </div>
+      </div>
+      <div class="card">
+        <div class="ch flat">
+          <svg class="i ico" aria-hidden="true"><use href="#i-steps"/></svg><div class="stack"><h3 data-i18n="wz.setup">Setup</h3><span class="meta" data-i18n="sys.setupNote">Login, Wi-Fi and device name.</span></div>
+          <button id="setup-again" data-admin data-i18n="sys.setupAgain">Run setup again</button>
+        </div>
+      </div>
     </div>
+    <div class="card wide" id="upd-card">
+
     </div>
+  </div>
 </section>
 
 <section id="view-storage" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.storage">Backup and storage</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.storage">Backup and storage</h2><p class="lead" data-i18n="sto.lead">Speaker preferences.</p></div></div>
   <div class="cols">
     <div class="col">
+
       <div class="card" id="backup-card">
-        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-down"></use></svg><span data-i18n="bk.title">Settings backup</span></h3>
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-down"/></svg><span data-i18n="bk.title">Settings backup</span></h3>
+        <p class="muted" data-i18n="bk.text">Volume and light settings</p>
         <div class="bar">
-          <button id="data-export" data-admin><svg class="i" aria-hidden="true"><use href="#i-down"></use></svg><span data-i18n="bk.download">Download backup</span></button>
-          <button id="data-pick" data-admin data-i18n="bk.restore">Restore backup…</button>
-          <input type="file" id="data-import" accept=".json,application/json" hidden>
+          <button id="data-export" data-admin><svg class="i" aria-hidden="true"><use href="#i-down"/></svg><span data-i18n="bk.download">Download backup</span></button>
+          <button id="data-pick" data-admin data-i18n="bk.restore" disabled>Restore backup…</button>
+          <input type="file" id="data-import" accept=".tar,application/x-tar" hidden>
         </div>
-        <p class="note" data-zh="备份媒体音量和待机灯色，可恢复到本次启动。">Back up media volume and idle colour, or restore them for this boot.</p></div>
+
+      </div>
     </div>
-    </div>
+
+  </div>
 </section>
 
 <section id="view-debug" hidden>
   <div class="vh">
-    <div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.debug">Diagnostics</h2></div>
+    <div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.debug">Diagnostics</h2><p class="lead" data-i18n="dbg.lead">Logs, what runs, and the hardware.</p></div>
     <div class="seg" id="debug-tabs" role="tablist">
       <button role="tab" data-tab="log" aria-selected="true" data-i18n="dbg.log">Kernel log</button>
       <button role="tab" data-tab="procs" aria-selected="false" data-i18n="dbg.procs">Processes</button>
       <button role="tab" data-tab="sysinfo" aria-selected="false" data-i18n="dbg.storage">Storage</button>
-      </div>
+      <button role="tab" data-tab="hw" aria-selected="false" data-i18n="dbg.hw">Hardware</button>
+    </div>
   </div>
   <div class="card" id="tab-log" role="tabpanel">
+    <div class="bar" id="report-actions">
+      <button type="button" id="report-save" data-i18n="report.save">Save snapshot</button>
+      <button type="button" class="pri" id="report-export"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg><span data-i18n="report.export">Download diagnostics</span></button>
+      <a class="muted" id="report-access" href="#security" data-i18n="report.access" hidden>Enable Web login or use USB.</a>
+    </div>
     <div class="tools">
+      <select id="log-src" class="grow" aria-label="Log" data-i18n-aria="dbg.logAria">
+        <option value="current" data-i18n="dbg.current">This boot</option>
+        <option value="previous" data-i18n="dbg.previous">Previous boot (pstore)</option>
+      </select>
       <input id="log-filter" class="grow" type="search" placeholder="Filter" aria-label="Filter" data-i18n-ph="dbg.filter" data-i18n-aria="dbg.filter">
       <label><input id="log-follow" type="checkbox" checked> <span data-i18n="dbg.follow">Follow</span></label>
       <button id="log-refresh" data-i18n="com.refresh">Refresh</button>
-      <button id="log-save"><svg class="i" aria-hidden="true"><use href="#i-down"></use></svg><span data-i18n="com.download">Download</span></button>
+      <button id="log-save"><svg class="i" aria-hidden="true"><use href="#i-down"/></svg><span data-i18n="com.download">Download</span></button>
     </div>
     <pre class="text" id="log"></pre>
   </div>
   <div class="card" id="tab-procs" role="tabpanel" hidden>
-    <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-list"></use></svg><span data-i18n="dbg.procs">Processes</span></h3><button id="procs-refresh" data-i18n="com.refresh">Refresh</button></div>
+    <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-list"/></svg><span data-i18n="dbg.procs">Processes</span></h3><button id="procs-refresh" data-i18n="com.refresh">Refresh</button></div>
     <pre class="text" id="procs"></pre>
   </div>
   <div class="card" id="tab-sysinfo" role="tabpanel" hidden>
-    <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-disk"></use></svg><span data-i18n="dbg.storageTitle">Storage, mounts and modules</span></h3><button id="sysinfo-refresh" data-i18n="com.refresh">Refresh</button></div>
+    <div class="ch"><h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-disk"/></svg><span data-i18n="dbg.storageTitle">Storage, mounts and modules</span></h3><button id="sysinfo-refresh" data-i18n="com.refresh">Refresh</button></div>
     <pre class="text" id="sysinfo"></pre>
   </div>
-  </section>
+  <div class="cols" id="tab-hw" role="tabpanel" hidden>
+    <div class="col">
+      <div class="card">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-system"/></svg>CPU</h3>
+        <div class="big" id="cpu-pct">–</div>
+        <p class="note" id="cpu-tts" hidden></p>
+        <div class="meter"><div id="cpu-bar"></div></div>
+        <dl class="kv">
+          <dt data-i18n="ov.cores">Cores, MHz</dt><dd id="cpu-freq">–</dd>
+          <dt data-i18n="ov.max">Maximum</dt><dd id="cpu-max">–</dd>
+          <dt data-i18n="ov.governor">Governor</dt><dd id="cpu-gov">–</dd>
+          <dt data-i18n="ov.load">Load</dt><dd id="load">–</dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-memory"/></svg><span data-i18n="ov.memory">Memory</span></h3>
+        <div class="big" id="mem-pct">–</div>
+        <div class="meter"><div id="mem-bar"></div></div>
+        <dl class="kv">
+          <dt data-i18n="ov.used">Used</dt><dd id="mem-used">–</dd>
+          <dt data-i18n="ov.total">Total</dt><dd id="mem-total">–</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="col">
+      <div class="card">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-temp"/></svg><span data-i18n="ov.temps">Temperatures</span></h3>
+        <div id="temps"></div>
+      </div>
+      <div class="card">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-info"/></svg><span data-i18n="nav.device">Device</span></h3>
+        <dl class="kv">
+          <dt data-i18n="ov.uptime">Uptime</dt><dd id="uptime">–</dd>
+          <dt data-i18n="ov.clock">Clock (UTC)</dt><dd id="clock">–</dd>
+          <dt data-i18n="ov.lightVis">Light (visible)</dt><dd id="light-vis">–</dd>
+          <dt data-i18n="ov.lightIr">Light (IR)</dt><dd id="light-ir">–</dd>
+        </dl>
+      </div>
+      <div class="card">
+        <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-transfer"/></svg><span data-i18n="ov.usb">USB network</span></h3>
+        <dl class="kv">
+          <dt data-i18n="ov.rx">Receive</dt><dd id="net-rx">–</dd>
+          <dt data-i18n="ov.tx">Transmit</dt><dd id="net-tx">–</dd>
+          <dt data-i18n="ov.rxTotal">Total received</dt><dd id="net-rx-total">–</dd>
+          <dt data-i18n="ov.txTotal">Total sent</dt><dd id="net-tx-total">–</dd>
+        </dl>
+      </div>
+    </div>
+    <div class="card wide">
+      <h3 class="ct"><svg class="i ico" aria-hidden="true"><use href="#i-bolt"/></svg><span data-i18n="ov.rails">Power rails</span></h3>
+      <dl class="kv" id="rails"></dl>
+    </div>
+  </div>
+</section>
 
 <section id="view-files" hidden>
-  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.files">Files</h2></div></div>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="nav.files">Files</h2><p class="lead" data-i18n="fb.lead">A look into the speaker's filesystem.</p></div></div>
   <div class="col">
     <div class="card">
       <div id="fb-crumbs"></div>
       <ul class="rows wrap" id="fb-list"></ul>
-      <p class="note" data-i18n="fb.note">Read-only board information, audio and network status.</p>
+      <p class="note" data-i18n="fb.note">Read-only. Device nodes, the kernel message stream, process memory and debugfs are not offered.</p>
     </div>
     <div class="card" id="fb-view" hidden>
       <div class="ch"><h3 id="fb-name"></h3><button id="fb-close" data-i18n="com.close">Close</button></div>
@@ -420,18 +596,141 @@
     </div>
   </div>
 </section>
+
+<section id="view-setup" hidden>
+  <div class="vh"><div><p class="eyebrow" data-i18n="nav.device">Device</p><h2 data-i18n="wz.setup">Setup</h2></div><button id="wz-later" class="ghost" data-i18n="wz.later">Not now</button></div>
+  <ul id="wz-dots" aria-hidden="true"></ul>
+  <div class="card">
+    <p class="muted" id="wz-count" role="status"></p>
+
+    <div class="wz-step" data-step="welcome">
+      <h3 class="grad" data-i18n="wz.welcome">Welcome</h3>
+      <p data-i18n="wz.intro">Set up your speaker.</p>
+      <p data-i18n="wz.steps">A few steps get it ready:</p>
+      <ul class="plain">
+        <li data-i18n="wz.stepAuth"><b>Login</b>: a PIN or password for this web interface</li>
+
+        <li data-i18n="wz.stepWifi"><b>Wi-Fi</b>: the network the speaker joins</li>
+        <li data-i18n="wz.stepName"><b>Device name</b>: what phones and computers show for the speaker</li>
+
+      </ul>
+      <p class="note" data-i18n="wz.skipNote">Every step can be skipped and done later; the setup can be run again from System.</p>
+    </div>
+
+    <div class="wz-step" data-step="auth" hidden>
+      <div class="ch flat"><h3 data-i18n="wz.auth">Protect the web interface</h3><span class="pill" id="wz-auth-state">–</span></div>
+      <p data-i18n="wz.authText">This web interface controls the whole speaker: music, volume, Wi-Fi, services, files. A PIN or password keeps everyone else in your network out. It is asked once per browser, and again after 30 days or a restart of the speaker.</p>
+      <div id="wz-auth-form" class="wz-step"></div>
+      <p class="note" data-i18n="wz.authNote">Nothing is encrypted on the way (no HTTPS): the PIN or password can be read by whoever can listen in on the network, so use the web interface in your own network only and never open it to the internet. Forgotten: restart the speaker and, once the ring lights up, hold both volume buttons until it flashes green three times (about 10 s).</p>
+    </div>
+
+
+    <div class="wz-step" data-step="wifi" hidden>
+      <div class="ch flat"><h3 data-i18n="nav.wifi">Wi-Fi</h3><span class="pill" id="wz-wifi-state">–</span></div>
+      <p id="wz-wifi-now">–</p>
+      <div class="bar">
+        <button id="wz-wifi-scan" data-i18n="com.scan">Scan</button>
+        <button id="wz-wifi-other" data-i18n="wf.other">Other…</button>
+      </div>
+      <form id="wz-wifi-form" class="join" hidden>
+        <input id="wz-wifi-ssid" type="text" placeholder="Network name" maxlength="32" required aria-label="Network name" data-i18n-ph="wf.ssid" data-i18n-aria="wf.ssid">
+        <input id="wz-wifi-pass" type="password" placeholder="Passphrase" minlength="8" maxlength="63" required
+               autocomplete="off" aria-label="Passphrase" data-i18n-ph="wf.pass" data-i18n-aria="wf.pass">
+        <div><button type="submit" class="pri" data-i18n="wf.connect">Connect</button><button type="button" id="wz-wifi-cancel" class="ghost" data-i18n="com.cancel">Cancel</button></div>
+      </form>
+      <ul class="rows wrap" id="wz-wifi-list"></ul>
+      <p class="note" data-i18n="wz.wifiNote">WPA2-Personal. The network is saved on the speaker and joined at every boot. Without Wi-Fi the speaker is reached over USB only, and the clock is not set.</p>
+    </div>
+
+    <div class="wz-step" data-step="name" hidden>
+      <h3 data-i18n="wz.name">Device name</h3>
+      <p data-i18n="wz.nameText">The name phones, iPhones and Macs show for the speaker, for Bluetooth and AirPlay alike.</p>
+      <label class="field"><span data-i18n="dev.name">Name</span><input id="wz-name" type="text" maxlength="48" placeholder="{{.Model}}"></label>
+      <p class="muted" id="wz-name-both" hidden></p>
+      <p class="note" data-i18n="wz.nameNote">Up to 48 characters. A new name takes effect after a reboot.</p>
+    </div>
+
+
+    <div class="wz-step" data-step="done" hidden>
+      <h3 data-i18n="wz.allSet">All set</h3>
+      <ul class="rows" id="wz-summary"></ul>
+      <p class="callout" id="wz-reboot" hidden><span data-i18n="com.pending">Some changes take effect after a reboot.</span><button id="wz-reboot-now" data-admin data-i18n="com.rebootNow">Reboot now</button></p>
+      <p class="note" data-i18n="wz.later2">Everything here can be changed later in its category of the menu.</p>
+    </div>
+
+    <div class="wz-foot">
+      <button id="wz-back" class="ghost" data-i18n="wz.back">Back</button>
+      <span id="wz-why" role="status"></span>
+      <button id="wz-skip" class="ghost" data-i18n="wz.skip">Skip</button>
+      <button id="wz-next" class="pri" data-i18n="wz.next">Next</button>
+    </div>
+  </div>
+</section>
 </main>
-<div id="login">
+<div id="login" hidden>
   <div class="card">
     <form id="login-form">
-      <div class="ch"><div class="login-brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"></circle><g class="spin"><circle class="arc t1" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="34 100"></circle><circle class="arc t2" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="18 100" stroke-dashoffset="-16"></circle><circle class="arc head" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="7 100" stroke-dashoffset="-27"></circle></g></svg><h2 class="grad">CMCC SL1</h2></div><div class="seg langsw" role="radiogroup" aria-label="Language" data-i18n-aria="com.language"><button type="button" role="radio" data-lang="en" lang="en">EN</button><button type="button" role="radio" data-lang="zh" lang="zh">中文</button></div></div>
+      <div class="ch"><div class="login-brand"><svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="12"/><g class="spin"><circle class="arc t1" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="34 100"/><circle class="arc t2" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="18 100" stroke-dashoffset="-16"/><circle class="arc head" cx="16" cy="16" r="12" pathLength="100" stroke-dasharray="7 100" stroke-dashoffset="-27"/></g></svg><h2 class="grad">{{.Model}}</h2></div><div class="seg langsw" role="radiogroup" aria-label="Language" data-i18n-aria="com.language"><button type="button" role="radio" data-lang="en" lang="en">EN</button><button type="button" role="radio" data-lang="de" lang="de">DE</button></div></div>
       <label class="field"><span id="login-label" data-i18n="login.cred">PIN or password</span>
         <input id="login-cred" type="password" maxlength="128" required autocomplete="current-password"></label>
       <p class="callout" id="login-msg" role="alert" hidden></p>
       <button type="submit" class="pri" id="login-go" data-i18n="login.go">Log in</button>
-      </form>
+      <p class="note" data-i18n="login.note">Forgotten: restart the speaker and, once the ring lights up, hold both volume buttons until it flashes green three times (about 10 s). That removes the login.</p>
+    </form>
   </div>
 </div>
-<div id="toast" role="status" hidden><span id="toast-text"></span><button id="toast-close" class="ib ghost" aria-label="Close" title="Close" data-i18n-aria="com.close" data-i18n-title="com.close"><svg class="i" aria-hidden="true"><use href="#i-close"></use></svg></button></div>
+<template id="auth-fields">
+  <label class="field"><span data-i18n="auth.ask">Require login</span>
+    <select data-f="scope">
+      <option value="all" data-i18n="auth.all">On Wi-Fi and USB (recommended)</option>
+      <option value="wifi" data-i18n="auth.wifi">On Wi-Fi only: the USB network stays open</option>
+      <option value="off" data-i18n="auth.off">Never: no login</option>
+    </select></label>
+  <p class="callout" data-f="warn-off" hidden data-i18n="auth.warnOff">Without a login, everyone who reaches the web interface can use it: on the USB network everything, and on the Wi-Fi (if it is reachable from all networks) the overview, the volume and the music.</p>
+  <div class="wz-step" data-f="cred">
+    <label class="field"><span data-i18n="auth.with">Login type</span>
+      <select data-f="kind">
+        <option value="pin" data-i18n="auth.kindPin">PIN: digits only, at least 6</option>
+        <option value="password" data-i18n="auth.kindPassword">Password: at least 10 characters</option>
+      </select></label>
+    <p class="callout" data-f="warn-pin" hidden data-i18n="auth.warnPin">The web interface is reachable from the Wi-Fi network. A PIN is quick to guess for a program that keeps trying, even with the pauses the speaker enforces: prefer a password.</p>
+    <label class="field"><span data-f="new-label">PIN</span>
+      <input data-f="new" type="password" maxlength="128" autocomplete="new-password"></label>
+    <p class="note" data-f="rule"></p>
+    <label class="field"><span data-i18n="auth.again">Once more</span>
+      <input data-f="again" type="password" maxlength="128" autocomplete="new-password"></label>
+  </div>
+  <label class="field" data-f="cur-row" hidden><span data-f="cur-label">Current PIN</span>
+    <input data-f="cur" type="password" maxlength="128" autocomplete="current-password"></label>
+</template>
+<div id="toast" role="status" hidden><span id="toast-text"></span><button id="toast-close" class="ib ghost" aria-label="Close" title="Close" data-i18n-aria="com.close" data-i18n-title="com.close"><svg class="i" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+<dialog id="alarm-dialog" aria-labelledby="alarm-title">
+  <div class="ch"><h3 class="ct" id="alarm-title"><svg class="i ico" aria-hidden="true"><use href="#i-clock"/></svg><span data-i18n="alarm.title">Alarms and timer</span></h3><button id="alarm-close" type="button" class="ghost" data-i18n="alarm.done">Done</button></div>
+  <p class="note" id="alarm-clock"></p>
+  <button class="pri" id="alarm-stop" type="button" hidden data-i18n="alarm.stop">Stop ringing</button>
+  <ul class="rows" id="alarm-list"></ul>
+  <form id="alarm-add" class="alarm-line">
+    <input type="time" id="alarm-at" value="07:00" required data-i18n-aria="alarm.time" aria-label="Time">
+    <select id="alarm-repeat" data-i18n-aria="alarm.repeat" aria-label="Repeat"><option value="once" data-i18n="alarm.once">Once</option><option value="daily" data-i18n="alarm.daily">Daily</option><option value="weekdays" data-i18n="alarm.weekdays">Weekdays</option><option value="weekend" data-i18n="alarm.weekend">Weekend</option></select>
+    <button class="pri" data-i18n="alarm.add">Add</button>
+  </form>
+  <form id="timer-start" class="alarm-line"><label for="timer-minutes" data-i18n="alarm.minutes">Timer (min)</label><input type="number" min="1" max="1440" id="timer-minutes" value="10" required><button data-i18n="alarm.start">Start</button></form>
+  <div id="timer-active" class="alarm-line" hidden><strong id="timer-left"></strong><button id="timer-cancel" data-i18n="alarm.cancel">Cancel timer</button></div>
+  <form id="alarm-settings"><label class="alarm-line"><span data-i18n="alarm.zone">Time zone</span><select id="alarm-zone"></select></label>
+    <label class="alarm-line"><span data-i18n="alarm.volume">Alarm volume</span><input type="range" id="alarm-volume" min="1" max="100"><output for="alarm-volume" id="alarm-percent"></output></label>
+    <div class="bar"><button data-i18n="com.save">Save</button></div>
+  </form>
+  <p class="note" role="status" id="alarm-message"></p>
+</dialog>
+<dialog id="ask" aria-labelledby="ask-title">
+  <h3 id="ask-title"></h3>
+  <p id="ask-text"></p>
+  <div class="bar"><button id="ask-no" class="ghost" data-i18n="com.cancel">Cancel</button><button id="ask-yes" class="pri"></button></div>
+</dialog>
+
+<script src="/app.js"></script>
+<script src="/music.js"></script>
+<script src="/wifi-result.js"></script>
+<script src="/speaker.js"></script>
 </body>
 </html>

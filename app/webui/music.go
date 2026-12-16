@@ -44,10 +44,9 @@ func radioStations() []musicItem {
 }
 
 type musicRequest struct {
-	Source, ID, Dir, Query, Action string
-	Method                         string
-	Share                          musicShare
-	Offset                         int
+	Source, ID, Dir, Action string
+	Share                   musicShare
+	Offset                  int
 }
 
 var shareUpdate sync.Mutex
@@ -73,7 +72,7 @@ func musicAction(ctx context.Context, action string, in musicRequest) (any, erro
 	case "settings":
 		s := savedShare()
 		s.Password = ""
-		return map[string]any{"share": s, "netease": musicSignedIn("netease"), "qq": musicSignedIn("qq")}, nil
+		return map[string]any{"share": s}, nil
 	case "mount", "unmount":
 		if !shareUpdate.TryLock() {
 			return nil, errors.New("正在连接共享")
@@ -136,10 +135,6 @@ func musicAction(ctx context.Context, action string, in musicRequest) (any, erro
 		return true, playMusic(in.Source, queue, index)
 	case "control":
 		return true, controlMusic(in.Action, in.Offset)
-	case "login":
-		return startMusicLogin(ctx, in.Source, in.Method)
-	case "poll", "cancel", "logout":
-		return musicLogin(ctx, action, in.Source, in.ID)
 	}
 	return nil, errors.New("未知的音乐操作")
 }
@@ -150,12 +145,6 @@ func listMusic(ctx context.Context, in musicRequest) ([]musicItem, error) {
 		return savedShare().browse(ctx, in.Dir)
 	case "radio":
 		return radioStations(), nil
-	case "netease", "qq":
-		q := strings.TrimSpace(in.Query)
-		if len(q) == 0 || len(q) > 256 {
-			return nil, errors.New("请输入歌名或歌手")
-		}
-		return searchMusic(ctx, in.Source, q)
 	}
 	return nil, errors.New("未知的音乐来源")
 }

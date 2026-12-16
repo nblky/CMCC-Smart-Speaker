@@ -1,0 +1,68 @@
+#!/bin/sh
+set -eu
+umask 077
+state=/run/cmcc-setup-ap
+mkdir -p "$state"
+exec 9>"$state/lock"
+flock -x 9
+
+stop_ap() {
+    for daemon in dnsmasq hostapd; do
+        pidfile=$state/$daemon.pid
+        pid=$(cat "$pidfile" 2>/dev/null || :)
+        if [ -n "$pid" ]; then
+            start-stop-daemon -K -q -p "$pidfile" -x "/usr/sbin/$daemon" || :
+            for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                [ "$(cat "/proc/$pid/comm" 2>/dev/null || :)" = "$daemon" ] || break
+                sleep .1
+            done
+            rm -f "$pidfile"
+        fi
+    done
+    ip -4 addr del 192.168.76.1/24 dev wlan0 2>/dev/null || :
+    ip link set wlan0 down
+    iw dev wlan0 set type managed
+    rm -f "$state/ready"
+}
+
+resume_station() {
+    stop_ap
+    /etc/init.d/S49cmcc-web wifi-start 9>&-
+}
+
+case "${1:-}" in
+    stop) resume_station; exit ;;
+    start) ;;
+    *) exit 2 ;;
+esac
+[ -e /run/cmcc-settings-ready ]
+[ ! -e "$state/ready" ] || exit 0
+ssid=$(/opt/cmcc-web/default-receiver-name)
+case "$ssid" in *-Speaker-????) ;; *) exit 1 ;; esac
+trap 'resume_station' EXIT
+/opt/cmcc-web/dhcp-client stop
+if wpa_cli -i wlan0 ping 2>/dev/null | grep -qx PONG; then
+    wpa_cli -i wlan0 terminate | grep -qx OK
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if ! wpa_cli -i wlan0 ping 2>/dev/null | grep -qx PONG; then break; fi
+        sleep .1
+    done
+fi
+ip link set wlan0 down
+cat >"$state/hostapd.conf" <<EOF
+interface=wlan0
+driver=nl80211
+ssid=$ssid
+hw_mode=g
+channel=6
+max_num_sta=4
+ap_isolate=1
+EOF
+hostapd -B -P "$state/hostapd.pid" "$state/hostapd.conf" 9>&-
+ip addr replace 192.168.76.1/24 dev wlan0
+dnsmasq --conf-file=/dev/null --interface=wlan0 --except-interface=lo --bind-interfaces \
+    --no-resolv --address=/#/192.168.76.1 --dhcp-authoritative \
+    --dhcp-range=192.168.76.10,192.168.76.13,255.255.255.0,10m \
+    --dhcp-leasefile="$state/leases" --pid-file="$state/dnsmasq.pid" 9>&-
+printf '%s\n' "$ssid" >"$state/ready"
+trap - EXIT

@@ -3,7 +3,7 @@ CMCC_WEB_SITE = $(BR2_EXTERNAL_CMCC_SPEAKER_PATH)/app/webui
 CMCC_WEB_SITE_METHOD = local
 CMCC_WEB_LICENSE = GPL-2.0
 CMCC_WEB_LICENSE_FILES = COPYING
-CMCC_WEB_GOMOD = cmcc-sl1/webui
+CMCC_WEB_GOMOD = cmcc-speaker/webui
 CMCC_WEB_DEPENDENCIES = alsa-lib
 CMCC_WEB_GO_ENV = CGO_ENABLED=0
 CMCC_WEB_LDFLAGS = -s -w
@@ -23,7 +23,7 @@ define CMCC_WEB_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(@D)/libasound_module_pcm_cmccusereq.so $(TARGET_DIR)/usr/lib/alsa-lib/libasound_module_pcm_cmccusereq.so
 	$(INSTALL) -D -m 0755 $(@D)/bin/cmcc-web $(TARGET_DIR)/usr/bin/cmcc-web
 	for script in dhcp dhcp-client network-time; do \
-		$(INSTALL) -D -m 0755 $(@D)/$$script $(TARGET_DIR)/opt/sl1-web/$$script; \
+		$(INSTALL) -D -m 0755 $(@D)/$$script $(TARGET_DIR)/opt/cmcc-web/$$script; \
 	done
 endef
 

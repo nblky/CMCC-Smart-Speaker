@@ -10,6 +10,6 @@ mount -t tmpfs -o size=50m,mode=0700 tmpfs /tmp
 /sbin/minis1-usb start
 # NAND tools must finish even when the USB serial port has no reader.
 exec >/run/minis1-installer.log 2>&1
-cmcc-s1-upgrade serve-mini-s1-installer || :
-echo "MINI-S1 installer stopped. Return to BootROM to retry."
+cmcc-upgrade serve-mini-s1-installer || :
+echo "CMCC-MINI S1I installer stopped. Return to BootROM to retry."
 while :; do /bin/busybox sleep 60; done

@@ -1,0 +1,25 @@
+#!/bin/sh
+. /etc/default/cmcc-web
+case "${1:-speaker}" in
+    speaker|--mac) feature=Speaker ;;
+    airplay) feature=AirPlay ;;
+    dlna) feature=DLNA ;;
+    *) exit 2 ;;
+esac
+prefix=$(printf '%s' "${CMCC_MODEL#CMCC-}" | tr ' ' '-')
+mac=$(cat /sys/class/net/wlan0/address 2>/dev/null)
+if [ -z "$mac" ] && [ "$CMCC_MODEL" = CMCC-SL1 ] && [ -r /run/sl1-radio-nvram/WIFI ]; then
+    # Gen2's verified WIFI record stores the interface address at offset four.
+    mac=$(od -An -j4 -N6 -tx1 /run/sl1-radio-nvram/WIFI | awk 'NF == 6 {print $1 ":" $2 ":" $3 ":" $4 ":" $5 ":" $6}')
+fi
+if printf '%s\n' "$mac" | grep -Eiq '^([[:xdigit:]][02468ace]:)([[:xdigit:]]{2}:){4}[[:xdigit:]]{2}$' && [ "$mac" != 00:00:00:00:00:00 ]; then
+    if [ "${1:-}" = --mac ]; then
+        printf '%s\n' "$mac" | tr 'A-F' 'a-f'
+        exit 0
+    fi
+    suffix=$(printf '%s' "${mac#??:??:??:??:}" | tr -d : | tr 'a-f' 'A-F')
+    printf '%s-%s-%s\n' "$prefix" "$feature" "$suffix"
+else
+    [ "${1:-}" != --mac ] || exit 1
+    printf '%s-%s\n' "$prefix" "$feature"
+fi

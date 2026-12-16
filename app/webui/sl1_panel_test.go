@@ -13,16 +13,16 @@ func TestSL1KeyRelease(t *testing.T) {
 	model = "CMCC-SL1"
 	pressed := make(map[uint16]time.Duration)
 	for _, item := range []struct {
-		event s1KeyEvent
+		event cmccKeyEvent
 		want  uint16
 	}{
-		{s1KeyEvent{time.Second, s1KeyMicMute, 0}, 0},
-		{s1KeyEvent{time.Second, s1KeyMicMute, 1}, 0},
-		{s1KeyEvent{2 * time.Second, s1KeyVolumeUp, 1}, 0},
-		{s1KeyEvent{3 * time.Second, s1KeyVolumeUp, 0}, s1KeyVolumeUp},
-		{s1KeyEvent{5 * time.Second, s1KeyMicMute, 2}, 0},
-		{s1KeyEvent{9 * time.Second, s1KeyMicMute, 0}, speakerKeyProvision},
-		{s1KeyEvent{10 * time.Second, s1KeyMicMute, 0}, 0},
+		{cmccKeyEvent{time.Second, cmccKeyMicMute, 0}, 0},
+		{cmccKeyEvent{time.Second, cmccKeyMicMute, 1}, 0},
+		{cmccKeyEvent{2 * time.Second, cmccKeyVolumeUp, 1}, 0},
+		{cmccKeyEvent{3 * time.Second, cmccKeyVolumeUp, 0}, cmccKeyVolumeUp},
+		{cmccKeyEvent{5 * time.Second, cmccKeyMicMute, 2}, 0},
+		{cmccKeyEvent{9 * time.Second, cmccKeyMicMute, 0}, speakerKeyProvision},
+		{cmccKeyEvent{10 * time.Second, cmccKeyMicMute, 0}, 0},
 	} {
 		if got := discreteKey(pressed, item.event); got != item.want {
 			t.Fatalf("%v: got %d want %d", item.event, got, item.want)
@@ -39,11 +39,11 @@ func TestSL1HoldThresholds(t *testing.T) {
 		held time.Duration
 		want uint16
 	}{
-		{s1KeyMicMute, 5999 * time.Millisecond, s1KeyMicMute},
-		{s1KeyMicMute, 6 * time.Second, speakerKeyProvision},
-		{s1KeyMicMute, 9 * time.Second, speakerKeyProvision},
-		{s1KeyPlayPause, 3499 * time.Millisecond, s1KeyPlayPause},
-		{s1KeyPlayPause, 3500 * time.Millisecond, s1KeyPlayPause | s1KeyHoldFlag},
+		{cmccKeyMicMute, 5999 * time.Millisecond, cmccKeyMicMute},
+		{cmccKeyMicMute, 6 * time.Second, speakerKeyProvision},
+		{cmccKeyMicMute, 9 * time.Second, speakerKeyProvision},
+		{cmccKeyPlayPause, 3499 * time.Millisecond, cmccKeyPlayPause},
+		{cmccKeyPlayPause, 3500 * time.Millisecond, cmccKeyPlayPause | cmccKeyHoldFlag},
 	} {
 		if got := speakerKeyGesture(tc.key, tc.held); got != tc.want {
 			t.Errorf("held key %d for %s: got %d, want %d", tc.key, tc.held, got, tc.want)
@@ -52,7 +52,7 @@ func TestSL1HoldThresholds(t *testing.T) {
 }
 
 func TestSL1BearingFit(t *testing.T) {
-	legacy := s1AcousticProfile{Axes: [2][]float64{{0, .02, .06, .08, .06, .02}, {0, .035, .035, 0, -.035, -.035}}}
+	legacy := cmccAcousticProfile{Axes: [2][]float64{{0, .02, .06, .08, .06, .02}, {0, .035, .035, 0, -.035, -.035}}}
 	samples := legacy.sl1Bearings()
 	for i := 2; i < len(samples); i++ {
 		x, y := math.Sincos(float64(sl1BearingAngles[i]) * math.Pi / 180)
@@ -85,34 +85,34 @@ func TestSL1BearingFit(t *testing.T) {
 }
 
 func TestSL1SingleLightUsesSharedMusicSettings(t *testing.T) {
-	savedModel, savedMeter, savedAt := model, s1Array.music, s1Array.musicAt
-	t.Cleanup(func() { model, s1Array.music, s1Array.musicAt = savedModel, savedMeter, savedAt })
+	savedModel, savedMeter, savedAt := model, cmccArray.music, cmccArray.musicAt
+	t.Cleanup(func() { model, cmccArray.music, cmccArray.musicAt = savedModel, savedMeter, savedAt })
 	model = "CMCC-SL1"
 	now := time.Now()
-	s1Array.musicAt = now
-	s1Array.music.Power = .01
-	s1Array.music.Bands[5] = .004
-	prefs := s1DefaultRing
+	cmccArray.musicAt = now
+	cmccArray.music.Power = .01
+	cmccArray.music.Bands[5] = .004
+	prefs := cmccDefaultRing
 	prefs.Visualizer = true
-	level := s1IdleOrMusicLights(now, prefs, true, false)[0]
+	level := cmccIdleOrMusicLights(now, prefs, true, false)[0]
 	if level[1] == 0 || level[0] != 0 || level[2] != 0 {
 		t.Fatal("level", level)
 	}
 	prefs.Style = "spectrum"
-	spectrum := s1IdleOrMusicLights(now, prefs, true, false)[0]
+	spectrum := cmccIdleOrMusicLights(now, prefs, true, false)[0]
 	if spectrum[2] <= spectrum[1] || spectrum[2] == 0 {
 		t.Fatal("spectrum", spectrum)
 	}
-	if s1IdleOrMusicLights(now, prefs, true, true)[0] != [3]int{} {
+	if cmccIdleOrMusicLights(now, prefs, true, true)[0] != [3]int{} {
 		t.Fatal("muted playback")
 	}
-	if s1IdleOrMusicLights(now.Add(time.Second), prefs, true, false)[0] != [3]int{} {
+	if cmccIdleOrMusicLights(now.Add(time.Second), prefs, true, false)[0] != [3]int{} {
 		t.Fatal("expired reference")
 	}
-	if s1IdleOrMusicLights(now, prefs, false, false)[0] != prefs.Idle {
+	if cmccIdleOrMusicLights(now, prefs, false, false)[0] != prefs.Idle {
 		t.Fatal("paused")
 	}
-	for i, percent := range s1GainSteps {
+	for i, percent := range cmccGainSteps {
 		if sl1LightStep(percent) != i+1 {
 			t.Fatalf("key %d at %d%%", i+1, percent)
 		}

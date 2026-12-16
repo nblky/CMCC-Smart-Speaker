@@ -2,12 +2,12 @@
 
 set -eu
 . /etc/default/cmcc-web
-run=/run/sl1-bt
+run=/run/cmcc-bt
 
 start() {
     [ -x /usr/bin/bluealsa ] || return 0
-    if [ "$(readlink /var/lib/bluealsa)" = /run/sl1-config/bluealsa ]; then
-        mkdir -m 0700 -p /run/sl1-config/bluealsa
+    if [ "$(readlink /var/lib/bluealsa)" = /run/cmcc-config/bluealsa ]; then
+        mkdir -m 0700 -p /run/cmcc-config/bluealsa
     fi
     mkdir -p "$run"
     for attempt in $(seq 1 15); do
@@ -18,7 +18,7 @@ start() {
         [ "$attempt" -lt 15 ] || return 1
         sleep 0.2
     done
-    name=$(cat /run/sl1-config/bluetooth.name 2>/dev/null || /opt/sl1-web/default-receiver-name)
+    name=$(cat /run/cmcc-config/bluetooth.name 2>/dev/null || /opt/cmcc-web/default-receiver-name)
     timeout 3 bluetoothctl system-alias "$name" >/dev/null
     timeout 3 bluetoothctl discoverable off >/dev/null
     timeout 3 bluetoothctl pairable off >/dev/null

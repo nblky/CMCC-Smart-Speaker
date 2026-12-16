@@ -1,0 +1,100 @@
+#!/bin/sh
+set -eu
+. /etc/default/cmcc-web
+
+run=/run/cmcc-dlna
+pidfile=$run/renderer.pid
+program=/usr/bin/gmediarender
+prefs=/run/cmcc-receiver-settings
+mkdir -p "$run"
+exec 9>"$run/control.lock"
+flock -x 9
+
+running() {
+    pid=$(cat "$pidfile" 2>/dev/null) || return 1
+    [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = gmediarender ]
+}
+
+stop() {
+    if running; then
+        kill "$pid" 2>/dev/null || :
+        for attempt in $(seq 1 40); do
+            running || break
+            sleep 0.1
+        done
+        running && return 1
+    fi
+    unlink "$pidfile" 2>/dev/null || :
+    unlink "$run/address" 2>/dev/null || :
+    unlink "$run/interface" 2>/dev/null || :
+}
+
+ipv4() {
+    ip -4 -o addr show dev "$1" scope global 2>/dev/null |
+        awk 'NR==1 {split($4,address,"/"); print address[1]}'
+}
+
+case "$1" in
+    stop) stop; exit ;;
+    apply)
+        [ -x "$program" ] && [ -c "${CMCC_PLAYBACK_NODE:-}" ] || exit 0
+        if [ "$(cat "$prefs/dlna.enabled" 2>/dev/null || echo on)" = off ]; then
+            stop
+            exit
+        fi
+        ;;
+    *) exit 2 ;;
+esac
+
+interface=wlan0
+address=$(ipv4 "$interface")
+if [ -z "$address" ] || ! wpa_cli -i wlan0 status 2>/dev/null | grep -qx 'wpa_state=COMPLETED'; then
+    interface=usb0
+    address=$(ipv4 "$interface")
+fi
+if [ -z "$address" ]; then
+    stop
+    exit
+fi
+name=$(cat "$prefs/dlna.name" 2>/dev/null || /opt/cmcc-web/default-receiver-name dlna)
+if running && [ "$(cat "$run/name" 2>/dev/null)" = "$name" ] &&
+    [ "$(cat "$run/interface" 2>/dev/null)" = "$interface" ] &&
+    [ "$(cat "$run/address" 2>/dev/null)" = "$address" ]; then
+    exit 0
+fi
+
+wifi_mac=$(/opt/cmcc-web/default-receiver-name --mac)
+mac=$(printf '%s' "$wifi_mac" | tr -d :)
+export CMCC_SERIAL="$mac"
+stop
+mkdir -p "$run/home"
+chown cmccdlna:audio "$run/home"
+: >> /run/cmcc-cast-focus
+chgrp audio /run/cmcc-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
+chmod 660 /run/cmcc-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
+# GLib decodes command-line strings using the locale. Web receiver names are UTF-8.
+export CHARSET=UTF-8
+export XDG_CACHE_HOME="$run/home"
+export GST_REGISTRY_FORK=no
+export CMCC_DLNA_HANDOFF_PCM=cmcc_mix
+: > "$run/renderer.log"
+chown cmccdlna:audio "$run/renderer.log"
+start-stop-daemon -S -b -m -p "$pidfile" -c cmccdlna:audio -x "$program" \
+    -O "$run/renderer.log" -- \
+    -I "$interface" -p 49494 -u "9d03a7ad-3775-4614-8781-$mac" -f "$name" \
+    --mime-filter 'none,+audio/mpeg,+audio/wav,+audio/x-wav,+audio/flac,+audio/x-flac,+audio/aac,+audio/aacp,+audio/mp4,+audio/x-m4a,+audio/ape,+audio/x-ape,+application/x-ape' \
+    --gstout-buffer-duration=5.0 \
+    --gstout-audiosink=alsasink --gstout-audiodevice="${CMCC_RECEIVER_PCM:-cmcc_speaker}" --gstout-initial-volume-db=0 9>&-
+
+for attempt in $(seq 1 "$(( ${CMCC_DLNA_START_TIMEOUT:-8} * 5 ))"); do
+    if running && grep -q 'Ready for rendering' "$run/renderer.log" 2>/dev/null; then
+        printf '%s\n' "$name" > "$run/name"
+        printf '%s\n' "$interface" > "$run/interface"
+        printf '%s\n' "$address" > "$run/address"
+        exit 0
+    fi
+    sleep 0.2
+done
+stop
+echo 'DLNA receiver failed to start' >&2
+exit 1

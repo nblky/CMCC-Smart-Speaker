@@ -5,7 +5,7 @@ umask 077
 v=/opt/sl1-voice
 export ALSA_CONFIG_PATH="$v/asound.conf"
 run() { prog=$1; shift; "$v/lib/ld-linux-aarch64.so.1" --library-path "$v/lib" "$v/bin/$prog" "$@"; }
-[ ! -e /run/sl1-mic-muted ] || { echo 'Microphones muted' >&2; exit 1; }
+[ ! -e /run/cmcc-mic-muted ] || { echo 'Microphones muted' >&2; exit 1; }
 case "${1:-}" in
     front|right)
         dest=${SL1_CAL_DIR:-/run/sl1-cal}

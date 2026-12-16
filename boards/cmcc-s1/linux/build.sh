@@ -2,7 +2,7 @@
 set -eu
 board=/project/boards/cmcc-s1
 sources=/project/.cache/sources
-release=/project/out/cmcc-s1/kernel
+release=/out
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.lock)
@@ -21,7 +21,7 @@ printf '\nobj-y += cmcc-s1-reset.o\n' >> drivers/firmware/Makefile
 cp "$board"/linux/*.dts arch/arm64/boot/dts/amlogic/
 cp "$board/linux/cmcc_s1_audio_defconfig" arch/arm64/configs/
 mkdir -p cmcc-s1-firmware/rtw88 cmcc-s1-firmware/rtl_bt
-cp "$board/rootfs-overlay/lib/firmware/rtw88/rtw8723d_fw.bin" cmcc-s1-firmware/rtw88/
+cp /project/boards/common/rtl8723ds-overlay/lib/firmware/rtw88/rtw8723d_fw.bin cmcc-s1-firmware/rtw88/
 for file in regulatory.db regulatory.db.p7s; do
     tar -xOJf "$sources/wireless-regdb-2026.05.30.tar.xz" "wireless-regdb-2026.05.30/$file" > "cmcc-s1-firmware/$file"
 done
@@ -34,7 +34,10 @@ if [ "${1:-}" = radio-ram ]; then
     release=/diag/kernel
     patch -F0 -p1 < "$board/linux/h5-diagnostics.patch"
 fi
-make ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- cmcc_s1_audio_defconfig
+export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
+make cmcc_s1_audio_defconfig
+sh /project/boards/common/kernel-profile.sh
+grep -qx CONFIG_PSTORE_RAM=y .config
 grep -qx 'CONFIG_USB_CONFIGFS_NCM=y' .config
 if [ "${1:-}" = dvfs-ram ]; then
     release=/diag/kernel
@@ -53,4 +56,4 @@ if [ "${1:-}" = dvfs-ram ]; then
 fi
 make -j "${JOBS:-8}" ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image.gz amlogic/meson-axg-cmcc-s1.dtb
 mkdir -p "$release"
-install -m 644 arch/arm64/boot/Image.gz arch/arm64/boot/dts/amlogic/meson-axg-cmcc-s1.dtb .config "$release/"
+install -m 644 arch/arm64/boot/Image.gz arch/arm64/boot/dts/amlogic/meson-axg-cmcc-s1.dtb .config include/config/kernel.release "$release/"

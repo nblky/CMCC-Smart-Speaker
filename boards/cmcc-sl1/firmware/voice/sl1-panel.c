@@ -177,13 +177,13 @@ static void publish_media(void)
 {
     int percent = media_muted ? 0 : gain;
     if (published_mode == eq_mode && published_percent == percent && !memcmp(published_trim, tone_trim, sizeof(tone_trim))) return;
-    FILE *f = fopen("/run/sl1-speaker.state.new", "w");
+    FILE *f = fopen("/run/cmcc-speaker.state.new", "w");
     if (!f) return;
     bool ok = fprintf(f, "%d", percent) > 0;
     for (unsigned i=0; ok && i<9; ++i) ok = fprintf(f, " %d", (eq_mode & EQ_CUSTOM) ? tone_trim[i] : 0) > 0;
     if (ok) ok = fprintf(f, " %d 2\n", !!(eq_mode & EQ_ENABLED)) > 0;
-    if (fclose(f) || !ok || chmod("/run/sl1-speaker.state.new", 0644) ||
-        rename("/run/sl1-speaker.state.new", "/run/sl1-speaker.state")) return;
+    if (fclose(f) || !ok || chmod("/run/cmcc-speaker.state.new", 0644) ||
+        rename("/run/cmcc-speaker.state.new", "/run/cmcc-speaker.state")) return;
     if (percent != published_percent) {
         struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/tmp/lva-control.sock"};
         int socket_fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
@@ -290,10 +290,10 @@ static void key(unsigned code)
         muted = !muted;
         if (muted) {
             stop_voice();
-            FILE *f = fopen("/run/sl1-mic-muted", "w");
+            FILE *f = fopen("/run/cmcc-mic-muted", "w");
             if (f) fclose(f);
         } else {
-            unlink("/run/sl1-mic-muted");
+            unlink("/run/cmcc-mic-muted");
             start_voice();
         }
         fprintf(stderr, "mic_muted=%d\n", muted);
@@ -390,7 +390,7 @@ static void control(int fd, bool volume_only)
     } else if (!strncmp(cmd, "play ", 5) && strlen(cmd+5) == 32 &&
                strspn(cmd+5, "0123456789abcdef") == 32) {
         char path[96];
-        snprintf(path, sizeof(path), "/run/sl1-music/%.32s.wav", cmd+5);
+        snprintf(path, sizeof(path), "/run/cmcc-music/%.32s.wav", cmd+5);
         if (player > 0) error = "speaker busy";
         else if (access(path, R_OK)) error = "track unavailable";
         else {
@@ -426,7 +426,7 @@ int main(int argc, char **argv)
     nfds_t n = 3;
     fds[1] = (struct pollfd){control_socket("/run/sl1-panel.sock", false), POLLIN, 0};
     if (fds[1].fd < 0) return 1;
-    fds[2] = (struct pollfd){control_socket("/run/sl1-media-volume.sock", true), POLLIN, 0};
+    fds[2] = (struct pollfd){control_socket("/run/cmcc-media-volume.sock", true), POLLIN, 0};
     glob_t paths = {0};
     external_light = getenv("CMCC_PANEL_EXTERNAL_LIGHT") != NULL;
     bool external_keys = getenv("CMCC_PANEL_EXTERNAL_KEYS") != NULL;
@@ -442,7 +442,7 @@ int main(int argc, char **argv)
     }
     globfree(&paths);
     if (!external_keys && n < 5) { fprintf(stderr, "SL1 key devices missing\n"); return 1; }
-    muted = access("/run/sl1-mic-muted", F_OK) == 0;
+    muted = access("/run/cmcc-mic-muted", F_OK) == 0;
     if (getenv("SL1_PANEL_RESUME")) idle_light();
     else {
         if (muted) idle_light();
@@ -453,7 +453,7 @@ int main(int argc, char **argv)
             fprintf(stderr, "startup playback queued at %ld ms\n", now_ms());
     }
 #ifndef CMCC_USER_EQ
-    FILE *saved = fopen("/run/sl1-receiver-settings/speaker.eq", "r");
+    FILE *saved = fopen("/run/cmcc-receiver-settings/speaker.eq", "r");
     if (saved) {
         char line[96];
         if (fgets(line, sizeof(line), saved)) load_trims(line, true);

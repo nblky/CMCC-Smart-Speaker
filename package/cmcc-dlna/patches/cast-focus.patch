@@ -4,7 +4,7 @@
  #include <pthread.h>
  
  #include "output.h"
-+#include "sl1-cast-focus.h"
++#include "cmcc-cast-focus.h"
  #include "upnp_service.h"
  #include "upnp_device.h"
  #include "variable-container.h"
@@ -33,7 +33,7 @@
  
 +static int start_cast(void) {
 +	if (cast_lease < 0)
-+		cast_lease = sl1_cast_take(SL1_DLNA);
++		cast_lease = cmcc_cast_take(CMCC_DLNA);
 +	if (cast_lease < 0) return -1;
 +	if (output_play(inform_play_transition_from_output) == 0) return 0;
 +	output_stop();
@@ -58,7 +58,7 @@
  	for (;;) {
  		usleep(250000);
  		service_lock();
-+		if (cast_lease >= 0 && !sl1_cast_wanted(cast_lease, SL1_DLNA)) {
++		if (cast_lease >= 0 && !cmcc_cast_wanted(cast_lease, CMCC_DLNA)) {
 +			if (output_stop() == 0)
 +				change_transport_state(TRANSPORT_STOPPED);
 +		}

@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-root=$(cd "${1:?supply the unpacked MINI-S1 factory system directory}" && pwd)
+root=$(cd "${1:?supply the unpacked CMCC-MINI S1I factory system directory}" && pwd)
 board=$(cd "$(dirname "$0")" && pwd)
 target="$board/../../../.cache/mini-s1-wake"
 mkdir -p "$target"

@@ -3,8 +3,8 @@ set -eu
 umask 077
 
 data=/run/cmcc-mini-s1-data
-settings=/run/sl1-config
-ready=/run/sl1-settings-ready
+settings=/run/cmcc-config
+ready=/run/cmcc-settings-ready
 bluetooth=/var/lib/bluetooth
 
 attached_ubi() {
@@ -36,23 +36,11 @@ start() {
     mkdir -p "$data" "$settings"
     mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$ubi:user_data" "$data" || return 1
     board_data=$data/cmcc-mini-s1
-    config=$board_data/settings
-    if [ -L "$board_data" ] || [ -L "$config" ]; then
+    # USB identity and the Recovery transaction are not user preferences.
+    if [ -L "$board_data" ] || ! mkdir -p "$board_data" || ! /usr/sbin/cmcc-prepare-settings "$data"; then
         umount "$data"
         return 1
     fi
-    if [ -f "$board_data/factory-reset" ]; then
-        if ! rm -rf -- "$config" || ! mkdir -m 0700 "$config" ||
-            ! sync || ! unlink "$board_data/factory-reset" || ! sync; then
-            umount "$data"
-            return 1
-        fi
-    fi
-    if ! mkdir -p "$config" || ! mount --bind "$config" "$settings"; then
-        umount "$data"
-        return 1
-    fi
-    touch "$ready"
     if [ -d "$bluetooth" ] && [ ! -L "$settings/bluetooth" ]; then
         mkdir -p "$settings/bluetooth"
         mount --bind "$settings/bluetooth" "$bluetooth"

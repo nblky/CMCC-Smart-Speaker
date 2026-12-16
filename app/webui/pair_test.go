@@ -29,8 +29,8 @@ func TestBluetoothFocusFollowsOutput(t *testing.T) {
 		second:              {"org.bluez.MediaControl1": {"Connected": dbus.MakeVariant(true), "Player": dbus.MakeVariant(second + "/player2")}},
 		first + "/player0":  {"org.bluez.MediaPlayer1": {"Status": dbus.MakeVariant("playing")}},
 		second + "/player2": {"org.bluez.MediaPlayer1": {"Status": dbus.MakeVariant("playing")}},
-		firstPCM:            {s1BlueALSAPCM: {"Device": dbus.MakeVariant(first), "Running": dbus.MakeVariant(true)}},
-		secondPCM:           {s1BlueALSAPCM: {"Device": dbus.MakeVariant(second), "Running": dbus.MakeVariant(true)}},
+		firstPCM:            {cmccBlueALSAPCM: {"Device": dbus.MakeVariant(first), "Running": dbus.MakeVariant(true)}},
+		secondPCM:           {cmccBlueALSAPCM: {"Device": dbus.MakeVariant(second), "Running": dbus.MakeVariant(true)}},
 	}
 	check := func(wantPCM, wantPlayer dbus.ObjectPath, wantState string) {
 		t.Helper()
@@ -42,10 +42,10 @@ func TestBluetoothFocusFollowsOutput(t *testing.T) {
 	}
 	check(secondPCM, second+"/player2", "playing")
 	objects[second+"/player2"]["org.bluez.MediaPlayer1"]["Status"] = dbus.MakeVariant("paused")
-	objects[secondPCM][s1BlueALSAPCM]["Running"] = dbus.MakeVariant(false)
+	objects[secondPCM][cmccBlueALSAPCM]["Running"] = dbus.MakeVariant(false)
 	check(secondPCM, second+"/player2", "paused")
 	objects[first+"/player0"]["org.bluez.MediaPlayer1"]["Status"] = dbus.MakeVariant("paused")
-	objects[firstPCM][s1BlueALSAPCM]["Running"] = dbus.MakeVariant(false)
+	objects[firstPCM][cmccBlueALSAPCM]["Running"] = dbus.MakeVariant(false)
 	check(secondPCM, second+"/player2", "paused")
 	delete(objects[second]["org.bluez.MediaControl1"], "Player")
 	check(secondPCM, second, "paused")

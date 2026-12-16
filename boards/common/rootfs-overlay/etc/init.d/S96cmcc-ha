@@ -21,22 +21,22 @@ start() {
     data=/run/cmcc-ha-data
     mkdir -p "$data"
     if [ ! -d "$data/conf" ]; then
-        if [ -e /run/sl1-settings-ready ] && ! grep -qw 'rdinit=/init' /proc/cmdline; then
-            mkdir -m 0700 -p /run/sl1-config/ha
-            ln -s /run/sl1-config/ha "$data/conf"
+        if [ -e /run/cmcc-settings-ready ] && ! grep -qw 'rdinit=/init' /proc/cmdline; then
+            mkdir -m 0700 -p /run/cmcc-config/ha
+            ln -s /run/cmcc-config/ha "$data/conf"
         else
             mkdir -m 0700 "$data/conf"
         fi
     fi
-    device_name=$(/opt/sl1-web/default-receiver-name)
-    CMCC_WIFI_MAC=$(/opt/sl1-web/default-receiver-name --mac || :)
+    device_name=$(/opt/cmcc-web/default-receiver-name)
+    CMCC_WIFI_MAC=$(/opt/cmcc-web/default-receiver-name --mac || :)
     export CMCC_WIFI_MAC
     prefs=/data/conf/preferences.json
     start-stop-daemon -S -q -b -m -p "$run/pulse.pid" -x "$pulse" \
         -O "$run/pulse.log" -- --system --daemonize=no --disable-shm \
         --disallow-exit --exit-idle-time=-1 --use-pid-file=no -nF /etc/cmcc-ha-pulse.pa 9>&-
     for attempt in $(seq 1 30); do
-        if [ -S "$run/pulse-native" ] && [ -S /run/sl1-media-volume.sock ]; then
+        if [ -S "$run/pulse-native" ] && [ -S /run/cmcc-media-volume.sock ]; then
             start-stop-daemon -S -q -b -m -p "$run/voice.pid" -x "$voice" \
                 -O "$run/voice.log" -- --name "$device_name" --port 6053 \
                 --preferences-file "$prefs" --audio-device pulse/cmcc_speaker \

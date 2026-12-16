@@ -13,13 +13,12 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
-	"cmcc-sl1/webui/internal/s1upgrade"
+	"cmcc-speaker/webui/internal/fwupgrade"
 )
 
 const abErase = 131072
@@ -73,11 +72,11 @@ func abCommitted(ctrl string) (abRecord, error) {
 
 func abStore(ctrl string, block uint32, r abRecord) error {
 	offset := strconv.Itoa(int(block) * abErase)
-	if err := s1upgrade.Run(nil, "flash_erase", "-N", ctrl, offset, "1"); err != nil {
+	if err := fwupgrade.Run(nil, "flash_erase", "-N", ctrl, offset, "1"); err != nil {
 		return err
 	}
 	data := r.page()
-	if err := s1upgrade.Run(bytes.NewReader(data), "nandwrite", "-N", "-q", "-s", offset, ctrl, "-"); err != nil {
+	if err := fwupgrade.Run(bytes.NewReader(data), "nandwrite", "-N", "-q", "-s", offset, ctrl, "-"); err != nil {
 		return err
 	}
 	page, err := abPageAt(ctrl, block)
@@ -105,7 +104,7 @@ type abDevice struct {
 }
 
 func abPart(name string, start, size int, writable, raw bool) (string, error) {
-	dev, err := s1upgrade.Partition(name, int64(size))
+	dev, err := fwupgrade.Partition(name, int64(size))
 	if err != nil {
 		return "", err
 	}
@@ -143,8 +142,8 @@ func abBoard() (abDevice, error) {
 			d.boot, d.root = boot, root
 			continue
 		}
-		if read("/sys/class/ubi/ubi0/mtd_num") != strings.TrimPrefix(root, "/dev/mtd") || !s1upgrade.KernelOption("root=/dev/ubiblock0_0") ||
-			!s1upgrade.KernelOption(fmt.Sprintf("ubi.mtd=ROOTFS%d,2048", l.id)) || read("/sys/class/ubi/ubi0_0/type") != "static" || read("/sys/class/ubi/ubi0_0/name") != "rootfs" {
+		if read("/sys/class/ubi/ubi0/mtd_num") != strings.TrimPrefix(root, "/dev/mtd") || !fwupgrade.KernelOption("root=/dev/ubiblock0_0") ||
+			!fwupgrade.KernelOption(fmt.Sprintf("ubi.mtd=ROOTFS%d,2048", l.id)) || read("/sys/class/ubi/ubi0_0/type") != "static" || read("/sys/class/ubi/ubi0_0/name") != "rootfs" {
 			return d, errors.New("active root volume does not match boot slot")
 		}
 		mounts := strings.Split(read("/proc/self/mountinfo"), "\n")
@@ -209,7 +208,7 @@ func (d abDevice) ready() error {
 	return nil
 }
 
-func verifyABReadback(path string, img s1upgrade.Image) error {
+func verifyABReadback(path string, img fwupgrade.Image) error {
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -225,24 +224,24 @@ func verifyABReadback(path string, img s1upgrade.Image) error {
 	return nil
 }
 
-func (d abDevice) writeBoot(img s1upgrade.Image, src io.Reader) error {
+func (d abDevice) writeBoot(img fwupgrade.Image, src io.Reader) error {
 	data, err := io.ReadAll(io.LimitReader(src, img.Bytes+1))
 	if err != nil {
 		return err
 	}
 	if int64(len(data)) != img.Bytes || fmt.Sprintf("%x", sha256.Sum256(data)) != img.SHA256 {
-		return errors.New("invalid signed FIT payload")
+		return errors.New("invalid FIT payload")
 	}
-	if err = s1upgrade.Run(nil, "flash_erase", "-N", d.boot, "0", "0"); err != nil {
+	if err = fwupgrade.Run(nil, "flash_erase", "-N", d.boot, "0", "0"); err != nil {
 		return err
 	}
-	if err = s1upgrade.Run(bytes.NewReader(data), "nandwrite", "-N", "-q", "-p", d.boot, "-"); err != nil {
+	if err = fwupgrade.Run(bytes.NewReader(data), "nandwrite", "-N", "-q", "-p", d.boot, "-"); err != nil {
 		return err
 	}
 	return verifyABReadback(d.boot, img)
 }
 
-func (d abDevice) writeRoot(img s1upgrade.Image, src io.Reader) (err error) {
+func (d abDevice) writeRoot(img fwupgrade.Image, src io.Reader) (err error) {
 	num := strings.TrimPrefix(d.root, "/dev/mtd")
 	entries, _ := filepath.Glob("/sys/class/ubi/ubi*/mtd_num")
 	for _, entry := range entries {
@@ -253,14 +252,14 @@ func (d abDevice) writeRoot(img s1upgrade.Image, src io.Reader) (err error) {
 	if _, err := os.Stat("/sys/class/ubi/ubi5"); !os.IsNotExist(err) {
 		return errors.New("maintenance UBI device is busy")
 	}
-	if err = s1upgrade.Run(nil, "ubiformat", d.root, "-q", "-y", "-O", "2048"); err != nil {
+	if err = fwupgrade.Run(nil, "ubiformat", d.root, "-q", "-y", "-O", "2048"); err != nil {
 		return err
 	}
-	if err = s1upgrade.Run(nil, "ubiattach", "/dev/ubi_ctrl", "-m", num, "-d", "5", "-O", "2048"); err != nil {
+	if err = fwupgrade.Run(nil, "ubiattach", "/dev/ubi_ctrl", "-m", num, "-d", "5", "-O", "2048"); err != nil {
 		return err
 	}
 	defer func() {
-		e := s1upgrade.Run(nil, "ubidetach", "/dev/ubi_ctrl", "-m", num)
+		e := fwupgrade.Run(nil, "ubidetach", "/dev/ubi_ctrl", "-m", num)
 		if err == nil {
 			err = e
 		}
@@ -269,23 +268,23 @@ func (d abDevice) writeRoot(img s1upgrade.Image, src io.Reader) (err error) {
 		return errors.New("inactive UBI device mismatch")
 	}
 	size := strconv.FormatInt(img.Bytes, 10)
-	if err = s1upgrade.Run(nil, "ubimkvol", "/dev/ubi5", "-n", "0", "-N", "rootfs", "-t", "static", "-s", size); err != nil {
+	if err = fwupgrade.Run(nil, "ubimkvol", "/dev/ubi5", "-n", "0", "-N", "rootfs", "-t", "static", "-s", size); err != nil {
 		return err
 	}
-	if err = s1upgrade.Run(src, "ubiupdatevol", abVolume, "-s", size, "-"); err != nil {
+	if err = fwupgrade.Run(src, "ubiupdatevol", abVolume, "-s", size, "-"); err != nil {
 		return err
 	}
 	return verifyABReadback(abVolume, img)
 }
 
-var sl1CheckedID string // guarded by s1FirmwareCheckMu
+var sl1CheckedID string // guarded by cmccFirmwareCheckMu
 
 func sl1Firmware(w http.ResponseWriter, r *http.Request, install bool) {
-	if !s1FirmwareCheckMu.TryLock() {
+	if !cmccFirmwareCheckMu.TryLock() {
 		fail(w, 409, "firmware operation in progress")
 		return
 	}
-	defer s1FirmwareCheckMu.Unlock()
+	defer cmccFirmwareCheckMu.Unlock()
 	d, err := abBoard()
 	if err == nil {
 		err = d.ready()
@@ -294,15 +293,14 @@ func sl1Firmware(w http.ResponseWriter, r *http.Request, install bool) {
 		fail(w, 409, err.Error())
 		return
 	}
-	key, _ := os.ReadFile(s1upgrade.SL1PublicKey)
-	const limit = s1upgrade.SL1SystemLimit + s1upgrade.SL1BootLimit + 1<<20
+	const limit = fwupgrade.SL1SystemLimit + fwupgrade.SL1BootLimit + 1<<20
 	if r.Header.Get("Content-Type") != "application/octet-stream" || r.ContentLength <= 0 || r.ContentLength > limit {
 		fail(w, 400, "invalid SL1 upload")
 		return
 	}
 	body := http.MaxBytesReader(w, r.Body, limit)
 	defer body.Close()
-	p, err := s1upgrade.OpenSL1(body, key)
+	p, err := fwupgrade.OpenSL1(body)
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -341,7 +339,7 @@ func sl1Firmware(w http.ResponseWriter, r *http.Request, install bool) {
 		return
 	}
 	reply(w, 202, true)
-	queueS1Reboot()
+	queueCMCCReboot()
 }
 
 // Only a serving web process with its intended SquashFS mounted may accept the trial.
@@ -349,16 +347,12 @@ func confirmSL1Trial() {
 	if abDT("trial") != 1 || storageUnavailable || configDir == runtimeDir {
 		return
 	}
-	key, err := os.ReadFile(s1upgrade.SL1PublicKey)
-	if err != nil || len(key) != 32 {
-		return
-	}
 	for i := 0; i < 50; i++ {
 		c := http.Client{Timeout: time.Second}
 		resp, err := c.Get("http://127.0.0.1/")
 		if err == nil {
 			resp.Body.Close()
-			if resp.StatusCode == 200 || (resp.StatusCode == 403 && s1WebScope() == "usb") {
+			if resp.StatusCode == 200 || (resp.StatusCode == 403 && cmccWebScope() == "usb") {
 				break
 			}
 		}
@@ -367,8 +361,8 @@ func confirmSL1Trial() {
 		}
 		time.Sleep(time.Second)
 	}
-	s1FirmwareCheckMu.Lock()
-	defer s1FirmwareCheckMu.Unlock()
+	cmccFirmwareCheckMu.Lock()
+	defer cmccFirmwareCheckMu.Unlock()
 	d, err := abBoard()
 	if err != nil {
 		log.Print(err)
@@ -401,20 +395,16 @@ func sl1ABStatus() map[string]any {
 	if err == nil {
 		err = d.ready()
 	}
-	key, _ := os.ReadFile(s1upgrade.SL1PublicKey)
-	if err == nil && len(key) != 32 {
-		err = errors.New("SL1 upgrade public key unavailable")
-	}
 	reason := ""
 	if err != nil {
 		reason = err.Error()
 	}
 	ready := err == nil
 	mode := "unknown"
-	if s1upgrade.KernelOption("root=/dev/ubiblock0_0") {
+	if fwupgrade.KernelOption("root=/dev/ubiblock0_0") {
 		mode = "nand"
 	}
-	if s1upgrade.KernelOption("rdinit=/init") {
+	if fwupgrade.KernelOption("rdinit=/init") {
 		mode = "ram"
 	}
 	slot := ""
@@ -433,11 +423,6 @@ func sl1ABStatus() map[string]any {
 			sizes[field] = v
 		}
 	}
-	kernel := read("/proc/sys/kernel/osrelease")
-	if kernel == "" {
-		out, _ := exec.Command("uname", "-r").Output()
-		kernel = strings.TrimSpace(string(out))
-	}
-	return map[string]any{"kernel": kernel, "bootMode": mode, "slot": slot, "partitions": sizes,
-		"settingsPersistent": configDir != runtimeDir, "upgrade": map[string]any{"signedUpload": true, "installReady": ready, "reason": reason, "installedVersion": read("/etc/sl1/release")}}
+	return map[string]any{"kernel": kernelDescription(), "bootMode": mode, "slot": slot, "partitions": sizes,
+		"settingsPersistent": configDir != runtimeDir, "upgrade": map[string]any{"installReady": ready, "reason": reason, "installedVersion": firmwareVersion()}}
 }

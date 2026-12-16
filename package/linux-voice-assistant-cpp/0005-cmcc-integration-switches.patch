@@ -1,0 +1,299 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/ApiSetup.cpp
+@@ -26,18 +26,7 @@
+         return false;
+     }
+ 
+-    {
+-        lva::proto::MdnsPublisher::Options mdns_opts;
+-        mdns_opts.name = state.name;
+-        mdns_opts.port = cli.port;
+-        mdns_opts.mac = state.mac_address;
+-        mdns_opts.version = state.esphome_version;
+-        if (!mdns.Start(mdns_opts)) {
+-            LVA_LOGW(kTag,
+-                     "mDNS registration failed; device won't "
+-                     "be auto-discovered by HA");
+-        }
+-    }
++    if (!SetEsphomeRunning(state.preferences.esphome_enabled)) return false;
+ 
+     if (music_player->WakeupFd() >= 0) {
+         server->AddAuxFd(music_player->WakeupFd(), [this] { music_player->DrainEvents(); });
+@@ -65,4 +54,22 @@
+     return true;
+ }
+ 
++bool Application::SetEsphomeRunning(bool enabled) {
++    if (!server->SetListening(enabled)) return false;
++    if (!enabled) {
++        mdns.Stop();
++        return true;
++    }
++
++    lva::proto::MdnsPublisher::Options opts;
++    opts.name = state.name;
++    opts.port = cli.port;
++    opts.mac = state.mac_address;
++    opts.version = state.esphome_version;
++    if (!mdns.Start(opts)) {
++        LVA_LOGW(kTag, "ESPHome mDNS registration failed");
++    }
++    return true;
++}
++
+ }  // namespace lva::app
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Application.h
+@@ -63,6 +63,7 @@
+     void RegisterEntities();
+     void SetupSendspin();
+     bool SetSendspinRunning(bool run);
++    bool SetEsphomeRunning(bool enabled);
+     bool StartApi();
+     void LoadWakeModels();
+     void StartVoice();
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -158,6 +158,35 @@
+                             static_cast<double>(*delta) / 100.0);
+         return true;
+     }
++    if (cli.capture_alsa_device == "cmcc_array") {
++        if (const auto value = ParseControlInteger(cmd, "CMCC_ESPHOME:")) {
++            if (*value != 0 && *value != 1) return false;
++            const bool enabled = *value == 1;
++            const bool previous = state.preferences.esphome_enabled;
++            if (previous == enabled) return true;
++            if (!SetEsphomeRunning(enabled)) return false;
++            state.preferences.esphome_enabled = enabled;
++            if (state.SavePreferences()) return true;
++            state.preferences.esphome_enabled = previous;
++            SetEsphomeRunning(previous);
++            return false;
++        }
++        if (const auto value = ParseControlInteger(cmd, "CMCC_SENDSPIN:")) {
++            if (*value != 0 && *value != 1) return false;
++            const bool enabled = *value == 1;
++            if (enabled != sendspin_hub->IsStarted()) {
++                if (!SetSendspinRunning(enabled) && enabled) return false;
++            }
++            state.PersistSendspinEnabled(enabled);
++            for (const auto& entity : state.entities) {
++                if (entity->object_id() == "sendspin") {
++                    entity->OnSubscribeStates(state.broadcast);
++                    break;
++                }
++            }
++            return true;
++        }
++    }
+     if (cmd.starts_with("CMCC_VOLUME_STATE:")) {
+         if (cli.capture_alsa_device != "cmcc_mic" || !media_player_entity) return false;
+         const auto separator = cmd.find(',');
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.cpp
+@@ -115,6 +115,56 @@
+ }
+ 
+ bool ApiServer::Start() {
++    epoll_fd_ = ::epoll_create1(EPOLL_CLOEXEC);
++    if (epoll_fd_ < 0) {
++        LVA_LOGE(kTag, "epoll_create1 failed: %s", std::strerror(errno));
++        return false;
++    }
++
++    wake_fd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
++    if (wake_fd_ < 0) {
++        LVA_LOGE(kTag, "eventfd failed: %s", std::strerror(errno));
++        return false;
++    }
++
++    {
++        epoll_event ev{};
++        ev.events = EPOLLIN;
++        ev.data.fd = wake_fd_;
++        if (::epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, wake_fd_, &ev) < 0) {
++            LVA_LOGE(kTag, "epoll_ctl(wakefd) failed: %s", std::strerror(errno));
++            return false;
++        }
++    }
++
++    state_.broadcast = [this](std::uint32_t msg_type_id,
++                              const ::google::protobuf::MessageLite& msg) {
++        const bool voice = IsVoiceMessage(msg_type_id);
++        bool sent = false;
++        for (auto& [fd, conn] : connections_) {
++            (void)fd;
++            if (conn && !conn->closed() && conn->authenticated() &&
++                (!voice || conn->voice_subscribed())) {
++                sent = conn->SendSerializedMessage(msg_type_id, msg) || sent;
++            }
++        }
++        return sent;
++    };
++    state_.has_voice_client = [this] {
++        for (const auto& [fd, conn] : connections_) {
++            (void)fd;
++            if (conn && !conn->closed() && conn->authenticated() &&
++                conn->voice_subscribed()) {
++                return true;
++            }
++        }
++        return false;
++    };
++
++    return true;
++}
++
++bool ApiServer::OpenListener() {
+     const bool bind_any =
+         options_.bind_address == "0.0.0.0" || options_.bind_address.empty();
+ 
+@@ -188,18 +238,6 @@
+         return false;
+     }
+ 
+-    epoll_fd_ = ::epoll_create1(EPOLL_CLOEXEC);
+-    if (epoll_fd_ < 0) {
+-        LVA_LOGE(kTag, "epoll_create1 failed: %s", std::strerror(errno));
+-        return false;
+-    }
+-
+-    wake_fd_ = ::eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+-    if (wake_fd_ < 0) {
+-        LVA_LOGE(kTag, "eventfd failed: %s", std::strerror(errno));
+-        return false;
+-    }
+-
+     {
+         epoll_event ev{};
+         ev.events = EPOLLIN;
+@@ -210,45 +248,26 @@
+         }
+     }
+ 
+-    {
+-        epoll_event ev{};
+-        ev.events = EPOLLIN;
+-        ev.data.fd = wake_fd_;
+-        if (::epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, wake_fd_, &ev) < 0) {
+-            LVA_LOGE(kTag, "epoll_ctl(wakefd) failed: %s", std::strerror(errno));
+-            return false;
+-        }
+-    }
+-
+     LVA_LOGI(kTag, "listening on %s:%u%s (device_name=%s)",
+              dual_stack ? "[::]" : options_.bind_address.c_str(),
+              options_.port, dual_stack ? " (IPv4+IPv6)" : "",
+              state_.name.c_str());
+ 
+-    state_.broadcast = [this](std::uint32_t msg_type_id,
+-                              const ::google::protobuf::MessageLite& msg) {
+-        const bool voice = IsVoiceMessage(msg_type_id);
+-        bool sent = false;
+-        for (auto& [fd, conn] : connections_) {
+-            (void)fd;
+-            if (conn && !conn->closed() && conn->authenticated() &&
+-                (!voice || conn->voice_subscribed())) {
+-                sent = conn->SendSerializedMessage(msg_type_id, msg) || sent;
+-            }
+-        }
+-        return sent;
+-    };
+-    state_.has_voice_client = [this] {
+-        for (const auto& [fd, conn] : connections_) {
+-            (void)fd;
+-            if (conn && !conn->closed() && conn->authenticated() &&
+-                conn->voice_subscribed()) {
+-                return true;
+-            }
+-        }
+-        return false;
+-    };
+-
++    return true;
++}
++
++bool ApiServer::SetListening(bool enabled) {
++    if (enabled == (listen_fd_ >= 0)) return true;
++    if (enabled) {
++        if (OpenListener()) return true;
++        if (listen_fd_ >= 0) ::close(std::exchange(listen_fd_, -1));
++        return false;
++    }
++
++    ::close(std::exchange(listen_fd_, -1));
++    while (!connections_.empty()) {
++        EraseConnection(connections_.begin()->first);
++    }
+     return true;
+ }
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/ApiServer.h
+@@ -31,6 +31,8 @@
+     ApiServer& operator=(const ApiServer&) = delete;
+ 
+     bool Start();
++    // Called on the event loop, independently of its local auxiliary handlers.
++    bool SetListening(bool enabled);
+ 
+     int Run();
+ 
+@@ -41,6 +43,7 @@
+     void PollTimeSync();
+ 
+    private:
++    bool OpenListener();
+     bool AcceptOne();
+     void EraseConnection(int fd);
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.cpp
+@@ -212,6 +212,8 @@
+     }
+     out.sendspin_enabled =
+-        CoerceInt(obj.value("sendspin_enabled", 1), 1) != 0;
++        CoerceInt(obj.value("sendspin_enabled", 0), 0) != 0;
++    out.esphome_enabled =
++        CoerceInt(obj.value("esphome_enabled", 0), 0) != 0;
+ }
+ 
+ void ApplyToJson(const Preferences& prefs, nlohmann::json& obj) {
+@@ -269,6 +271,7 @@
+         obj.erase("tts_rate");
+     }
+     obj["sendspin_enabled"] = prefs.sendspin_enabled ? 1 : 0;
++    obj["esphome_enabled"] = prefs.esphome_enabled ? 1 : 0;
+ }
+ 
+ }  // namespace
+@@ -355,7 +358,7 @@
+ std::set<std::string> Preferences::AllFields() {
+     return {"active_wake_words", "volume", "thinking_sound", "mic_mute", "mic_noise_suppression",
+             "wake_word_1_sensitivity", "wake_word_2_sensitivity", "stop_word_sensitivity",
+-            "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled"};
++            "continue_conversation_delay", "voice_backend", "tts_rate", "sendspin_enabled", "esphome_enabled"};
+ }
+ 
+ std::set<std::string> Preferences::ChangedFields(const Preferences& previous) const {
+@@ -376,6 +379,7 @@
+     changed("voice_backend", voice_backend, previous.voice_backend);
+     changed("tts_rate", tts_rate, previous.tts_rate);
+     changed("sendspin_enabled", sendspin_enabled, previous.sendspin_enabled);
++    changed("esphome_enabled", esphome_enabled, previous.esphome_enabled);
+     return keys;
+ }
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/Preferences.h
+@@ -42,6 +42,7 @@
+ 
+     // In-process Sendspin player (Music Assistant).
+-    bool sendspin_enabled = true;
++    bool sendspin_enabled = false;
++    bool esphome_enabled = false;
+ 
+     // sound.json microphone switch.
+     int mic_mute = 1;    // 0 = muted, 1 = unmuted (matches GPIO 438)

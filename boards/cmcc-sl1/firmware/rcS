@@ -71,12 +71,12 @@ if [ -x /opt/sl1-voice/start ]; then
     /opt/sl1-voice/start </dev/null >/run/sl1-panel.log 2>&1 &
 fi
 
-if [ -e /etc/sl1/persist-settings ]; then
+if [ -e /etc/cmcc/persist-settings ]; then
     /usr/sbin/prepare-settings || echo "SL1 settings unavailable; use USB for diagnostics" >/dev/kmsg
 fi
 
-if [ -x /opt/sl1-web/start ]; then
-    /opt/sl1-web/start </dev/null >/run/sl1-web.log 2>&1 &
+if [ -x /opt/cmcc-web/start ]; then
+    /opt/cmcc-web/start </dev/null >/run/cmcc-web.log 2>&1 &
 fi
 
 if [ -e /run/sl1-airplay-prepared ]; then
@@ -84,7 +84,7 @@ if [ -e /run/sl1-airplay-prepared ]; then
 fi
 
 if [ -x /opt/sl1-bt/start ]; then
-    /opt/sl1-bt/start </dev/null >/run/sl1-bt-start.log 2>&1 &
+    /opt/sl1-bt/start </dev/null >/run/cmcc-bt-start.log 2>&1 &
 fi
 
 if [ -f /lib/modules/mediatek-cpufreq.ko ]; then

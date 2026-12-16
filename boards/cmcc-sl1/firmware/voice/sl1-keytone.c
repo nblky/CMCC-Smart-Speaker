@@ -35,7 +35,7 @@ int main(int argc, char **argv)
     if (*argv[2]) {
         if (strlen(argv[2]) != 32 || strspn(argv[2],"0123456789abcdef") != 32) return 2;
         char path[96];
-        snprintf(path, sizeof(path), "/run/sl1-music/%s.wav", argv[2]);
+        snprintf(path, sizeof(path), "/run/cmcc-music/%s.wav", argv[2]);
         music = fopen(path, "rb");
         /* The uploader validates the canonical PCM header before publishing the file. */
         unsigned char header[44];

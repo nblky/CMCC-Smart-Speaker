@@ -13,12 +13,12 @@ docker run --rm --platform linux/arm64 -v "$archive:/src.tar.bz2:ro" -v "$out:/o
     make -j8 PROGRAMS="dropbear dropbearkey" MULTI=1 STATIC=1
     strip dropbearmulti
     install -Dm755 dropbearmulti /out/usr/sbin/dropbearmulti
-    mkdir -p /out/usr/bin /out/usr/share/licenses/dropbear /out/opt/sl1-web/ap-lib
+    mkdir -p /out/usr/bin /out/usr/share/licenses/dropbear /out/opt/cmcc-web/ap-lib
     cp LICENSE /out/usr/share/licenses/dropbear/
     ln -sf dropbearmulti /out/usr/sbin/dropbear
     ln -sf ../sbin/dropbearmulti /out/usr/bin/dropbearkey
     h=$(command -v hostapd)
-    install -m755 "$h" /out/opt/sl1-web/hostapd
+    install -m755 "$h" /out/opt/cmcc-web/hostapd
     ldd "$h" | awk "\$2 == \"=>\" && \$3 !~ /ld-musl/ {print \$3}" | while read -r lib; do
-        cp -L "$lib" /out/opt/sl1-web/ap-lib/
+        cp -L "$lib" /out/opt/cmcc-web/ap-lib/
     done'

@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 
 import argparse
-import hashlib
 from pathlib import Path
 import runpy
 import shutil
@@ -9,7 +8,8 @@ import subprocess
 
 
 board = Path(__file__).resolve().parents[1]
-pack = runpy.run_path(str(board / "post-image.py"))["android_boot_image"]
+image = runpy.run_path(str(board / "post-image.py"))
+pack = image["android_boot_image"]
 partitions = "/soc/bus@ffe00000/nand-controller@7800/nand@0/partitions"
 
 
@@ -34,11 +34,10 @@ def main():
     parser = argparse.ArgumentParser(description="Create S1 recovery and matching boot images")
     parser.add_argument("kernel", type=Path)
     parser.add_argument("release", type=Path)
-    parser.add_argument("public", type=Path)
+    parser.add_argument("label")
     args = parser.parse_args()
-    key = args.public.read_bytes()
-    if len(key) != 32:
-        parser.error("expected the 32-byte S1 Ed25519 public key")
+    if not args.label or len(args.label.encode("ascii")) > 16:
+        parser.error("invalid Recovery protocol label")
     args.release.mkdir(exist_ok=True)
     dtb_path = args.release / "linux.dtb"
     shutil.copyfile(args.kernel / "meson-axg-cmcc-s1.dtb", dtb_path)
@@ -47,17 +46,9 @@ def main():
     kernel = (args.kernel / "Image.gz").read_bytes()
     ramdisk = (args.release / "recovery.cpio.gz").read_bytes()
     args_common = "console=ttyAML0,115200 earlycon panic=5"
-    # Older installs boot with a separate _aml_dtb. Use a named reservation
-    # so ramoops can only map memory that Linux successfully set aside.
-    # Disable both 4 KiB defaults so the two 128 KiB regions fit exactly.
-    # The stock loader prepends quiet. Keep informational shutdown markers.
-    logs = (" loglevel=7 reserve_mem=256K:64M:s1log ramoops.mem_name=s1log"
-            " ramoops.record_size=131072 ramoops.console_size=131072"
-            " ramoops.ftrace_size=0 ramoops.pmsg_size=0")
-    pack(args.release / "boot.img", kernel, b"", dtb,
-         args_common + " ubi.mtd=system,2048 root=ubi0:rootfs rootfstype=ubifs ro init=/sbin/init" + logs,
+    pack(args.release / "boot.img", kernel, b"", dtb, image["NAND_CMDLINE"],
          kernel_address=0x02000000)
-    label = ("S1R-" + hashlib.sha256(key).hexdigest()[:12]).encode("ascii")
+    label = args.label.encode("ascii")
     for name, options in (("recovery.img", ""), ("recovery-ram-test.img", " cmcc_s1_recovery_test=1")):
         path = args.release / name
         pack(path, kernel, ramdisk, dtb, args_common + " rdinit=/init cmcc_s1_recovery=1" + options,

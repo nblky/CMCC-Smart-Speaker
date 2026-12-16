@@ -36,8 +36,8 @@ start() (
 			suffix=${board_addr#*:}
 			host_addr="02:$suffix"
 			dev_addr="06:$suffix"
-			if [ -r /run/sl1-config/usb-ecm-host ]; then
-				configured=$(cat /run/sl1-config/usb-ecm-host)
+			if [ -r /run/cmcc-config/usb-ecm-host ]; then
+				configured=$(cat /run/cmcc-config/usb-ecm-host)
 				if printf '%s\n' "$configured" | grep -Eq '^[[:xdigit:]][26aAeE](:[[:xdigit:]]{2}){5}$'; then
 					host_addr=$configured
 				fi

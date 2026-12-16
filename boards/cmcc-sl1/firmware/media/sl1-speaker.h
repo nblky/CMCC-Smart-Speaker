@@ -75,7 +75,7 @@ static inline void speaker_update(struct speaker *s, unsigned frames)
     s->refresh -= (int)frames;
     if (s->refresh > 0) return;
     s->refresh = 1024;
-    FILE *f=fopen("/run/sl1-speaker.state","r");
+    FILE *f=fopen("/run/cmcc-speaker.state","r");
     if (!f) return;
     int level, trim[3], peq[6] = {0}, enabled = 1, version = 1;
     int count = fscanf(f, "%d%d%d%d%d%d%d%d%d%d%d%d", &level, &trim[0], &trim[1], &trim[2],

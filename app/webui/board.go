@@ -17,25 +17,13 @@ import (
 )
 
 func btName() string {
-	if sharedVoiceBoard() {
-		if name := read(filepath.Join(configDir, "bluetooth.name")); validName(name) {
-			return name
-		}
-		return s1DefaultReceiverName()
+	if name := read(filepath.Join(configDir, "bluetooth.name")); validName(name) {
+		return name
 	}
-	for _, path := range []string{"/run/sl1-web/bt-name", "/etc/sl1/bluetooth-name", "/data/misc/bluetooth_name.txt"} {
-		s := read(path)
-		if strings.HasPrefix(s, "1XiaoYan-") {
-			s = s[1:]
-		}
-		if validName(s) {
-			return s
-		}
-	}
-	return model
+	return defaultReceiverName("speaker")
 }
 
-func setS1BluetoothName(name string) error {
+func setBluetoothName(name string) error {
 	previous := btName()
 	if name == previous {
 		return nil
@@ -107,7 +95,8 @@ func diagnostics(which string) (string, error) {
 	switch which {
 	case "previous":
 		if model == "CMCC-S1" {
-			return previousBootLog()
+			text, err := previousBootLog()
+			return cleanKernel(text), err
 		}
 	case "log":
 		s, e := command(3, "dmesg")
@@ -115,11 +104,11 @@ func diagnostics(which string) (string, error) {
 		if len(lines) > 300 {
 			lines = lines[len(lines)-300:]
 		}
-		return strings.Join(lines, "\n"), e
+		return cleanKernel(strings.Join(lines, "\n")), e
 	case "procs":
 		return command(2, "ps", "-o", "pid,comm")
 	case "sysinfo":
-		return read("/proc/partitions") + "\n\n" + read("/proc/mounts") + "\n\n" + read("/proc/modules"), nil
+		return read("/proc/mtd") + "\n\n" + read("/proc/partitions") + "\n\n" + read("/proc/modules"), nil
 	}
 	return "", errors.New("unknown diagnostic")
 }
@@ -127,7 +116,7 @@ func diagnostics(which string) (string, error) {
 // Send network credentials over wpa_supplicant's local control socket. The
 // control socket keeps credentials out of process arguments.
 func openWPA() (*net.UnixConn, error) {
-	path := "/run/sl1-web/wpa-" + randomID()
+	path := "/run/cmcc-web/wpa-" + randomID()
 	c, e := net.DialUnix("unixgram", &net.UnixAddr{Name: path, Net: "unixgram"}, &net.UnixAddr{Name: "/run/wpa_supplicant/wlan0", Net: "unixgram"})
 	if e != nil {
 		os.Remove(path)
@@ -173,7 +162,7 @@ func joinWifi(ssid, pass string) error {
 		return err
 	}
 	if storageUnavailable {
-		return errors.New("USRDATA settings unavailable")
+		return errors.New("persistent settings unavailable")
 	}
 	psk := pass
 	if len(pass) < 64 {
@@ -199,10 +188,10 @@ func joinWifi(ssid, pass string) error {
 			if _, e := strconv.Atoi(old); e == nil {
 				wpa("SELECT_NETWORK " + old)
 				if dhcpStarted {
-					command(12, "/opt/sl1-web/dhcp-client", "renew")
+					command(12, "/opt/cmcc-web/dhcp-client", "renew")
 				}
 			} else if dhcpStarted {
-				command(3, "/opt/sl1-web/dhcp-client", "stop")
+				command(3, "/opt/cmcc-web/dhcp-client", "stop")
 			}
 		}
 	}()
@@ -230,7 +219,7 @@ func joinWifi(ssid, pass string) error {
 			continue
 		}
 		dhcpStarted = true
-		if _, e = command(12, "/opt/sl1-web/dhcp-client", "renew"); e != nil {
+		if _, e = command(12, "/opt/cmcc-web/dhcp-client", "renew"); e != nil {
 			return errors.New("no Wi-Fi DHCP lease")
 		}
 		profile := "ctrl_interface=/run/wpa_supplicant\nnetwork={\n " + strings.Join(network, "\n ") + "\n}\n"
@@ -259,7 +248,7 @@ func forgetWifi(id string) error {
 		return err
 	}
 	_, err := wpa("REMOVE_NETWORK " + id)
-	_, stopErr := command(3, "/opt/sl1-web/dhcp-client", "stop")
+	_, stopErr := command(3, "/opt/cmcc-web/dhcp-client", "stop")
 	return errors.Join(err, stopErr)
 }
 

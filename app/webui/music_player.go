@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os/exec"
@@ -58,7 +57,7 @@ func followMusicFocus(sampled time.Time, remote bool) bool {
 }
 
 func pauseMusicReceivers(ctx context.Context) error {
-	if !s1ReceiverPlaying.Load() {
+	if !cmccReceiverPlaying.Load() {
 		return nil
 	}
 	for name, receiver := range mediaStatus() {
@@ -184,9 +183,9 @@ func startMusicLocked(index, offset int) {
 	}()
 }
 
-// Let FFmpeg seek without exposing share credentials or signed URLs to the
+// Let FFmpeg seek without exposing share credentials to the
 // browser, process arguments, or other clients on the LAN.
-func musicStream(ctx context.Context, source string, item musicItem, s musicShare) (http.HandlerFunc, error) {
+func musicStream(source string, item musicItem, s musicShare) (http.HandlerFunc, error) {
 	switch source {
 	case "nas":
 		if !validMusicPath(item.ID) || !musicAudioFile(item.ID) {
@@ -213,37 +212,11 @@ func musicStream(ctx context.Context, source string, item musicItem, s musicShar
 			_ = streamRadio(r.Context(), w, item.ID)
 		}, nil
 	}
-	link, err := resolveMusic(ctx, source, item.ID)
-	if err != nil {
-		return nil, err
-	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, link, nil)
-		if err != nil {
-			w.WriteHeader(502)
-			return
-		}
-		if value := r.Header.Get("Range"); value != "" {
-			req.Header.Set("Range", value)
-		}
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			w.WriteHeader(502)
-			return
-		}
-		defer resp.Body.Close()
-		for _, k := range []string{"Content-Type", "Content-Length", "Accept-Ranges", "Content-Range"} {
-			if value := resp.Header.Get(k); value != "" {
-				w.Header().Set(k, value)
-			}
-		}
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
-	}, nil
+	return nil, errors.New("未知的音乐来源")
 }
 
 func runMusic(ctx context.Context, source string, item musicItem, share musicShare, offset int, gen uint64) error {
-	stream, err := musicStream(ctx, source, item, share)
+	stream, err := musicStream(source, item, share)
 	if err != nil {
 		return err
 	}

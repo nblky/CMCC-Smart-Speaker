@@ -72,7 +72,7 @@ func watch(lines chan<- string) {
 }
 
 func focusedPCM() string {
-	device, _ := os.ReadFile("/run/sl1-bt/focus")
+	device, _ := os.ReadFile("/run/cmcc-bt/focus")
 	if !strings.HasPrefix(string(device), "/org/bluez/hci0/dev_") {
 		return ""
 	}
@@ -88,7 +88,7 @@ func main() {
 		fmt.Printf("level=%d percent=%d mute=%t\n", s.Level, s.Percent, s.MediaMuted)
 		return
 	}
-	lock, err := os.Create("/run/sl1-bt/volume.lock")
+	lock, err := os.Create("/run/cmcc-bt/volume.lock")
 	if err != nil {
 		log.Fatal(err)
 	}

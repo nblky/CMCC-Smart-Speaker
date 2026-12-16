@@ -30,3 +30,20 @@
 
 #speaker-equalizer .eq-profiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
 #speaker-equalizer .eq-profiles button[hidden] { display: none; }
+
+/* Sound controls and the shared alarm editor. */
+.rows .sound-control, .alarm-line { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.sound-control label { flex:1 1 auto; }
+.sound-control input[type=range], .alarm-line input[type=range] { flex:1 1 80px; min-width:60px; width:auto; }
+.sound-control output, .alarm-line output { min-width:4.4em; font-size:.86rem; text-align:right; font-variant-numeric:tabular-nums; }
+#alarm-dialog { max-height:90dvh; overflow-y:auto; }
+#alarm-dialog h3 { margin:0; }
+#alarm-list li, .alarm-line { justify-content:space-between; }
+#alarm-list strong, #timer-left { font-variant-numeric:tabular-nums; }
+.alarm-line { margin:14px 0; gap:8px; }
+.alarm-line input, .alarm-line select { min-width:0; max-width:100%; }
+#timer-minutes { width:5em; }
+#alarm-settings, #timer-start, #timer-active { border-top:1px solid var(--line); padding-top:12px; }
+#alarm-settings .bar { margin:0; }
+#alarm-message:empty { display:none; }
+@media(max-width:480px) { #alarm-dialog { padding:16px; } .sound-control output { min-width:3.6em; } }

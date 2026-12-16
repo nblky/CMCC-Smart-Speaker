@@ -2,11 +2,11 @@
 set -eu
 umask 022
 # Open without truncating an active receiver's ownership record.
-: >> /run/sl1-cast-focus
-chgrp audio /run/sl1-cast-focus
-chmod 660 /run/sl1-cast-focus
+: >> /run/cmcc-cast-focus
+chgrp audio /run/cmcc-cast-focus
+chmod 660 /run/cmcc-cast-focus
 base=/run/sl1-airplay
-prefs=/run/sl1-receiver-settings
+prefs=/run/cmcc-receiver-settings
 # The outer supervisor calls start again after Wi-Fi reconnects or the switch changes.
 while [ "$(cat "$prefs/airplay.enabled" 2>/dev/null)" = off ]; do sleep 2; done
 receiver_name=$(cat "$prefs/airplay.name" 2>/dev/null || echo "CMCC SL1 AirPlay")
@@ -70,7 +70,7 @@ if ! grep -q 'ipc_gid audio' /opt/sl1-bt/asound.conf; then
     if pidof bluealsa-aplay >/dev/null; then
         kill $(pidof bluealsa-aplay)
         sleep 1
-        ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf bluealsa-aplay --profile-a2dp --single-audio --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D bt_speaker </dev/null >/run/sl1-bt/aplay.log 2>&1 &
+        ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf bluealsa-aplay --profile-a2dp --single-audio --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D bt_speaker </dev/null >/run/cmcc-bt/aplay.log 2>&1 &
     fi
 fi
 voice_conf=/opt/sl1-voice/asound.conf

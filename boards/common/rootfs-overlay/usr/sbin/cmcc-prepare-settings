@@ -1,0 +1,26 @@
+#!/bin/sh
+# Called only after the board has mounted its user volume. Never import v1 data:
+# an SL1 trial may still roll back to a system using the old settings directory.
+set -eu
+umask 077
+base=$1
+case "$base" in /run/cmcc-s1-data|/run/cmcc-mini-s1-data|/mnt/sl1-userdata) ;; *) exit 1 ;; esac
+mountpoint -q "$base"
+cfg=$base/cmcc-settings-v2
+marker=$base/.cmcc-settings-v2-reset
+settings=/run/cmcc-config
+[ ! -L "$cfg" ] && [ ! -L "$marker" ] && [ ! -L "$settings" ] || exit 1
+if [ -e "$marker" ]; then
+    [ -f "$marker" ] && [ "$(cat "$marker")" = pending ] || exit 1
+    rm -rf -- "$cfg"
+    sync
+    rm -f "$marker"
+    sync
+fi
+mkdir -p "$cfg" "$settings"
+chmod 700 "$cfg"
+mount --bind "$cfg" "$settings"
+if ! touch /run/cmcc-settings-ready; then
+    umount "$settings"
+    exit 1
+fi

@@ -15,7 +15,8 @@ import (
 	"github.com/godbus/dbus/v5"
 )
 
-const agentPath dbus.ObjectPath = "/org/cmcc/sl1/pair"
+const speakerDBusRoot dbus.ObjectPath = "/org/cmcc/speaker"
+const agentPath = speakerDBusRoot + "/pair"
 const adapterPath dbus.ObjectPath = "/org/bluez/hci0"
 const agentIF = "org.bluez.Agent1"
 
@@ -153,7 +154,7 @@ func setBluetoothPower(enabled bool) error {
 	return applyBluetoothPower(enabled, strings.Contains(previous, "UP RUNNING"))
 }
 
-func toggleS1BluetoothPower() error {
+func toggleCMCCBluetoothPower() error {
 	if !radioMu.TryLock() {
 		return errors.New("radio busy")
 	}
@@ -167,7 +168,7 @@ func toggleS1BluetoothPower() error {
 }
 
 func applyBluetoothPower(enabled, wasEnabled bool) error {
-	if model == "CMCC-SL1" || model == "MINI-S1" {
+	if model == "CMCC-SL1" || model == miniModel {
 		power := "off"
 		if enabled {
 			power = "on"
@@ -176,13 +177,13 @@ func applyBluetoothPower(enabled, wasEnabled bool) error {
 			return fmt.Errorf("set %s Bluetooth power %s: %w", model, power, err)
 		}
 		if !enabled {
-			stopS1Improv()
+			stopCMCCImprov()
 		}
-		if model == "MINI-S1" && wasEnabled != enabled {
+		if model == miniModel && wasEnabled != enabled {
 			if enabled {
-				playS1Prompt("bluetooth_opened")
+				playCMCCPrompt("bluetooth_opened")
 			} else {
-				playS1Prompt("bluetooth_closed")
+				playCMCCPrompt("bluetooth_closed")
 			}
 		}
 		return nil
@@ -206,10 +207,10 @@ func applyBluetoothPower(enabled, wasEnabled bool) error {
 			return err
 		}
 		if !wasEnabled {
-			playS1Prompt("bluetooth_opened")
+			playCMCCPrompt("bluetooth_opened")
 		}
 	} else if model == "CMCC-S1" {
-		stopS1Improv()
+		stopCMCCImprov()
 	}
 	return nil
 }
@@ -221,7 +222,7 @@ func setPairingScan(mode string) {
 		return
 	}
 	if _, err := command(2, "bluetoothctl", "mgmt.fast-conn", mode); err != nil {
-		log.Printf("S1 Bluetooth fast-connectable %s: %v", mode, err)
+		log.Printf("CMCC Bluetooth fast-connectable %s: %v", mode, err)
 	}
 }
 
@@ -272,7 +273,7 @@ func openPairWindow() error {
 		return e
 	}
 	pairing.current = a
-	playS1Prompt("bluetooth_pairing")
+	playCMCCPrompt("bluetooth_pairing")
 	go a.finishWindow()
 	return nil
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-/* Fixed-rail X1830 CPU operating points for the MINI-S1 factory SPL. */
+/* Fixed-rail X1830 CPU operating points for the CMCC-MINI S1I factory SPL. */
 #include <linux/clk.h>
 #include <linux/cpu.h>
 #include <linux/init.h>
@@ -55,7 +55,7 @@ static int __init minis1_cpufreq_init(void)
 		ret = PTR_ERR(pdev);
 		goto remove_opps;
 	}
-	dev_info(dev, "MINI-S1 CPUFreq: boot %lu Hz, L2 %lu Hz\n", ceiling, cache_rate);
+	dev_info(dev, "CMCC-MINI S1I CPUFreq: boot %lu Hz, L2 %lu Hz\n", ceiling, cache_rate);
 	goto put_cpu;
 
 remove_opps:

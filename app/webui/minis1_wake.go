@@ -77,7 +77,7 @@ func triggerMiniWake(manual bool) {
 	}
 	miniWake.Unlock()
 	if accepted {
-		playS1Prompt(s1WakePrompt)
+		playCMCCPrompt(cmccWakePrompt)
 	}
 }
 
@@ -98,7 +98,7 @@ func followMiniWake() {
 		miniWake.Unlock()
 		err := runMiniWake(ctx)
 		if err != nil && ctx.Err() == nil {
-			log.Printf("MINI-S1 wake: %v", err)
+			log.Printf("MINI S1I wake: %v", err)
 		}
 		stop()
 		miniWake.Lock()

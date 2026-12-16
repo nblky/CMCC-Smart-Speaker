@@ -13,6 +13,33 @@ import (
 	"time"
 )
 
+func TestMain(m *testing.M) {
+	// The installed service receives these values from the board overlay.
+	model, usbAddress, usbPeer = "CMCC-SL1", "192.0.2.11", "192.0.2.12"
+	os.Exit(m.Run())
+}
+
+func TestFirmwareRejectsUnknownModel(t *testing.T) {
+	old := model
+	t.Cleanup(func() { model = old })
+	for _, model = range []string{"", "unknown"} {
+		for _, action := range []string{"status", "check", "stage", "install"} {
+			method := http.MethodPost
+			if action == "status" {
+				method = http.MethodGet
+			}
+			r := httptest.NewRequest(method, "http://"+usbAddress+"/api/firmware-"+action, nil)
+			r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(usbAddress), Port: 80}))
+			r.Header.Set("X-CMCC-Request", "1")
+			w := httptest.NewRecorder()
+			serve(w, r)
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "unknown speaker model") {
+				t.Fatalf("model=%q %s: %d %s", model, action, w.Code, w.Body.String())
+			}
+		}
+	}
+}
+
 func TestFactoryLoginLifecycle(t *testing.T) {
 	dir := t.TempDir()
 	oldDir, oldAuth := configDir, webAuth
@@ -31,7 +58,7 @@ func TestFactoryLoginLifecycle(t *testing.T) {
 		if action == "set-auth" {
 			r.RemoteAddr = net.JoinHostPort(usbPeer, "32000")
 		}
-		r.Header.Set("X-SL1-Request", "1")
+		r.Header.Set("X-CMCC-Request", "1")
 		r.Header.Set("Content-Type", "application/json")
 		if cookie != "" {
 			r.Header.Set("Cookie", cookie)
@@ -79,7 +106,7 @@ func TestFactoryLoginLifecycle(t *testing.T) {
 }
 
 func TestWirelessManagement(t *testing.T) {
-	for _, board := range []string{"CMCC-S1", "CMCC-SL1", "MINI-S1"} {
+	for _, board := range []string{"CMCC-S1", "CMCC-SL1", miniModel} {
 		t.Run(board, func(t *testing.T) { checkWirelessManagement(t, board) })
 	}
 }
@@ -101,7 +128,7 @@ func checkWirelessManagement(t *testing.T, board string) {
 		}
 		r := httptest.NewRequest(method, "http://"+local+"/api/"+action, strings.NewReader(body))
 		r.RemoteAddr = net.JoinHostPort(remote, "32000")
-		r.Header.Set("X-SL1-Request", "1")
+		r.Header.Set("X-CMCC-Request", "1")
 		r.Header.Set("Content-Type", "application/json")
 		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(local), Port: 80}))
 		w := httptest.NewRecorder()
@@ -136,18 +163,18 @@ func TestWifiJoinResult(t *testing.T) {
 	model, configDir, webAuth = "CMCC-S1", t.TempDir(), loginConfig{Scope: "all", Password: "test-passphrase"}
 	defer func() {
 		model, configDir, webAuth = oldModel, oldDir, oldAuth
-		s1Provision.joinID, s1Provision.origin, s1Provision.result, s1Provision.ip = "", "", "", ""
-		s1Provision.expires = time.Time{}
+		cmccProvision.joinID, cmccProvision.origin, cmccProvision.result, cmccProvision.ip = "", "", "", ""
+		cmccProvision.expires = time.Time{}
 	}()
 	const origin = "http://" + setupAddr
-	s1Provision.joinID, s1Provision.origin = randomID(), origin
-	s1Provision.result, s1Provision.ip = "connected", "192.168.1.4"
-	s1Provision.expires = time.Now().Add(time.Minute)
+	cmccProvision.joinID, cmccProvision.origin = randomID(), origin
+	cmccProvision.result, cmccProvision.ip = "connected", "192.168.1.4"
+	cmccProvision.expires = time.Now().Add(time.Minute)
 	request := func(host, from, id string, want int) {
 		t.Helper()
 		r := httptest.NewRequest("GET", "http://"+host+"/setup-result?id="+id, nil)
 		r.Header.Set("Origin", from)
-		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(s1Provision.ip), Port: 80}))
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(cmccProvision.ip), Port: 80}))
 		w := httptest.NewRecorder()
 		serve(w, r)
 		allowed := w.Header().Get("Access-Control-Allow-Origin")
@@ -155,13 +182,13 @@ func TestWifiJoinResult(t *testing.T) {
 			t.Fatalf("unexpected join response %d %s %s", w.Code, allowed, w.Body.String())
 		}
 	}
-	request(s1Provision.ip, origin, s1Provision.joinID, 200)
+	request(cmccProvision.ip, origin, cmccProvision.joinID, 200)
 	if host := speakerLocalHost(); host != "" {
-		request(host, origin, s1Provision.joinID, 200)
+		request(host, origin, cmccProvision.joinID, 200)
 	}
-	request("other.example", origin, s1Provision.joinID, 403)
-	request(s1Provision.ip, "http://other.example", s1Provision.joinID, 404)
-	request(s1Provision.ip, origin, "bad", 404)
-	s1Provision.expires = time.Now().Add(-time.Second)
-	request(s1Provision.ip, origin, s1Provision.joinID, 404)
+	request("other.example", origin, cmccProvision.joinID, 403)
+	request(cmccProvision.ip, "http://other.example", cmccProvision.joinID, 404)
+	request(cmccProvision.ip, origin, "bad", 404)
+	cmccProvision.expires = time.Now().Add(-time.Second)
+	request(cmccProvision.ip, origin, cmccProvision.joinID, 404)
 }

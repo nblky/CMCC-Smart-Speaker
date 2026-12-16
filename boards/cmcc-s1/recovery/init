@@ -41,11 +41,11 @@ if [ "$mode" = ro ]; then
     echo "RAM test: data mounted read-only"
     package=/run/cmcc-s1-data/cmcc-s1-update/package.tar.gz
     if [ -f "$package" ]; then
-        cmcc-s1-upgrade verify /etc/cmcc-s1-upgrade.pub "$package"
+        cmcc-upgrade verify "$package"
     fi
     rescue_shell
 fi
-cmcc-s1-upgrade install
+cmcc-upgrade install
 sync
 umount /run/cmcc-s1-data
 echo "CMCC-S1 installation verified. Rebooting."

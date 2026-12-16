@@ -24,7 +24,7 @@
  	output_set_mute(do_mute);
  }
  
-+#include "sl1-render-volume.inc"
++#include "cmcc-render-volume.inc"
 +
  static int set_mute(struct action_event *event) {
 -	const char *value = upnp_get_string(event, "DesiredMute");
@@ -57,7 +57,7 @@
 +	if (!value) return -1;
 +	double db = atoi(value) / 256.0;
 +	int level = 0;
-+	while (level + 1 < VOLUME_LEVELS && db >= (sl1_db(level) + sl1_db(level+1)) * 0.5) level++;
++	while (level + 1 < VOLUME_LEVELS && db >= (cmcc_db(level) + cmcc_db(level+1)) * 0.5) level++;
 +	service_lock();
 +	int rc = panel_set_level(event, level);
 +	service_unlock();
@@ -231,7 +231,7 @@
 +			replace_var(TRANSPORT_VAR_ABS_TIME_POS, tbuf);
  		}
  		service_unlock();
-+		if (active) sl1_sync_volume();
++		if (active) cmcc_sync_volume();
  	}
  	return NULL;  // not reached.
  }
@@ -331,7 +331,7 @@
  
  struct upnp_device;
  
-+void sl1_sync_volume(void);
++void cmcc_sync_volume(void);
  void upnp_control_init(struct upnp_device *device);
  struct service *upnp_control_get_service(void);
  void upnp_control_register_variable_listener(variable_change_listener_t cb,

@@ -3,13 +3,14 @@ set -eu
 board=/project/boards/cmcc-sl1
 nand=$board/firmware/nand
 cache=/project/.cache/sl1-bsp
-dest=/project/out/cmcc-sl1/kernel
+dest=/out
 src=$(mktemp -d)
 trap 'rm -rf "$src"' EXIT
 cd "$src"
 archive=$(awk '$2 ~ /^linux-[0-9]/ {print $2}' /project/tools/sources.lock)
 tar -xJf "/project/.cache/sources/$archive" --strip-components=1
 for patch in mt8167 conn-trace mt8516-auddiv mt8516-thermal mt8516-cpufreq mt8516-socinfo; do
+    if [ "$patch" = conn-trace ] && [ "${PROFILE:-dev}" = stable ]; then continue; fi
     patch -p1 < "$nand/linux-7.3-$patch.patch"
 done
 soc=drivers/soc/mediatek
@@ -55,7 +56,7 @@ dt=arch/arm64/boot/dts/mediatek/mt8516-cmcc-sl1.dts
 } > "$dt"
 export ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu-
 cp "$board/linux/base.config" .config
-make olddefconfig
+sh /project/boards/common/kernel-profile.sh
 for symbol in COMPAT COMPAT_32BIT_TIME MTD_UBI_BLOCK SQUASHFS_XZ DEVTMPFS_MOUNT MEDIATEK_WATCHDOG WATCHDOG_HANDLE_BOOT_ENABLED; do
     grep -Fx "CONFIG_$symbol=y" .config
 done

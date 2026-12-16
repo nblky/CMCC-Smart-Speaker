@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Wi‑Fi 配网</title>
+<style>
+  :root { font: 16px/1.5 system-ui, sans-serif; color: #e9eff4; background: #101820; }
+  body { margin: 0; padding: 24px; }
+  main { width: min(100%, 28rem); box-sizing: border-box; padding: 24px; margin: 8vh auto 0; background: #18242e; border: 1px solid #34434d; border-radius: 16px; }
+  h1 { margin: 0; font-size: 1.4rem; }
+  p { color: #a7b8c5; }
+  a { color: #74dce3; overflow-wrap: anywhere; }
+  label { display: grid; gap: 6px; margin: 14px 0; }
+  input, button { box-sizing: border-box; width: 100%; padding: 10px 12px; border-radius: 8px; font: inherit; }
+  input { background: #101820; border: 1px solid #526371; color: inherit; }
+  button { background: #74dce3; color: #0c2025; border: 0; font-weight: 600; }
+  button:enabled { cursor: pointer; }
+  button:disabled { opacity: .6; }
+  [role="status"]:empty { display: none; }
+</style>
+<main>
+  <h1>连接 Wi‑Fi</h1>
+  <p id="speaker-name"></p>
+  <form id="wifi">
+    <label>无线网络 <input name="ssid" list="networks" maxlength="32" required autocomplete="off" autocapitalize="off"></label>
+    <datalist id="networks"></datalist>
+    <label>密码 <input name="password" type="password" minlength="8" maxlength="64" required autocomplete="off"></label>
+    <button type="submit" disabled>连接</button>
+  </form>
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+<script src="/wifi-result.js" defer></script>
+<script src="/provision.js" defer></script>
+</html>

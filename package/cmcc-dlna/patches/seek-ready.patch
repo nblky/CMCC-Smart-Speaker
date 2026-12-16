@@ -73,7 +73,7 @@
 +	const guint64 generation = ++seek_generation;
 +	const gint64 deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
 +	while (generation == seek_generation && cast_lease >= 0 &&
-+	       sl1_cast_wanted(cast_lease, SL1_DLNA)) {
++	       cmcc_cast_wanted(cast_lease, CMCC_DLNA)) {
 +		int rc = output_seek(target);
 +		if (rc != -EAGAIN || g_get_monotonic_time() >= deadline)
 +			return rc;

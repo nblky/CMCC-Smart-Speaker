@@ -81,7 +81,47 @@ fi
     --capture-ref-channels "$CMCC_REF_CHANNELS" --voice-backend ha --wakeword-models old-model \
     >/tmp/voice.log 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+cleanup_voice() {
+    if ! kill "$pid" 2>/dev/null; then
+        # The temporary container disappears on exit. Preserve crash details
+        # on stderr; stdout is the binary ESPHome API stream.
+        wait "$pid" || printf 'Voice process exited with status %s\n' "$?" >&2
+        tail -n 80 /tmp/voice.log >&2
+    fi
+}
+trap cleanup_voice EXIT
+# Empty/missing integration preferences must not bind either listener. Exercise
+# the same local control socket the Web UI uses, then check persistence.
+python3 - <<'CHECK'
+import json, socket, time, os
+
+def listening(port):
+    for filename in ('/proc/net/tcp','/proc/net/tcp6'):
+        if not os.path.exists(filename): continue
+        with open(filename) as f:
+            for line in list(f)[1:]:
+                cols = line.split()
+                if cols[3] == '0A' and int(cols[1].split(':')[1],16) == port: return True
+    return False
+
+def wait(check, message):
+    for _ in range(120):
+        if check(): return
+        time.sleep(.05)
+    raise RuntimeError(message)
+
+wait(lambda: os.path.exists('/tmp/lva-control.sock'), 'missing control socket')
+time.sleep(.35)
+assert not listening(16053) and not listening(8928), 'integration enabled by default'
+s=socket.socket(socket.AF_UNIX,socket.SOCK_DGRAM)
+s.bind('/tmp/integration-test.sock')
+s.settimeout(5)
+for service,port,value in [('ESPHOME',16053,1),('SENDSPIN',8928,1),('SENDSPIN',8928,0),('ESPHOME',16053,0),('ESPHOME',16053,1)]:
+    s.sendto(f'CMCC_{service}:{value}'.encode(),'/tmp/lva-control.sock')
+    assert s.recv(64)==b'OK', service
+    wait(lambda: listening(port)==bool(value), f'{service} listener did not reach {value}')
+    wait(lambda: json.load(open('/data/conf/preferences.json')).get(service.lower()+'_enabled')==value, f'{service} setting not persisted')
+CHECK
 python3 -c '
 import os, select, socket, sys, time
 for _ in range(150):

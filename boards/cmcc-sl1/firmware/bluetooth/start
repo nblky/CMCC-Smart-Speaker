@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-mkdir -p /usr/var/lib/bluealsa /run/dbus /var/lib/dbus /var/lib/bluetooth /run/sl1-bt
+mkdir -p /usr/var/lib/bluealsa /run/dbus /var/lib/dbus /var/lib/bluetooth /run/cmcc-bt
 [ -e /var/run ] || ln -s /run /var/run
 if ! grep -q '^messagebus:' /etc/passwd; then
     addgroup -S messagebus
@@ -15,7 +15,7 @@ until [ -d /sys/class/bluetooth/hci0 ]; do
     i=$((i+1)); [ "$i" -lt 30 ] || exit 1; sleep 1
 done
 if ! pidof bluetoothd >/dev/null; then
-    /usr/lib/bluetooth/bluetoothd -n --noplugin=network,hostname >/run/sl1-bt/bluetoothd.log 2>&1 &
+    /usr/lib/bluetooth/bluetoothd -n --noplugin=network,hostname >/run/cmcc-bt/bluetoothd.log 2>&1 &
 fi
 wait_controller() {
     i=0
@@ -29,7 +29,7 @@ until timeout 3 bluetoothctl show | grep -q "Powered: yes"; do
     timeout 4 bluetoothctl power on >/dev/null 2>&1 || :
     i=$((i+1)); [ "$i" -lt 10 ] || exit 1; sleep 1
 done
-name=$(cat /run/sl1-web/bt-name /etc/sl1/bluetooth-name 2>/dev/null | head -n 1)
+name=$(cat /run/cmcc-web/bt-name /etc/sl1/bluetooth-name 2>/dev/null | head -n 1)
 [ -z "$name" ] || timeout 4 bluetoothctl system-alias "$name"
 timeout 4 bluetoothctl discoverable off
 timeout 4 bluetoothctl pairable off
@@ -41,14 +41,14 @@ if [ -e "$poll_period" ]; then
 fi
 export ALSA_CONFIG_PATH=/opt/sl1-bt/asound.conf
 if ! pidof bluealsa >/dev/null; then
-    bluealsa -i hci0 -p a2dp-sink --a2dp-force-audio-cd --a2dp-volume --initial-volume=40 >/run/sl1-bt/bluealsa.log 2>&1 &
+    bluealsa -i hci0 -p a2dp-sink --a2dp-force-audio-cd --a2dp-volume --initial-volume=40 >/run/cmcc-bt/bluealsa.log 2>&1 &
 fi
 i=0
 until bluealsa-cli status >/dev/null 2>&1; do
     i=$((i+1)); [ "$i" -lt 15 ] || exit 1; sleep 1
 done
 if ! pidof sl1-bt-volume >/dev/null; then
-    /opt/sl1-bt/sl1-bt-volume >/run/sl1-bt/volume.log 2>&1 &
+    /opt/sl1-bt/sl1-bt-volume >/run/cmcc-bt/volume.log 2>&1 &
 fi
-touch /run/sl1-bt/ready
-pidof bluealsa-aplay >/dev/null || exec bluealsa-aplay --profile-a2dp --single-audio --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D bt_speaker >/run/sl1-bt/aplay.log 2>&1
+touch /run/cmcc-bt/ready
+pidof bluealsa-aplay >/dev/null || exec bluealsa-aplay --profile-a2dp --single-audio --pcm-buffer-time=80000 --pcm-period-time=10000 --volume=none -D bt_speaker >/run/cmcc-bt/aplay.log 2>&1

@@ -41,9 +41,14 @@ var userProfiles = map[string]userCurve{
 }
 
 type userEQSettings struct {
-	Enabled bool      `json:"enabled"`
-	Profile string    `json:"profile"`
-	Custom  userCurve `json:"custom"`
+	Enabled     bool      `json:"enabled"`
+	Profile     string    `json:"profile"`
+	Custom      userCurve `json:"custom"`
+	Tone        [3]int    `json:"tone"`
+	Boost       bool      `json:"boost"`
+	Attenuation int       `json:"attenuation"`
+	Initial     int       `json:"initial"`
+	KeepAlive   bool      `json:"keepAlive"`
 }
 
 var userEQMu sync.Mutex
@@ -61,6 +66,14 @@ func (s userEQSettings) valid() bool {
 	if _, ok := userProfiles[s.Profile]; !ok && s.Profile != "custom" {
 		return false
 	}
+	if s.Attenuation < 0 || s.Attenuation > 30 || s.Initial < 0 || s.Initial > 100 {
+		return false
+	}
+	for _, db := range s.Tone {
+		if db < -6 || db > 6 {
+			return false
+		}
+	}
 	for _, gain := range s.Custom {
 		if gain < -30 || gain > 30 {
 			return false
@@ -70,7 +83,7 @@ func (s userEQSettings) valid() bool {
 }
 
 func (s userEQSettings) display() any {
-	return map[string]any{"enabled": s.Enabled, "profile": s.Profile, "hz": userEQHz, "halfDB": s.curve()}
+	return map[string]any{"enabled": s.Enabled, "profile": s.Profile, "hz": userEQHz, "halfDB": s.curve(), "tone": s.Tone, "boost": s.Boost, "attenuation": s.Attenuation, "initial": s.Initial, "keepAlive": s.KeepAlive}
 }
 
 func currentUserEQ() any {
@@ -88,6 +101,15 @@ func renderUserCurve(s userEQSettings, rate int) []byte {
 	var filters []peakFilter
 	if s.Enabled {
 		for i, gain := range s.curve() {
+			// The three tone controls are independent offsets above the saved preset.
+			zone := 0
+			if i >= 3 {
+				zone = 1
+			}
+			if i >= 7 {
+				zone = 2
+			}
+			gain = max(-30, min(30, gain+2*s.Tone[zone]))
 			if gain == 0 {
 				continue
 			}
@@ -110,16 +132,20 @@ func renderUserCurve(s userEQSettings, rate int) []byte {
 		peak = math.Max(peak, cmplx.Abs(h))
 	}
 	var data bytes.Buffer
-	fmt.Fprintln(&data, rate, len(filters), 1/peak)
+	ceiling := math.Pow(10, -float64(s.Attenuation)/20)
+	fmt.Fprintln(&data, rate, len(filters), ceiling/peak)
 	for _, f := range filters {
 		fmt.Fprintln(&data, f.b0, f.b1, f.b2, f.a1, f.a2)
+	}
+	if s.Enabled && s.Boost {
+		fmt.Fprintln(&data, ceiling)
 	}
 	return data.Bytes()
 }
 
 func stageUserCurve(s userEQSettings) (string, error) {
 	rate := 44100
-	if model == "CMCC-S1" {
+	if model != "CMCC-SL1" {
 		rate = 48000
 	}
 	f, err := os.CreateTemp(filepath.Dir(userEQRuntime), ".cmcc-user-eq-")
@@ -157,6 +183,9 @@ func loadUserEQ() {
 		err = os.Rename(tmp, userEQRuntime)
 	}
 	userEQReady = err == nil
+	if userEQReady && userEQ.KeepAlive {
+		setPlaybackKeepAlive(true)
+	}
 	if err != nil {
 		log.Printf("user EQ unavailable: %v", err)
 	}
@@ -170,6 +199,30 @@ func setUserEQ(name, id string, value *int) (any, error) {
 	}
 	next := userEQ
 	switch name {
+	case "bass", "mid", "treble", "boost", "initial", "attenuation", "keepAlive":
+		if value == nil {
+			return nil, fmt.Errorf("missing sound value")
+		}
+		switch name {
+		case "initial":
+			next.Initial = *value
+		case "attenuation":
+			next.Attenuation = *value
+		case "boost", "keepAlive":
+			if *value != 0 && *value != 1 {
+				return nil, fmt.Errorf("expected 0 or 1")
+			}
+			if name == "boost" {
+				next.Boost = *value == 1
+			} else {
+				next.KeepAlive = *value == 1
+			}
+		default:
+			next.Tone[map[string]int{"bass": 0, "mid": 1, "treble": 2}[name]] = *value
+		}
+	case "reset-tone":
+		next.Tone = [3]int{}
+		next.Boost = false
 	case "profile":
 		next.Profile = id
 	case "enabled":
@@ -218,6 +271,9 @@ func setUserEQ(name, id string, value *int) (any, error) {
 			return nil, fmt.Errorf("apply EQ: %v; restore settings: %w", err, restore)
 		}
 		return nil, err
+	}
+	if next.KeepAlive != userEQ.KeepAlive {
+		setPlaybackKeepAlive(next.KeepAlive)
 	}
 	userEQ = next
 	return next.display(), nil

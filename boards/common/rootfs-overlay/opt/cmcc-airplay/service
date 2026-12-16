@@ -6,7 +6,7 @@ run=/run/cmcc-airplay
 pidfile=$run/receiver.pid
 config=$run/receiver.conf
 program=/usr/bin/shairport-sync
-prefs=/run/sl1-receiver-settings
+prefs=/run/cmcc-receiver-settings
 mkdir -p "$run"
 exec 9>"$run/control.lock"
 flock -x 9
@@ -57,21 +57,21 @@ if [ -z "$address" ]; then
     stop
     exit
 fi
-name=$(cat "$prefs/airplay.name" 2>/dev/null || /opt/sl1-web/default-receiver-name)
+name=$(cat "$prefs/airplay.name" 2>/dev/null || /opt/cmcc-web/default-receiver-name airplay)
 if running && [ "$(cat "$run/name" 2>/dev/null)" = "$name" ] &&
     [ "$(cat "$run/interface" 2>/dev/null)" = "$interface" ] &&
     [ "$(cat "$run/address" 2>/dev/null)" = "$address" ]; then
     exit 0
 fi
 
-wifi_mac=$(/opt/sl1-web/default-receiver-name --mac)
+wifi_mac=$(/opt/cmcc-web/default-receiver-name --mac)
 mac=$(printf '%s' "$wifi_mac" | tr -d :)
 stop
 mkdir -p "$run/home"
 chown shairport-sync:audio "$run/home"
-: >> /run/sl1-cast-focus
-chgrp audio /run/sl1-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
-chmod 660 /run/sl1-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
+: >> /run/cmcc-cast-focus
+chgrp audio /run/cmcc-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
+chmod 660 /run/cmcc-cast-focus "$CMCC_PLAYBACK_NODE" /dev/snd/controlC0 /dev/snd/timer
 escaped_name=$(printf '%s' "$name" | sed 's/[\\"]/\\&/g')
 cat > "$config" <<CONF
 general = {

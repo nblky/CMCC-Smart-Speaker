@@ -9,9 +9,9 @@ CMCC_AIRPLAY_CONF_OPTS = --without-configfiles --with-alsa --with-avahi --with-s
 
 define CMCC_AIRPLAY_BOARD_PATCHES
 	$(APPLY_PATCHES) $(@D) $(CMCC_AIRPLAY_PKGDIR)/patches
-	$(INSTALL) -m 0644 $(CMCC_AIRPLAY_PKGDIR)/sl1-airplay-volume.h \
-		$(CMCC_AIRPLAY_PKGDIR)/../cmcc-dlna/sl1-volume.h \
-		$(CMCC_AIRPLAY_PKGDIR)/../cmcc-dlna/sl1-cast-focus.h $(@D)/
+	$(INSTALL) -m 0644 $(CMCC_AIRPLAY_PKGDIR)/cmcc-airplay-volume.h \
+		$(CMCC_AIRPLAY_PKGDIR)/../cmcc-dlna/cmcc-volume.h \
+		$(CMCC_AIRPLAY_PKGDIR)/../cmcc-dlna/cmcc-cast-focus.h $(@D)/
 endef
 CMCC_AIRPLAY_POST_PATCH_HOOKS += CMCC_AIRPLAY_BOARD_PATCHES
 

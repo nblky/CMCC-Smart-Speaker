@@ -1,38 +1,36 @@
-# MINI-S1
+# CMCC-MINI S1I
 
-MINI-S1 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM 和 128 MiB SPI-NAND。正式系统使用 Linux 7.3.8 与 Buildroot，提供四麦采集、原厂「小度小度」本地唤醒、单区 RGB 灯环和共用管理页。USB NCM 管理地址为 [192.168.78.1](http://192.168.78.1/)。[返回项目首页](../../README.md)
+CMCC-MINI S1I 主板为 `miniS1-box-v2`，君正 X1830，MIPS32 小端，128 MiB RAM 和 128 MiB SPI-NAND。正式系统使用 Linux 7.3.8 与 Buildroot，提供四麦采集、原厂「小度小度」本地唤醒、单区 RGB 灯环和共用管理页。USB NCM 管理地址为 [192.168.78.1](http://192.168.78.1/)。[返回项目首页](../../README.md)
 
-## 构建签名固件
+## 构建普通固件
 
 从仓库根目录执行。使用本机原厂 `system` 解包目录导入唤醒库和模型，脚本按[资源清单](wake/assets.sha256)校验。内核使用 `linux/arm64` 容器，根文件系统使用 `linux/amd64` 容器。
 
 ```sh
 boards/mini-s1/wake/import.sh /path/to/mini-s1-rootfs
-make BOARD=mini-s1 JOBS=8 web-upgrade
-(cd app/webui && go run ./cmd/cmcc-s1-upgrade verify-mini-s1 \
-    ../../.cache/cmcc-mini-s1-upgrade-key/public \
-    ../../out/mini-s1/nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz)
+make BOARD=cmcc-mini-s1i JOBS=8 release
+make BOARD=cmcc-mini-s1i verify-package
 ```
 
-首次构建会在 `.cache/cmcc-mini-s1-upgrade-key/` 生成 Ed25519 密钥。后续发布请沿用并备份该目录，也可通过 `MINIS1_KEY_DIR` 指定密钥位置。`MINIS1_VERSION` 默认取 `git describe --always --dirty`。首刷需要独立安装工具与原厂 U-Boot 备份。[macOS 安装](installer/README.md) · [Windows 安装](installer/Windows.md)
+普通升级包、首刷工具和新版 Recovery 无需升级密钥。系统使用根目录 `VERSION`，可通过 `FIRMWARE_VERSION` 覆盖。旧签名固件请先按[过渡指南](../../docs/transition.md)操作，旧包标识 `MINI-S1` 只用于过渡。首刷需要独立安装工具与原厂 U-Boot 备份。[macOS 安装](installer/README.md) · [Windows 安装](installer/Windows.md)
 
 ## 只读 RAM 诊断
 
 最小诊断镜像内置设备树、BusyBox、DWC2 USB CDC ACM，以及 SPI-NAND 和 UBI 只读诊断所需的驱动。该目标可独立构建。
 
 ```sh
-make BOARD=mini-s1 ram-image
+make BOARD=cmcc-mini-s1i ram-image
 ```
 
-构建使用本仓库锁定的 Linux 源码和 Docker 内的 MIPS 小端交叉工具链。输出位于 `out/mini-s1/ram/`。`minis1-ram.uImage` 使用原厂镜像的加载及入口地址 `0x81f00000`，封装 MIPS 自解压内核和追加设备树。`minis1-ram.bin` 是相同的 uImage 载荷。两者均供 RAM 启动测试使用。
+构建使用本仓库锁定的 Linux 源码和 Docker 内的 MIPS 小端交叉工具链。输出位于 `out/cmcc-mini-s1i/ram/`。`minis1-ram.uImage` 使用原厂镜像的加载及入口地址 `0x81f00000`，封装 MIPS 自解压内核和追加设备树。`minis1-ram.bin` 是相同的 uImage 载荷。两者均供 RAM 启动测试使用。
 
 ## Buildroot 管理系统
 
 ```sh
-make BOARD=mini-s1 buildroot-ram-image
+make BOARD=cmcc-mini-s1i buildroot-ram-image
 ```
 
-MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `cmcc-web`。根文件系统在 `out/mini-s1/rootfs/`，完整 RAM 镜像在 `out/mini-s1/ram-buildroot/`。用同一个 BootROM 加载器加载这里的 `minis1-ram.bin`。启动时建立 CDC NCM 网口与 CDC ACM 串口，USB DHCP 地址为 `192.168.78.2/30`，管理服务监听 `192.168.78.1:80`。
+MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `cmcc-web`。根文件系统在 `out/cmcc-mini-s1i/rootfs/`，完整 RAM 镜像在 `out/cmcc-mini-s1i/ram-buildroot/`。用同一个 BootROM 加载器加载这里的 `minis1-ram.bin`。启动时建立 CDC NCM 网口与 CDC ACM 串口，USB DHCP 地址为 `192.168.78.2/30`，管理服务监听 `192.168.78.1:80`。
 
 原厂 RTL8723DS 初始化读取的控制器是 MSC1。`rtk_wlan_bt_power_ctrl` 将 PB18 拉低开启 Wi-Fi 与蓝牙的 3.3 V 电源，并在约 200 ms 后拉高 PB29（`rtl_bt_en`）和 PB30（`wifi_reset-rtl`）。Buildroot 镜像通过设备树和主线 `rtw88_8723ds` 接入 Wi-Fi，蓝牙由 UART0 的 H5 驱动控制 PB29。
 
@@ -40,7 +38,7 @@ MIPS 小端 Buildroot 根文件系统使用 Bootlin musl 工具链和共用的 `
 
 蓝牙实机验证覆盖 H5 握手、固件下载、网页配对、手机 A2DP 播放和音箱按键到手机的音量同步。
 
-2026-12-11 实机冷启动后，Mac 通过 DHCP 从 `192.168.78.1` 获得 `192.168.78.2`。管理页已实测扫描和连接 2.4 GHz WPA2 网络，`wlan0` 取得 IPv4 DHCP 地址，并通过 SLAAC 获得 IPv6 ULA 地址。实机日志位于 `out/mini-s1/ram-buildroot/`。
+2026-12-11 实机冷启动后，Mac 通过 DHCP 从 `192.168.78.1` 获得 `192.168.78.2`。管理页已实测扫描和连接 2.4 GHz WPA2 网络，`wlan0` 取得 IPv4 DHCP 地址，并通过 SLAAC 获得 IPv6 ULA 地址。实机日志位于 `out/cmcc-mini-s1i/ram-buildroot/`。
 
 ## 主板识别
 
@@ -52,7 +50,7 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 
 ## 原厂启动与触摸键
 
-以这台 MINI-S1 的 `mtdblock0_uboot.img` 为准。SPL 从文件偏移 `0x269c` 调用 NAND 启动代码。板级钩子 `0x0a5c`、`0x25cc` 和 `0x25d4` 直接返回。 `0x2e80` 的镜像选择代码读取 `nv.boot` 和 SoC 重启标记，在 `kernel` 与 `recovery` 间选择。该路径未发现 AW9163、面板 GPIO 或长按检测。
+以这台 CMCC-MINI S1I 的 `mtdblock0_uboot.img` 为准。SPL 从文件偏移 `0x269c` 调用 NAND 启动代码。板级钩子 `0x0a5c`、`0x25cc` 和 `0x25d4` 直接返回。 `0x2e80` 的镜像选择代码读取 `nv.boot` 和 SoC 重启标记，在 `kernel` 与 `recovery` 间选择。该路径未发现 AW9163、面板 GPIO 或长按检测。
 
 完整 U-Boot 的命令表始于 `0x4a194`，包含 `bootm`、`sfcnand`、`reset`，未注册 `usb`、`fastboot` 或 `dfu`。它的 `Hit any key to stop autoboot` 提示使用 U-Boot 控制台，原厂配置为串口。正常上电存在 SPL 直接启动内核的路径。触摸板是否有独立线路连接到芯片的 `PC01 / BOOT_SEL1`，仍需板级确认。
 
@@ -91,24 +89,24 @@ Linux 7.3.8 的 SPI-NAND 层已有 `PN26G01A` 条目。128 MiB 容量、2 KiB �
 - 原厂 Linux 3.10.14 使用 ADB，Mac 识别为 `18d1:d002` 和 `Duros_dev`。
 - 无按键冷上电及 `adb reboot bootloader` 均回到原厂 ADB。监听未捕获 X1830 BootROM 下载设备。
 - X1830 手册第 21.3.3、32.4 和 32.6.3 节说明，复位采样的 `BOOT_SEL[1:0]` 由 PC01、PC00 提供，采样值为 `11` 时进入 USB 下载模式。手册列出的 USB ID 是 `a108:4785`。 [X1830 编程手册](https://github.com/Ingenic-community/datasheets/blob/main/X/X1830_PM_20200316.pdf)
-- 2026-12-11 的 Micro-USB ID 与 GND 测试中，MINI-S1 在 09:41:50 以 `a108:c309` 枚举。BootROM 的只读 `VR_GET_CPU_INFO` 请求返回八个字节 `54 20 33 20 30 20 56 20`。小板 ID 信号到主板启动选择信号的实际接法待测。
+- 2026-12-11 的 Micro-USB ID 与 GND 测试中，CMCC-MINI S1I 在 09:41:50 以 `a108:c309` 枚举。BootROM 的只读 `VR_GET_CPU_INFO` 请求返回八个字节 `54 20 33 20 30 20 56 20`。小板 ID 信号到主板启动选择信号的实际接法待测。
 - 原厂 SPL 在文件偏移 `0x0af0` 调用 DDR 初始化，随后在 `0x0ba4` 进入 NAND 启动路径。USB 下载的第一阶段可参考原厂板级参数，初始化 DDR 后将控制权交回 BootROM。先用 USB 检查 DDR 读回，再加载内核到 RAM。启动成功后，Mac 应出现 `/dev/cu.usbmodem*`，可通过 `uname -r` 和 `dmesg` 核对版本和启动日志。
 
-已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。2026-12-11 在真机上冷启动到 BootROM，经 DDR 和镜像读回校验后从 RAM 启动。Mac 通过 `/dev/cu.usbmodem21201` 的诊断 shell 确认 `uname -r` 为 `7.3.8`，读取了设备树型号和完整 `dmesg`。本地日志位于 `out/mini-s1/usb-boot/kernel-validation.log`。
+已离线校验 uImage 头及载荷 CRC、追加的 DTB 和内嵌的 initramfs。镜像里的 MIPS BusyBox 已经通过 ADB 在原厂系统的临时目录中执行。2026-12-11 在真机上冷启动到 BootROM，经 DDR 和镜像读回校验后从 RAM 启动。Mac 通过 `/dev/cu.usbmodem21201` 的诊断 shell 确认 `uname -r` 为 `7.3.8`，读取了设备树型号和完整 `dmesg`。本地日志位于 `out/cmcc-mini-s1i/usb-boot/kernel-validation.log`。
 
 ## 从 Mac 启动 RAM 镜像
 
 准备 Python 3、Homebrew 的 `llvm` 与 `libusb`，以及本机校验过的原厂 `mtdblock0_uboot.img`。按 ID 接 GND 的接线冷上电，等 Mac 枚举出 `a108:c309`，然后运行：
 
 ```sh
-python3 boards/mini-s1/usb/ram-boot.py /path/to/mtdblock0_uboot.img out/mini-s1/ram/minis1-ram.bin
+python3 boards/mini-s1/usb/ram-boot.py /path/to/mtdblock0_uboot.img out/cmcc-mini-s1i/ram/minis1-ram.bin
 ```
 
 加载器从原厂备份提取 SPL 的板级 DDR 初始化代码，运行到 NAND 启动前即返回 BootROM。完成两个 DDR 区域及内核载荷的读回后，再启动内核。芯片每次冷启动只执行一次第一阶段程序。
 
 ## 原厂机首次安装
 
-首刷包从 Micro‑USB BootROM 加载独立 RAM 安装环境，备份原机分区并回读校验签名固件和配套 Recovery。安装和打包步骤见 [macOS 首刷](installer/README.md)和 [Windows 11 首刷](installer/Windows.md)。
+首刷包从 Micro‑USB BootROM 加载独立 RAM 安装环境，备份原机分区并回读校验普通固件和配套 Recovery。安装和打包步骤见 [macOS 首刷](installer/README.md)和 [Windows 11 首刷](installer/Windows.md)。旧项目固件过渡另有[仅更新 Recovery 的工具](installer/Recovery.md)。
 
 ## 检查原厂 NAND
 
@@ -125,51 +123,51 @@ mount -t ubifs -o ro ubi0:system /tmp/system
 mount -t ubifs -o ro ubi1:user_data /tmp/userdata
 ```
 
-2026-12-11 实机从 USB BootROM 启动该镜像。六个分区的大小和只读标记均通过检查，`uboot` 和 `nv` 的读回 SHA‑256 均与原厂备份一致。检测到 `kernel` 有一个坏块，`system` 有两个，与原厂记录一致。 `system` 的 581 个 LEB 和 `user_data` 的 168 个 LEB 均通过 UBI 识别并以只读方式挂载。读取过程中有 ECC 可纠正位翻转，六个分区的不可纠正计数均为零。实机日志位于 `out/mini-s1/nand-probe/`。
+2026-12-11 实机从 USB BootROM 启动该镜像。六个分区的大小和只读标记均通过检查，`uboot` 和 `nv` 的读回 SHA‑256 均与原厂备份一致。检测到 `kernel` 有一个坏块，`system` 有两个，与原厂记录一致。 `system` 的 581 个 LEB 和 `user_data` 的 168 个 LEB 均通过 UBI 识别并以只读方式挂载。读取过程中有 ECC 可纠正位翻转，六个分区的不可纠正计数均为零。实机日志位于 `out/cmcc-mini-s1i/nand-probe/`。
 
 ## NAND 安装与网页升级
 
 ```sh
-make BOARD=mini-s1 nand-images
+make BOARD=cmcc-mini-s1i nand-images
 ```
 
-`out/mini-s1/nand-candidate/` 包含 `minis1-nand.uImage`、`system.ubifs` 和 SHA-256 清单。内核以原厂 legacy uImage 格式封装，加载与入口地址均为 `0x81f00000`，附带 MINI-S1 设备树。Linux 从 `system` MTD 上的同名 UBI 卷只读挂载 UBIFS。根文件系统采用 2,048 字节最小 I/O 单元和 126,976 字节 LEB。新版挂载 `userdata:user_data` 来保存本机设置，并使用 `nv` 的启动请求进入 Recovery。
+`out/cmcc-mini-s1i/nand-candidate/` 包含 `minis1-nand.uImage`、`system.ubifs` 和 SHA-256 清单。内核以原厂 legacy uImage 格式封装，加载与入口地址均为 `0x81f00000`，附带 CMCC-MINI S1I 设备树。Linux 从 `system` MTD 上的同名 UBI 卷只读挂载 UBIFS。根文件系统采用 2,048 字节最小 I/O 单元和 126,976 字节 LEB。新版挂载 `userdata:user_data` 来保存本机设置，并使用 `nv` 的启动请求进入 Recovery。
 
 首次安装通过 Micro-USB BootROM 启动独立 RAM 维护环境，仅为 `kernel` 和 `system` 开启 MTD 写权限。核对分区几何、原厂引导和原厂内核后，在 `kernel` 末尾的空白擦除块完成单页写入、读回和恢复擦除测试。随后更新现有 `system` UBI 卷，再向 `kernel` 写入跳过坏块的 uImage。实机两份载荷读回均与构建产物一致。
 
-2026-12-11 从 BootROM 启动只读维护镜像，重新备份原厂 `system` 逻辑卷。完整备份为 73,773,056 字节，传输分段与设备端 SHA-256 一致，读取前后不可纠正 ECC 计数均为零。备份和校验清单位于本地 `out/mini-s1/stock-backups/bootrom.5TjMHdjf/`。
+2026-12-11 从 BootROM 启动只读维护镜像，重新备份原厂 `system` 逻辑卷。完整备份为 73,773,056 字节，传输分段与设备端 SHA-256 一致，读取前后不可纠正 ECC 计数均为零。备份和校验清单位于本地 `out/cmcc-mini-s1i/stock-backups/bootrom.5TjMHdjf/`。
 
 离线解析原厂 UBIFS 在 LEB 431 报错。在 QEMU 的 74 MiB 模拟 NAND 分区中，把同一份备份写入 581 LEB 的 `system` 卷后，读回 SHA-256 一致。Linux 成功只读挂载并读完 1,888 个普通文件，随后以读写模式挂载并完成 UBIFS 日志恢复。自制 `system.ubifs` 也通过同样的虚拟写入、回读及挂载验证，共读取 251 个普通文件。
 
-2026-12-11 实机正常断电上电后，原厂 SPL 从 NAND 启动 Linux 7.3.8，并从 `ubi0:system` 挂载 UBIFS 根文件系统。内核约第 12 秒完成 MTD 分区探测，第 24 秒完成 UBI 扫描，第 27 秒启动 `/sbin/init`，第 38 秒建立 USB 管理接口。Mac 通过 DHCP 获得 `192.168.78.2`，管理页和 Wi-Fi 扫描通过检查。蓝牙控制器在根文件系统挂载前请求固件，冷启动日志报文件未找到。设置仍保存在 RAM。实机日志位于 `out/mini-s1/first-install/`。
+2026-12-11 实机正常断电上电后，原厂 SPL 从 NAND 启动 Linux 7.3.8，并从 `ubi0:system` 挂载 UBIFS 根文件系统。内核约第 12 秒完成 MTD 分区探测，第 24 秒完成 UBI 扫描，第 27 秒启动 `/sbin/init`，第 38 秒建立 USB 管理接口。Mac 通过 DHCP 获得 `192.168.78.2`，管理页和 Wi-Fi 扫描通过检查。蓝牙控制器在根文件系统挂载前请求固件，冷启动日志报文件未找到。设置仍保存在 RAM。实机日志位于 `out/cmcc-mini-s1i/first-install/`。
 
 原厂 Linux 的 `jz_sfc_resources` 和 `sfc_res_init` 请求 100 MHz 的 SFC 时钟，对应约 50 MHz 的 SPI 时钟。`PN26G01AW` 的参数开启了 `0x6b` 四线页缓存读取，原厂还提供较长读取的 DMA 路径。自制内核目前使用 12 MHz 单线 PIO。
 
-NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态轮询可以及时唤醒。蓝牙固件和板级 UART 配置也随内核内置，H5 初始化可在 UBI 挂接期间完成。实机从 BootROM 加载新版内核到 RAM，再只读挂载现有 NAND 根文件系统。UBI 挂接从内核第 24.59 秒提前到第 4.01 秒，USB 枚举从第 38.45 秒提前到第 7.50 秒。管理页返回 HTTP 200，蓝牙报告固件版本 `0xaa6c133b`，`hci0` 为 `UP RUNNING`。时间从内核开始计，实机记录位于 `out/mini-s1/boot-optimization/buildroot-console.log`。
+NAND 内核现在启用了高精度定时器，使 SPI-NAND 的微秒级状态轮询可以及时唤醒。蓝牙固件和板级 UART 配置也随内核内置，H5 初始化可在 UBI 挂接期间完成。实机从 BootROM 加载新版内核到 RAM，再只读挂载现有 NAND 根文件系统。UBI 挂接从内核第 24.59 秒提前到第 4.01 秒，USB 枚举从第 38.45 秒提前到第 7.50 秒。管理页返回 HTTP 200，蓝牙报告固件版本 `0xaa6c133b`，`hci0` 为 `UP RUNNING`。时间从内核开始计，实机记录位于 `out/cmcc-mini-s1i/boot-optimization/buildroot-console.log`。
 
-同日将 `23ddde8` 构建的新版 `minis1-nand.uImage` 写入测试机的 `kernel` 分区，读回 SHA-256 为 `7816881469275d94f6c2bbab0858dfb10ccf0f5366e5ad832763362ce0078d28`，与写入镜像一致。正常断电上电后，原厂 SPL 从 NAND 加载新版内核。UBI 在内核第 4.01 秒完成挂接，USB 在第 7.41 秒枚举，管理页返回 HTTP 200，`hci0` 为 `UP RUNNING`。烧录和冷启动日志位于 `out/mini-s1/boot-optimization/nand-install/`。
+同日将 `23ddde8` 构建的新版 `minis1-nand.uImage` 写入测试机的 `kernel` 分区，读回 SHA-256 为 `7816881469275d94f6c2bbab0858dfb10ccf0f5366e5ad832763362ce0078d28`，与写入镜像一致。正常断电上电后，原厂 SPL 从 NAND 加载新版内核。UBI 在内核第 4.01 秒完成挂接，USB 在第 7.41 秒枚举，管理页返回 HTTP 200，`hci0` 为 `UP RUNNING`。烧录和冷启动日志位于 `out/cmcc-mini-s1i/boot-optimization/nand-install/`。
 
-`make BOARD=mini-s1 web-upgrade` 额外生成 `recovery/minis1-recovery.uImage` 和 `nand-candidate/CMCC-MINI-S1-web-upgrade.tar.gz`。网页升级沿用 `#system` 的上传和 Ed25519 验签流程。空间足够时，签名包保存在 `userdata`。完整功能包约 35 MiB，测试机 `userdata` 实际剩余约 12.4 MiB。此时在网页确认后，通过 Micro‑USB 打开 `http://192.168.78.1/`，在 Recovery 重新上传同一个包。Recovery 会暂存在内存，复验后写入 `system` 和 `kernel`，两项回读通过后清除启动请求。现有分区只提供一套正常系统。
+`make BOARD=cmcc-mini-s1i web-upgrade` 额外生成 `recovery/minis1-recovery.uImage` 和 `nand-candidate/CMCC-MINI-S1I-web-upgrade.tar.gz`。网页 `#system` 校验型号、镜像布局和 SHA-256。若 `userdata` 可用空间不足，确认后通过 Micro‑USB 打开 `http://192.168.78.1/`，在 Recovery 重新上传同一个包（最大 48 MiB）。Recovery 会暂存在内存，核对确认 ID 并复验后写入 `system` 和 `kernel`，两项回读通过后清除启动请求。现有分区只提供一套正常系统。
 
-2026-12-11 将启用 `CONFIG_COMPAT_32BIT_TIME` 的 `b2ea0bf` Recovery 写入并回读。实机分别用 `ae63701` 和 `a08fcf7` 验证了从 `#system` 进入 NAND Recovery、经 Micro‑USB 上传、两分区写入回读以及自动启动正常系统。`a08fcf7` 启动后，`/api/firmware-status` 报告 `bootMode=nand`、`settingsPersistent=true`，DLNA 无需手动启动。日志位于 `out/mini-s1/shared-services/a08fcf7/verification/`。
+2026-12-11 将启用 `CONFIG_COMPAT_32BIT_TIME` 的 `b2ea0bf` Recovery 写入并回读。实机分别用 `ae63701` 和 `a08fcf7` 验证了从 `#system` 进入 NAND Recovery、经 Micro‑USB 上传、两分区写入回读以及自动启动正常系统。`a08fcf7` 启动后，`/api/firmware-status` 报告 `bootMode=nand`、`settingsPersistent=true`，DLNA 无需手动启动。日志位于 `out/cmcc-mini-s1i/shared-services/a08fcf7/verification/`。
 
 ## 原厂系统上的用户态验证
 
-在 Linux 3.10.14 上通过 Micro-USB ADB 连到 `Duros_dev`，用 `GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0` 构建共用的 `cmcc-web`。将程序放到设备 `/tmp` 的临时根目录，以 `MINI-S1` 运行并监听设备回环地址。Mac 通过 ADB 转发请求首页收到 HTTP 200。测试结束后清理了程序和转发。
+在 Linux 3.10.14 上通过 Micro-USB ADB 连到 `Duros_dev`，用 `GOOS=linux GOARCH=mipsle GOMIPS=softfloat CGO_ENABLED=0` 构建共用的 `cmcc-web`。将程序放到设备 `/tmp` 的临时根目录，以 `CMCC-MINI S1I` 运行并监听设备回环地址。Mac 通过 ADB 转发请求首页收到 HTTP 200。测试结束后清理了程序和转发。
 
-原厂 ALSA 已注册 `internalcodec` 的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。原厂播放链路使用 48 kHz 单声道，`pcm.aeq` 从 `/etc/aeq/config.ini` 读取十段频率、增益、Q 值及前级增益。原始配置的本地副本位于 `out/mini-s1/stock-probe/stock-aeq.ini`。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。
+原厂 ALSA 已注册 `internalcodec` 的 `hw:0,0` 播放与录音节点，可通过 `amixer` 读取 `Master`。原厂播放链路使用 48 kHz 单声道，`pcm.aeq` 从 `/etc/aeq/config.ini` 读取十段频率、增益、Q 值及前级增益。原始配置的本地副本位于 `out/cmcc-mini-s1i/stock-probe/stock-aeq.ini`。原厂内核的 `sys_kexec_load` 是弱符号，缺少可用的 kexec 实现。
 
 原厂内核的 `jz_codec_resources` 给出内置编解码器范围 `0x10021000–0x10021130`。`codec_enable_pa_power` 读取 `codec_data` 的 `0x3d0` 与 `0x3d4` 字段控制功放，板级数据为 GPIO 47（PB15）、高电平启用。新版 Linux 7.3.8 由内置 codec 提供 I²S 时钟。实机 RAM 测试已确认扬声器出声，并从内置 ADC 左声道读到变化的音频采样。共用的 AirPlay 和 DLNA 服务从内存运行，Mac「音乐」报告 AirPlay 播放中，DLNA 的 WAV 投播和共用 Web 音量同步通过。
 
-2026-12-11 四路数字麦通过 X1830 DMIC 和 PDMA 接入 ALSA `hw:0,1`，输出为 16 kHz 四声道 S16_LE。实机 RAM 启动后，保持 `cmcc_speaker` 的 48 kHz 播放 PCM 打开，四路均采满 16,000 个样本且持续变化。日志在 `out/mini-s1/voice-port/dmic/concurrent-audio.log`。拾音孔与通道的物理方位仍待标定。MINI-S1 已在 Buildroot 启用共用 BlueALSA A2DP 服务。
+2026-12-11 四路数字麦通过 X1830 DMIC 和 PDMA 接入 ALSA `hw:0,1`，输出为 16 kHz 四声道 S16_LE。实机 RAM 启动后，保持 `cmcc_speaker` 的 48 kHz 播放 PCM 打开，四路均采满 16,000 个样本且持续变化。日志在 `out/cmcc-mini-s1i/voice-port/dmic/concurrent-audio.log`。拾音孔与通道的物理方位仍待标定。CMCC-MINI S1I 已在 Buildroot 启用共用 BlueALSA A2DP 服务。
 
-`3413143` 将 X1830 编解码器的模拟上电序列接为 ADC 和 DAC 的共享供电。本地播放和蓝牙播放此前只有底噪，开启模拟采集的供电后才有正常输出。修正后的 NAND 固件在模拟采集关闭时分别通过直连 PCM 和 `cmcc_speaker` 播放 997 Hz，四路数字麦均采到信号，手机也确认蓝牙音乐清晰。测试日志位于 `out/mini-s1/voice-port/codec-power/`。
+`3413143` 将 X1830 编解码器的模拟上电序列接为 ADC 和 DAC 的共享供电。本地播放和蓝牙播放此前只有底噪，开启模拟采集的供电后才有正常输出。修正后的 NAND 固件在模拟采集关闭时分别通过直连 PCM 和 `cmcc_speaker` 播放 997 Hz，四路数字麦均采到信号，手机也确认蓝牙音乐清晰。测试日志位于 `out/cmcc-mini-s1i/voice-port/codec-power/`。
 
-`862f6d2` 接入共用 AVRCP 补丁和音量同步任务。签名升级通过 NAND 写入、回读及重启，实体音量键已能带动手机音量条。升级包和日志位于 `out/mini-s1/voice-port/avrcp/`。
+`862f6d2` 接入共用 AVRCP 补丁和音量同步任务。签名升级通过 NAND 写入、回读及重启，实体音量键已能带动手机音量条。升级包和日志位于 `out/cmcc-mini-s1i/voice-port/avrcp/`。
 
-SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 实测使用与 SL1 清单逐项匹配的引擎及资源，在 MIPS32 上通过 QEMU 7.2 启动。空输入的初始化耗时 2.42 秒，处理 4.096 秒 PCM 的总耗时为 17.20 秒。正式固件改用本机 MIPS 唤醒引擎。日志见 `out/mini-s1/voice-port/wake-runtime/sl1-exact-timing.log`。
+SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。CMCC-MINI S1I 实测使用与 SL1 清单逐项匹配的引擎及资源，在 MIPS32 上通过 QEMU 7.2 启动。空输入的初始化耗时 2.42 秒，处理 4.096 秒 PCM 的总耗时为 17.20 秒。正式固件改用本机 MIPS 唤醒引擎。日志见 `out/cmcc-mini-s1i/voice-port/wake-runtime/sl1-exact-timing.log`。
 
-单独构建的 MIPS32 glibc 语音服务已在 MINI-S1 启动，读取四路 16 kHz PCM，完成 ESPHome Hello 应答和 Sendspin 握手。HA 对话和 Music Assistant 投播仍待实测。测试服务在内存中运行，正式固件仍使用 musl。日志位于 `out/mini-s1/voice-port/ha/`。
+单独构建的 MIPS32 glibc 语音服务已在 CMCC-MINI S1I 启动，读取四路 16 kHz PCM，完成 ESPHome Hello 应答和 Sendspin 握手。HA 对话和 Music Assistant 投播仍待实测。测试服务在内存中运行，正式固件仍使用 musl。日志位于 `out/cmcc-mini-s1i/voice-port/ha/`。
 
 ## CPU 时钟与 MXU2
 
@@ -179,7 +177,7 @@ SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 �
 
 ## 本机原厂唤醒与四麦前端
 
-这台 MINI-S1 的原厂系统带有 MIPS32r2 硬浮点 Snowboy 引擎 `libvoice_trigger.so`，使用 `/usr/bin/common.res` 和 `/usr/bin/xiaoduxiaodu_0122.umdl`（小度小度）。构建前使用 `boards/mini-s1/wake/import.sh <解包后的原厂根目录>` 导入经过 SHA-256 校验的模型和私有运行库。构建脚本将其安装到独立的 `/opt/mini-s1-wake`，系统其余部分继续使用 musl。
+这台 CMCC-MINI S1I 的原厂系统带有 MIPS32r2 硬浮点 Snowboy 引擎 `libvoice_trigger.so`，使用 `/usr/bin/common.res` 和 `/usr/bin/xiaoduxiaodu_0122.umdl`（小度小度）。构建前使用 `boards/mini-s1/wake/import.sh <解包后的原厂根目录>` 导入经过 SHA-256 校验的模型和私有运行库。构建脚本将其安装到独立的 `/opt/mini-s1-wake`，系统其余部分继续使用 musl。
 
 四麦通过 ALSA `hw:0,1` 采集 16 kHz、S16_LE，通道取平均后送入原厂识别引擎。原厂 `mic.ini` 的 DMIC 增益为 27 dB，复位后恢复寄存器第 9 档。RAM 实机处理 8 秒静音得到 0 次命中，合成普通话关键词命中 1 次。半米处三次真人唤醒均有灯光反馈，随后测试窗口另有一次来源未确认的命中。量产误唤醒率和远场表现仍需独立样本验证。
 
@@ -189,17 +187,17 @@ SL1 固件使用 S1 的 ARM32「和苗和苗」引擎和两份模型。MINI-S1 �
 
 板级 HPOUT 初始档位从 12（−21 dB）调到 16（−15 dB），媒体音量继续使用共用的 0–100 设置。在相同媒体音量下重复播放 997 Hz，四路数字麦均测到幅度上升。该结果测量相对增益。灯环的 RGB 输出可在 `#ring` 分别校准为 0–100%，各通道默认 100%，与总亮度相乘。实际色度需在灯罩上标定。
 
-无线 DHCP 的 bound/renew 事件调用共用的 `network-time`。MINI-S1 已启用 BusyBox ntpd，测试机通过 Wi-Fi 从 1970 年初始时间校正至当前日期。当前没有可验证的 SoC 结温读数，原厂 RTL8723D 的热计数用于无线射频补偿。详细测试记录位于本地 `out/mini-s1/voice-port/factory-audio/`。
+无线 DHCP 的 bound/renew 事件调用共用的 `network-time`。CMCC-MINI S1I 已启用 BusyBox ntpd，测试机通过 Wi-Fi 从 1970 年初始时间校正至当前日期。当前没有可验证的 SoC 结温读数，原厂 RTL8723D 的热计数用于无线射频补偿。详细测试记录位于本地 `out/cmcc-mini-s1i/voice-port/factory-audio/`。
 
 
-MINI-S1 的 ALSA 前端同时采集四路 16 kHz DMIC 与内置 codec 的 48 kHz 扬声器参考。每 10 ms 根据两路 DMA 进度校正采样差，将四麦原始帧和单声道参考送到共用声学服务。SpeexDSP 使用参考消除本机播放回声，单声道结果送入原厂「小度小度」。实机以 12 秒带限噪声播放，稳定阶段唤醒输入的回声功率约下降 17 dB。
+CMCC-MINI S1I 的 ALSA 前端同时采集四路 16 kHz DMIC 与内置 codec 的 48 kHz 扬声器参考。每 10 ms 根据两路 DMA 进度校正采样差，将四麦原始帧和单声道参考送到共用声学服务。SpeexDSP 使用参考消除本机播放回声，单声道结果送入原厂「小度小度」。实机以 12 秒带限噪声播放，稳定阶段唤醒输入的回声功率约下降 17 dB。
 
 在 `#voice` 中暂停播放后可测量房间声学，页面显示的时延包含采集链路时延。贴近四个拾音孔依次测量可将通道映射到上、右、下、左。结果保存在设备的 `acoustics.json`。网页采用四麦十字阵列的名义半径 35 mm 估算方位，以播放／暂停一侧为 0°。实体灯环只有一个 RGB 区域，唤醒时整圈变绿。
 
 ### 系统提示音
 
-MINI-S1 的操作、开机和唤醒提示音在共用的「声音」页独立设置，并保存到 `sounds.json`。开机音使用固定低增益，每次启动播放一次。麦克风静音与恢复、音量键、蓝牙和网页联网使用对应提示音。「小度小度」命中后播放原厂 `du.mp3` 转换的短音。音频原始路径、校验值和增益见 `rootfs-overlay/usr/share/cmcc-mini-s1/sounds/sources.json`。
+CMCC-MINI S1I 的操作、开机和唤醒提示音在共用的「声音」页独立设置，并保存到 `sounds.json`。开机音使用固定低增益，每次启动播放一次。麦克风静音与恢复、音量键、蓝牙和网页联网使用对应提示音。「小度小度」命中后播放原厂 `du.mp3` 转换的短音。音频原始路径、校验值和增益见 `rootfs-overlay/usr/share/cmcc-mini-s1/sounds/sources.json`。
 
 原厂应用使用 `mic_open.mp3` 和 `mic_close.mp3`，音量键短音来自 `volume.pcm`。三个提示音在播放流中增加 360 ms 前置静音，给扬声器功放预留建立时间。音量键短音使用固定增益，受「操作提示音」开关控制。
 
-触摸键沿用 CMCC-S1 的动作和长按时长。短按中间电话键进入本机唤醒状态，长按 6 秒开启热点及 Improv BLE 配网。长按播放／暂停 3.5 秒切换蓝牙。同时按住麦克风键和播放／暂停键满 8 秒启动恢复出厂，灯环快闪四下红灯后自动重启，并清除自制固件的设置目录。配网热点使用 `MINI-S1-Souds-XXXX`。
+触摸键沿用 CMCC-S1 的动作和长按时长。短按中间电话键进入本机唤醒状态，长按 6 秒开启热点及 Improv BLE 配网。长按播放／暂停 3.5 秒切换蓝牙。同时按住麦克风键和播放／暂停键满 8 秒启动恢复出厂，灯环快闪四下红灯后自动重启，并清除自制固件的设置目录。配网热点使用 `MINI-S1I-Speaker-XXXX`。

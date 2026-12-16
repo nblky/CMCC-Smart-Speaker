@@ -12,36 +12,35 @@ import (
 	"syscall"
 )
 
-const receiverDir = "/run/sl1-receiver-settings"
+const receiverDir = "/run/cmcc-receiver-settings"
 
 var receiverMu sync.Mutex
 var hostLabel = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
 var receiverDefaults = map[string]string{
-	"airplay.enabled": "on", "airplay.name": model + " AirPlay",
-	"dlna.enabled": boardValue("CMCC_DLNA_DEFAULT", "off"), "dlna.name": model + " DLNA", "ntp.server": "ntp.aliyun.com",
+	"airplay.enabled": "on", "airplay.name": "",
+	"dlna.enabled": boardValue("CMCC_DLNA_DEFAULT", "on"), "dlna.name": "", "ntp.server": "ntp.aliyun.com",
 }
 
-func s1DefaultReceiverName() string {
-	if name, err := command(2, "/opt/sl1-web/default-receiver-name"); err == nil && validName(name) {
+func defaultReceiverName(feature string) string {
+	if name, err := command(2, "/opt/cmcc-web/default-receiver-name", feature); err == nil && validName(name) {
 		return name
 	}
-	return model
+	label := map[string]string{"speaker": "Speaker", "airplay": "AirPlay", "dlna": "DLNA"}[feature]
+	return strings.ReplaceAll(strings.TrimPrefix(model, "CMCC-"), " ", "-") + "-" + label
 }
 
 func receiverOption(key string) string {
 	if v := read(filepath.Join(receiverDir, key)); v != "" {
 		return v
 	}
-	if sharedLightBoard() && (key == "airplay.name" || key == "dlna.name") {
-		return s1DefaultReceiverName()
+	if key == "airplay.name" || key == "dlna.name" {
+		return defaultReceiverName(strings.TrimSuffix(key, ".name"))
 	}
 	return receiverDefaults[key]
 }
 func receiverSettings() map[string]any {
 	prefs := map[string]any{"dlnaInstalled": exists("/usr/bin/gmediarender"), "airplayInstalled": exists("/usr/bin/shairport-sync")}
-	if sharedLightBoard() {
-		prefs["defaultName"] = s1DefaultReceiverName()
-	}
+	prefs["defaults"] = map[string]string{"bluetooth.name": defaultReceiverName("speaker"), "airplay.name": defaultReceiverName("airplay"), "dlna.name": defaultReceiverName("dlna")}
 	for k := range receiverDefaults {
 		prefs[k] = receiverOption(k)
 	}
@@ -66,11 +65,11 @@ func validNTPHost(s string) bool {
 func applyReceiverOption(key string) error {
 	switch key {
 	case "ntp.server":
-		_, err := command(8, "/opt/sl1-web/network-time")
+		_, err := command(8, "/opt/cmcc-web/network-time")
 		return err
 	case "dlna.name", "dlna.enabled":
 		seconds, _ := strconv.Atoi(boardValue("CMCC_DLNA_START_TIMEOUT", "8"))
-		_, err := command(max(14, seconds+6), "/opt/sl1-dlna/service", "apply")
+		_, err := command(max(14, seconds+6), "/opt/cmcc-dlna/service", "apply")
 		return err
 	default:
 		if service := "/opt/cmcc-airplay/service"; exists(service) {
