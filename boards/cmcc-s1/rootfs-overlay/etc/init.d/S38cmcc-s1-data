@@ -32,6 +32,11 @@ prepare_settings() {
         ubiattach -m "$mtd" /dev/ubi_ctrl || return 1
         ubi=$(find_data_ubi) || return 1
     fi
+    if [ ! -e "/sys/class/ubi/${ubi}_0/name" ] &&
+        [ "$(cat "/sys/class/ubi/${ubi}/volumes_count" 2>/dev/null || echo 1)" = 0 ] &&
+        command -v ubimkvol >/dev/null 2>&1; then
+        ubimkvol "/dev/$ubi" -N data -m || return 1
+    fi
     [ "$(cat "/sys/class/ubi/${ubi}_0/name")" = data ] || return 1
     mkdir -p "$base" "$settings" || return 1
     mount -t ubifs -o rw,noatime,nodev,nosuid,noexec "$ubi:data" "$base" || return 1

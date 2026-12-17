@@ -46,9 +46,9 @@ func serveDashboard(w http.ResponseWriter, r *http.Request) bool {
 			log.Print(err)
 		}
 		return true
-	case "/style.css", "/speaker-eq.css", "/overview-player.css", "/music.css", "/assistant.css":
+	case "/style.css", "/speaker-eq.css", "/overview-player.css", "/music.css", "/assistant.css", "/speedtest.css":
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	case "/app.js", "/theme.js", "/speaker.js", "/music.js", "/assistant.js", "/wifi-result.js":
+	case "/app.js", "/theme.js", "/speaker.js", "/music.js", "/assistant.js", "/speedtest.js", "/wifi-result.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	default:
 		return false
@@ -541,6 +541,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		s1AssistantGetRoute(w, r)
 		return
 	}
+	if action == "speedtest" && r.Method == "GET" && model == "CMCC-S1" {
+		if !session(r) {
+			fail(w, 401, "login required")
+			return
+		}
+		s1SpeedtestGetRoute(w, r)
+		return
+	}
 	if action == "integrations" && r.Method == "GET" && sharedVoiceBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
@@ -677,6 +685,18 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "assistant-action" {
 		s1AssistantActionRoute(w, r)
+		return
+	}
+	if action == "speedtest-start" {
+		s1SpeedtestStartRoute(w, r)
+		return
+	}
+	if action == "speedtest-stop" {
+		s1SpeedtestStopRoute(w, r)
+		return
+	}
+	if action == "speedtest-clear" {
+		s1SpeedtestClearRoute(w, r)
 		return
 	}
 	if action == "upload" {
@@ -1127,6 +1147,7 @@ func main() {
 		loadS1EQ()
 		startCMCCAudio()
 		startAIAssistant()
+		loadSpeedtestHistory()
 	} else if model == "CMCC-SL1" {
 		loadCMCCRing()
 		go followSpeakerLights()
