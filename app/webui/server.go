@@ -46,9 +46,9 @@ func serveDashboard(w http.ResponseWriter, r *http.Request) bool {
 			log.Print(err)
 		}
 		return true
-	case "/style.css", "/speaker-eq.css", "/overview-player.css", "/music.css":
+	case "/style.css", "/speaker-eq.css", "/overview-player.css", "/music.css", "/assistant.css":
 		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	case "/app.js", "/theme.js", "/speaker.js", "/music.js", "/wifi-result.js":
+	case "/app.js", "/theme.js", "/speaker.js", "/music.js", "/assistant.js", "/wifi-result.js":
 		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	default:
 		return false
@@ -533,6 +533,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, cmccVoiceStatus())
 		return
 	}
+	if action == "assistant" && r.Method == "GET" && model == "CMCC-S1" {
+		if !session(r) {
+			fail(w, 401, "login required")
+			return
+		}
+		s1AssistantGetRoute(w, r)
+		return
+	}
 	if action == "integrations" && r.Method == "GET" && sharedVoiceBoard() {
 		if !session(r) {
 			fail(w, 401, "login required")
@@ -661,6 +669,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if action == "wake-keywords" {
 		s1WakeKeywordsRoute(w, r)
+		return
+	}
+	if action == "assistant-config" {
+		s1AssistantConfigRoute(w, r)
+		return
+	}
+	if action == "assistant-action" {
+		s1AssistantActionRoute(w, r)
 		return
 	}
 	if action == "upload" {
@@ -1110,6 +1126,7 @@ func main() {
 	if model == "CMCC-S1" {
 		loadS1EQ()
 		startCMCCAudio()
+		startAIAssistant()
 	} else if model == "CMCC-SL1" {
 		loadCMCCRing()
 		go followSpeakerLights()

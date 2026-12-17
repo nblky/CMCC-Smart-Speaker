@@ -2854,4 +2854,5 @@ $("report-actions").addEventListener("click", async event => {
 });
 
 initNetworkMusic();
+if (s1Speaker && typeof initVoiceAssistantPage === "function") initVoiceAssistantPage();
 start();

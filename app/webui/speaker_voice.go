@@ -98,6 +98,9 @@ func cmccVoicePhase() string {
 	if model == miniModel {
 		return miniWakePhase()
 	}
+	if model == "CMCC-S1" && aiAssistantActive() {
+		return aiAssistantPhase()
+	}
 	phase, _, _ := strings.Cut(read("/run/cmcc-ha-data/voice-state"), " ")
 	switch phase {
 	case "idle", "listening", "thinking", "speaking", "error":

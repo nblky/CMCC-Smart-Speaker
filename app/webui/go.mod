@@ -5,6 +5,7 @@ go 1.22
 require github.com/godbus/dbus/v5 v5.1.0
 
 require (
+	github.com/coder/websocket v1.8.13
 	github.com/hirochachacha/go-smb2 v1.1.0
 	github.com/vmware/go-nfs-client v0.0.0-20190605212624-d43b92724c1b
 	golang.org/x/crypto v0.32.0
