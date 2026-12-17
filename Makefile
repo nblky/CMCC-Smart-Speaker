@@ -77,7 +77,7 @@ rootfs: sources rootfs-builder
 		-e CMCC_KERNEL_DIR="/project/$(OUTPUT)/kernel" \
 		-e FIRMWARE_VERSION -e CMCC_ROOTFS_IMAGES="/project/$(OUTPUT)/rootfs" \
 		$(PROJECT_MOUNT) -v "$(CURDIR)/$(OUTPUT)/rootfs:/project/$(OUTPUT)/rootfs" \
-		$(if $(filter cmcc-sl1,$(BOARD)),-v "$(CURDIR)/$(OUTPUT)/kernel:/project/$(OUTPUT)/kernel:ro") \
+		$(if $(filter cmcc-s1 cmcc-sl1,$(BOARD)),-v "$(CURDIR)/$(OUTPUT)/kernel:/project/$(OUTPUT)/kernel:ro") \
 		-v $(BUILD_VOLUME):/build -v "$(DOWNLOADS):/downloads" \
 		$(BUILDER) /project/tools/build-rootfs.sh $(BOARD_ID)
 
