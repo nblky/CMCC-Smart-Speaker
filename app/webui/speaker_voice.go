@@ -112,16 +112,30 @@ func cmccVoicePhase() string {
 	return "offline"
 }
 
-func cmccRecentVoiceDirection(now time.Time) *float64 {
+func cmccRecentVoiceLocation(now time.Time) *cmccDirectionEstimate {
 	cmccArray.Lock()
 	defer cmccArray.Unlock()
-	angle, ok := cmccArray.directions.direction(now)
+	est, ok := cmccArray.directions.locate(now, arrayMicCount())
 	if !ok {
 		return nil
 	}
 	// Direction estimates start at the top microphone. Report angles from the bottom.
-	angle = math.Mod(angle+180, 360)
-	return &angle
+	est.Angle = math.Mod(est.Angle+180, 360)
+	return &est
+}
+
+func cmccRecentVoiceDirection(now time.Time) *float64 {
+	loc := cmccRecentVoiceLocation(now)
+	if loc == nil {
+		return nil
+	}
+	return &loc.Angle
+}
+
+func cmccDirectionDebugStats(now time.Time) (recent, valid, voiced int, peakDbfs float64) {
+	cmccArray.Lock()
+	defer cmccArray.Unlock()
+	return cmccArray.directions.debugStats(now, arrayMicCount())
 }
 
 type cmccWakeMeter struct {
@@ -223,11 +237,26 @@ func cmccVoiceStatus() map[string]any {
 		phase = "muted"
 	}
 	var direction *float64
+	var proximity *float64
+	var lastWakeDOA *s1WakeDOARecord
 	var lights [cmccRingLEDs][3]int
+	now := time.Now()
 	cmccRing.Lock()
-	if cmccRing.voicePhase == phase {
-		direction = cmccRing.direction
+	wakeGlow := !singleZoneSpeakerLights() && cmccRing.voicePhase == "" && !cmccRing.wakeUntil.IsZero() && now.Before(cmccRing.wakeUntil)
+	if cmccRing.voicePhase == phase || wakeGlow {
+		if cmccRing.direction != nil {
+			d := *cmccRing.direction
+			direction = &d
+		}
+		if cmccRing.hasProximity {
+			p := cmccRing.proximity
+			proximity = &p
+		}
 		lights = s1RingLightsByPosition(cmccRing.display)
+	}
+	if cmccRing.lastWakeDOA != nil {
+		rec := *cmccRing.lastWakeDOA
+		lastWakeDOA = &rec
 	}
 	cmccRing.Unlock()
 	var ringFrame any = lights
@@ -239,6 +268,7 @@ func cmccVoiceStatus() map[string]any {
 	ready := validCMCCOrientation(cmccArray.profile.Orientation)
 	var axesSaved []bool
 	var indicator []int
+	var liveDOA *cmccDirectionEstimate
 	if model == "CMCC-SL1" {
 		rgb := sl1IndicatorRGB()
 		indicator = rgb[:]
@@ -250,6 +280,17 @@ func cmccVoiceStatus() map[string]any {
 		if phase != "muted" && phase != "offline" {
 			if angle, ok := cmccArray.directions.direction(time.Now()); ok {
 				direction = &angle
+			}
+		}
+	} else if model == "CMCC-S1" && ready && phase != "muted" && phase != "offline" {
+		if est, ok := cmccArray.directions.locate(now, arrayMicCount()); ok {
+			est.Angle = math.Mod(est.Angle+180, 360)
+			liveDOA = &est
+			if direction == nil {
+				angle := est.Angle
+				p := est.Proximity
+				direction = &angle
+				proximity = &p
 			}
 		}
 	}
@@ -275,7 +316,6 @@ func cmccVoiceStatus() map[string]any {
 			}
 		}
 	}
-	now := time.Now()
 	arrayReady := now.Sub(cmccArray.last) < time.Second
 	meter := cmccArray.wakeMeter.current(now, arrayReady, phase)
 	echo := arrayReady && cmccArray.referenceReady && phase != "muted" && phase != "offline"
@@ -299,6 +339,9 @@ func cmccVoiceStatus() map[string]any {
 		"wakeMeter":        meter,
 		"arrayReady":       arrayReady,
 		"direction":        direction,
+		"proximity":        proximity,
+		"liveDoa":          liveDOA,
+		"lastWakeDoa":      lastWakeDOA,
 		"ringLights":       ringFrame,
 		"indicatorRGB":     indicator,
 		"microphoneMap":    cmccArray.profile.Orientation,

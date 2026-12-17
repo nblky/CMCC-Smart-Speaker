@@ -21,7 +21,7 @@ const (
 
 	cmccArrayPeriod = 160
 
-	cmccDirectionAge          = 1100 * time.Millisecond
+	cmccDirectionAge          = 1500 * time.Millisecond
 	cmccDirectionPlaybackTail = 180 * time.Millisecond
 )
 
@@ -63,15 +63,38 @@ var cmccArray struct {
 }
 
 type cmccDirectionFrame struct {
-	at    time.Time
-	power float64
-	angle float64
-	valid bool
+	at         time.Time
+	power      float64
+	angle      float64
+	confidence float64
+	ildDb      float64
+	valid      bool
 }
 
-// Keep more than 1.1 seconds of 40 ms estimates without allocating on capture.
+type cmccDirectionEstimate struct {
+	Angle     float64 `json:"angle"`
+	Proximity float64 `json:"proximity"`
+	LevelDbfs float64 `json:"levelDbfs"`
+	Coherence float64 `json:"coherence"`
+}
+
+func clamp01(v float64) float64 {
+	return min(1, max(0, v))
+}
+
+// estimateVoiceProximity combines speech RMS level, multi-pair TDOA coherence,
+// and inter-microphone level difference (near-field 1/r drop across the 70 mm array)
+// into a normalized [0, 1] proximity score (0 = far, 1 = close).
+func estimateVoiceProximity(levelDbfs, coherence, ildDb float64) float64 {
+	levelProx := clamp01((levelDbfs - (-48.0)) / 28.0)
+	cohProx := clamp01((coherence - 0.35) / 0.50)
+	ildProx := clamp01((ildDb - 1.0) / 4.0)
+	return clamp01(0.65*levelProx + 0.20*cohProx + 0.15*ildProx)
+}
+
+// Keep ~1.9 seconds of 40 ms estimates without allocating on capture.
 type cmccDirectionHistory struct {
-	frames       [32]cmccDirectionFrame
+	frames       [48]cmccDirectionFrame
 	next         int
 	blockedUntil time.Time
 }
@@ -102,9 +125,10 @@ func (h *cmccDirectionHistory) add(frame cmccDirectionFrame) {
 	h.next = (h.next + 1) % len(h.frames)
 }
 
-func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
+func (h *cmccDirectionHistory) locate(now time.Time, mics int) (cmccDirectionEstimate, bool) {
+	var zero cmccDirectionEstimate
 	if now.Before(h.blockedUntil) {
-		return 0, false
+		return zero, false
 	}
 	var peak float64
 	for _, frame := range h.frames {
@@ -112,7 +136,7 @@ func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
 			peak = max(peak, frame.power)
 		}
 	}
-	var voiced [32]cmccDirectionFrame
+	var voiced [48]cmccDirectionFrame
 	count := 0
 	var total float64
 	for _, frame := range h.frames {
@@ -143,9 +167,61 @@ func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
 		}
 	}
 	if bestPower <= total/2 {
-		return 0, false
+		return zero, false
 	}
-	return math.Mod(bestAngle+360, 360), true
+
+	var clusterPower, peakClusterPower, cohSum, ildSum float64
+	var clusterCount int
+	for _, frame := range voiced[:count] {
+		if math.Abs(math.Remainder(frame.angle-bestAngle, 360)) <= radius {
+			clusterPower += frame.power
+			peakClusterPower = max(peakClusterPower, frame.power)
+			cohSum += frame.confidence * frame.power
+			ildSum += frame.ildDb * frame.power
+			clusterCount++
+		}
+	}
+	if clusterCount == 0 || clusterPower <= 0 {
+		return zero, false
+	}
+	meanClusterPower := clusterPower / float64(clusterCount)
+	estFramePower := 0.5*peakClusterPower + 0.5*meanClusterPower
+	perMicPower := estFramePower / float64(4*cmccArrayPeriod*max(mics, 1))
+	levelDbfs := 10 * math.Log10(max(perMicPower, 1e-10))
+	coherence := cohSum / clusterPower
+	ildDb := ildSum / clusterPower
+	return cmccDirectionEstimate{
+		Angle:     math.Mod(bestAngle+360, 360),
+		Proximity: estimateVoiceProximity(levelDbfs, coherence, ildDb),
+		LevelDbfs: levelDbfs,
+		Coherence: coherence,
+	}, true
+}
+
+func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
+	est, ok := h.locate(now, arrayMicCount())
+	return est.Angle, ok
+}
+
+func (h *cmccDirectionHistory) debugStats(now time.Time, mics int) (recent, valid, voiced int, peakDbfs float64) {
+	var peak float64
+	for _, frame := range h.frames {
+		if now.Sub(frame.at) < cmccDirectionAge {
+			recent++
+			if frame.valid {
+				valid++
+			}
+			peak = max(peak, frame.power)
+		}
+	}
+	for _, frame := range h.frames {
+		if frame.valid && now.Sub(frame.at) < cmccDirectionAge && frame.power >= peak/8 {
+			voiced++
+		}
+	}
+	perMicPower := peak / float64(4*cmccArrayPeriod*max(mics, 1))
+	peakDbfs = 10 * math.Log10(max(perMicPower, 1e-10))
+	return
 }
 
 // Physical coordinates in the order used by S1's position calibration.
@@ -197,10 +273,10 @@ func listenCMCCArray() {
 	samples := make([]int16, len(frame)/2)
 	positions := cmccMicPositions[:]
 	analysis := make([]int16, 0, 4*cmccArrayPeriod*mics)
-	filtered := make([]int16, cap(analysis))
 	var lastAxes [6][2]float64
 	analysisOrder := [4]int{-1, -1, -1, -1}
 	var analysisPower float64
+	var analysisChPower [6]float64
 	var playbackUntil time.Time
 	var wasPlaying bool
 	var echo acoustics.PlaybackEcho
@@ -277,6 +353,7 @@ func listenCMCCArray() {
 			cmccArray.directions.clear()
 			analysis = analysis[:0]
 			analysisPower = 0
+			analysisChPower = [6]float64{}
 		}
 		wasPlaying = playing
 		if gap {
@@ -318,6 +395,7 @@ func listenCMCCArray() {
 		if !locate {
 			analysis = analysis[:0]
 			analysisPower = 0
+			analysisChPower = [6]float64{}
 		}
 
 		analyzeMusic := cmccAnalyzeMusic.Load()
@@ -337,33 +415,42 @@ func listenCMCCArray() {
 				}
 			}
 			if locate {
-				for _, channel := range channels {
+				for chIdx, channel := range channels {
 					sample := directionPCM[row/stride*directionStride+channel]
 					analysis = append(analysis, sample)
 					power := float64(sample) / 32768
-					analysisPower += power * power
+					sq := power * power
+					analysisPower += sq
+					analysisChPower[chIdx] += sq
 				}
 			}
 		}
 		if len(analysis) < cap(analysis) {
 			continue
 		}
-		// Smooth each microphone independently. High-frequency phase
-		// differences can skew the delay estimate by a fraction of a sample.
-		for i := 2 * mics; i < len(analysis)-2*mics; i++ {
-			sum := int(analysis[i-2*mics]) + 4*int(analysis[i-mics]) + 6*int(analysis[i]) +
-				4*int(analysis[i+mics]) + int(analysis[i+2*mics])
-			filtered[i] = int16(sum / 16)
+		minCh, maxCh := analysisChPower[0], analysisChPower[0]
+		for _, chP := range analysisChPower[1:mics] {
+			minCh = min(minCh, chP)
+			maxCh = max(maxCh, chP)
 		}
-		angle, ok := acoustics.Direction(filtered[2*mics:len(analysis)-2*mics], mics, geometry)
+		ildDb := min(12.0, max(0.0, 10*math.Log10(max(maxCh, 1e-12)/max(minCh, 1e-12))))
+		angle, conf, ok := acoustics.DirectionWithConfidence(analysis, mics, geometry)
 		cmccArray.Lock()
 		currentAxes, _ := sl1Geometry(cmccArray.profile.Axes)
 		if order == cmccArray.profile.Orientation && axes == currentAxes {
-			cmccArray.directions.add(cmccDirectionFrame{at: now, power: analysisPower, angle: angle, valid: ok})
+			cmccArray.directions.add(cmccDirectionFrame{
+				at:         now,
+				power:      analysisPower,
+				angle:      angle,
+				confidence: conf,
+				ildDb:      ildDb,
+				valid:      ok,
+			})
 		}
 		cmccArray.Unlock()
 		analysis = analysis[:0]
 		analysisPower = 0
+		analysisChPower = [6]float64{}
 	}
 }
 

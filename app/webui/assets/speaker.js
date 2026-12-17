@@ -2113,10 +2113,11 @@ if (sharedVoice || miniS1Speaker) {
       return;
     }
     const modes = {listening:"wake", thinking:"think", speaking:"speak"};
-    const mode = modes[data.board.phase] || "";
+    const lights = data.board.ringLights;
+    const mode = modes[data.board.phase] ||
+      (data.board.direction != null && lights?.some(rgb => rgb.some(v => v > 0)) ? "wake" : "");
     if (wakeRing.mode !== mode) wakeRing.since = performance.now() / 1000;
     wakeRing.mode = mode;
-    const lights = data.board.ringLights;
     const brightness = lights ? Math.max(1, ...lights.flat()) : 1;
     wakeRing.targets = wakeLeds.map(([seg, glow], index) => {
       const rgb = mode ? lights?.[index] : null;
@@ -2144,12 +2145,20 @@ if (sharedVoice || miniS1Speaker) {
     delete wakeLabel.dataset.i18n;
     wakeLabel.textContent = status.wakeWord || DASH;
     setText("vc-hint", t("cmcc.speaker.hint"));
-    if (status.direction == null)
+    if (status.direction == null) {
       setText("vc-beam", t(status.orientationReady ? "cmcc.speaker.noDirection" : "cmcc.speaker.uncalibrated"));
+    } else if (status.proximity != null) {
+      const proxKey = status.proximity >= 0.67 ? "s1.proxNear" : status.proximity >= 0.34 ? "s1.proxMid" : "s1.proxFar";
+      setText("vc-beam", `${Math.round(status.direction) % 360}° · ${t(proxKey)} (${Math.round(status.proximity * 100)}%)`);
+    }
+    const ringAnyLit = Boolean(status.ringLights?.some(rgb => rgb?.some(value => value > 0)));
+    const activeSector = status.direction == null ? -1 : Math.floor((((status.direction % 360) + 360) % 360) / 30);
     for (const [index, tile] of beamTiles.entries()) {
       // Angular sectors start at the bottom. The LED frame starts at the top.
       const rgb = status.ringLights?.[(index + BEAMS / 2) % BEAMS];
-      const active = status.direction != null && (miniS1Speaker ? index === Math.floor(status.direction / 30) : rgb?.some(value => value > 0));
+      const active = status.direction != null && (miniS1Speaker
+        ? index === activeSector
+        : ringAnyLit ? Boolean(rgb?.some(value => value > 0)) : index === activeSector);
       tile.bg.toggleAttribute("data-cmcc-voice-lit", active);
     }
     const map = status.microphoneMap;

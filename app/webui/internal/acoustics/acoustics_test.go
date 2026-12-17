@@ -29,12 +29,12 @@ func TestDirectionUsesClockwiseMicrophoneGeometry(t *testing.T) {
 				data[sample*len(positions)+mic] = int16((1-weight)*source[index] + weight*source[index+1])
 			}
 		}
-		got, ok := Direction(data, len(positions), positions)
-		if !ok || math.Abs(math.Remainder(got-expected, 360)) > 10 {
-			t.Fatalf("from %.0f°, direction = %.0f°, valid %v", expected, got, ok)
+		got, conf, ok := DirectionWithConfidence(data, len(positions), positions)
+		if !ok || math.Abs(math.Remainder(got-expected, 360)) > 10 || conf <= 0.6 {
+			t.Fatalf("from %.0f°, direction = %.0f°, conf = %.2f, valid %v", expected, got, conf, ok)
 		}
 	}
-	if _, ok := Direction(make([]int16, frames*4), 4, positions); ok {
+	if _, _, ok := DirectionWithConfidence(make([]int16, frames*4), 4, positions); ok {
 		t.Fatal("silence returned a direction")
 	}
 }
@@ -123,5 +123,80 @@ func TestSixMicrophoneCalibrationUsesOnlyTheMicrophoneSlots(t *testing.T) {
 	}
 	if _, ok := MeasureAxis(make([]int16, frames*stride), stride, count); ok {
 		t.Fatal("accepted silence")
+	}
+}
+
+func TestDirectionWithConfidenceHandlesReverberantVowelsAndRejectsAmbiguous(t *testing.T) {
+	const frames = 640
+	positions := [][2]float64{{0, .035}, {.035, 0}, {0, -.035}, {-.035, 0}}
+
+	makeVowel := func(f1, f2, f3 float64) []float64 {
+		out := make([]float64, frames+200)
+		for i := range out {
+			fi := float64(i)
+			out[i] = 2000*math.Sin(2*math.Pi*f1*fi/Rate) +
+				700*math.Sin(2*math.Pi*f2*fi/Rate) +
+				200*math.Sin(2*math.Pi*f3*fi/Rate)
+		}
+		return out
+	}
+
+	renderReverb := func(src []float64, srcDeg, reflAmp, reflDeg, snrDb float64, seed int64) []int16 {
+		rng := rand.New(rand.NewSource(seed))
+		var sigSq float64
+		for i := 0; i < frames; i++ {
+			sigSq += src[i] * src[i]
+		}
+		noiseStd := math.Sqrt(sigSq/float64(frames)) / math.Pow(10, snrDb/20)
+		a1 := srcDeg * math.Pi / 180
+		a2 := reflDeg * math.Pi / 180
+		const reflDelay = 4 * Rate / 1000
+		pcm := make([]int16, frames*4)
+		for s := 0; s < frames; s++ {
+			for ch, p := range positions {
+				o1 := float64(s+100) + (p[0]*math.Sin(a1)+p[1]*math.Cos(a1))*Rate/343
+				i1 := int(o1)
+				w1 := o1 - float64(i1)
+				v := (1-w1)*src[i1] + w1*src[i1+1]
+				if reflAmp > 0 {
+					o2 := float64(s+100-reflDelay) + (p[0]*math.Sin(a2)+p[1]*math.Cos(a2))*Rate/343
+					i2 := int(o2)
+					w2 := o2 - float64(i2)
+					v += reflAmp * ((1-w2)*src[i2] + w2*src[i2+1])
+				}
+				v += rng.NormFloat64() * noiseStd
+				pcm[s*4+ch] = int16(max(-32768.0, min(32767.0, v)))
+			}
+		}
+		return pcm
+	}
+
+	vowelPCM := renderReverb(makeVowel(500, 1100, 2600), 45, 0.5, 180, 15, 42)
+	if got, conf, ok := DirectionWithConfidence(vowelPCM, 4, positions); !ok || math.Abs(math.Remainder(got-45, 360)) > 15 {
+		t.Fatalf("vowel 500/1100/2600Hz got=%.1f° conf=%.3f ok=%v, want ~45°", got, conf, ok)
+	}
+
+	malePCM := renderReverb(makeVowel(300, 700, 2200), 45, 0.3, 180, 15, 43)
+	if got, conf, ok := DirectionWithConfidence(malePCM, 4, positions); !ok || math.Abs(math.Remainder(got-45, 360)) > 15 {
+		t.Fatalf("male vowel 300/700/2200Hz got=%.1f° conf=%.3f ok=%v, want ~45°", got, conf, ok)
+	}
+
+	mono := make([]int16, frames*4)
+	src := makeVowel(500, 1100, 2600)
+	for s := 0; s < frames; s++ {
+		v := int16(src[s])
+		mono[s*4], mono[s*4+1], mono[s*4+2], mono[s*4+3] = v, v, v, v
+	}
+	if got, conf, ok := DirectionWithConfidence(mono, 4, positions); ok {
+		t.Fatalf("identical mono across all mics accepted: got=%.1f° conf=%.3f", got, conf)
+	}
+
+	rng := rand.New(rand.NewSource(99))
+	uncorr := make([]int16, frames*4)
+	for i := range uncorr {
+		uncorr[i] = int16(rng.NormFloat64() * 500)
+	}
+	if got, conf, ok := DirectionWithConfidence(uncorr, 4, positions); ok {
+		t.Fatalf("uncorrelated noise accepted: got=%.1f° conf=%.3f", got, conf)
 	}
 }

@@ -22,6 +22,18 @@ const cmccRingLEDs = 12
 // Zero-based PWM groups, clockwise from the LED immediately to the right of the top microphone.
 var s1RingPWMByPosition = [cmccRingLEDs]int{3, 2, 1, 0, 11, 10, 9, 8, 7, 6, 5, 4}
 
+type s1WakeDOARecord struct {
+	Keyword   string  `json:"keyword,omitempty"`
+	Seq       uint64  `json:"seq,omitempty"`
+	At        int64   `json:"at"`
+	HasAngle  bool    `json:"hasAngle"`
+	Angle     float64 `json:"angle"`
+	Proximity float64 `json:"proximity"`
+	LevelDbfs float64 `json:"levelDbfs"`
+	Coherence float64 `json:"coherence"`
+	LitLEDs   int     `json:"litLeds"`
+}
+
 var cmccRing struct {
 	sync.Mutex
 	settings      cmccRingSettings
@@ -31,6 +43,13 @@ var cmccRing struct {
 	bootUntil     time.Time
 	voicePhase    string
 	direction     *float64
+	proximity     float64
+	hasProximity  bool
+	lastWakeDOA   *s1WakeDOARecord
+	wakeSeq       uint64
+	wakeSeqInit   bool
+	wakeAt        time.Time
+	wakeUntil     time.Time
 	display       [cmccRingLEDs][3]int
 	initialized   bool
 	resetFlashing bool
@@ -288,6 +307,80 @@ func cmccVoiceLights(rgb [3]int, direction *float64) [cmccRingLEDs][3]int {
 	return lights
 }
 
+func s1CountLitLEDs(frame [cmccRingLEDs][3]int) int {
+	n := 0
+	for _, rgb := range frame {
+		if rgb[0] > 0 || rgb[1] > 0 || rgb[2] > 0 {
+			n++
+		}
+	}
+	return n
+}
+
+// s1WakeDirectionLights renders a directional arc whose angular width encodes
+// speaker proximity (wide when near, capped strictly at <= 5 LEDs on the 12-LED
+// ring, narrow when far) with rapid exponential brightness decay outward from
+// the core direction.
+func s1WakeDirectionLights(rgb [3]int, direction *float64, proximity, fade float64) [cmccRingLEDs][3]int {
+	fade = clamp01(fade)
+	p := clamp01(proximity)
+	var lights [cmccRingLEDs][3]int
+	if direction == nil {
+		for i := range lights {
+			for ch, v := range rgb {
+				lights[i][ch] = int(math.Round(float64(v) * fade))
+			}
+		}
+		return lights
+	}
+	maxChan := float64(max(rgb[0], max(rgb[1], rgb[2])))
+	if maxChan <= 0 || fade <= 0 {
+		return lights
+	}
+	const (
+		minHalfWidth = 28.0
+		maxHalfWidth = 74.5
+		decayK       = 3.4
+		baseScale    = 3.0
+	)
+	halfWidth := minHalfWidth + p*(maxHalfWidth-minHalfWidth)
+	expFloor := math.Exp(-decayK)
+	expSpan := 1.0 - expFloor
+
+	var raw [cmccRingLEDs]float64
+	peak := 0.0
+	for i := range lights {
+		ledAngle := 15.0 + float64(i)*30.0
+		delta := math.Abs(math.Remainder(ledAngle-(*direction+180), 360))
+		if delta >= halfWidth {
+			continue
+		}
+		u := delta / halfWidth
+		w := (math.Exp(-decayK*u) - expFloor) / expSpan
+		raw[i] = w
+		if w > peak {
+			peak = w
+		}
+	}
+	if peak <= 0 {
+		return lights
+	}
+	for i, w := range raw {
+		if w <= 0 {
+			continue
+		}
+		falloff := w / peak
+		core := math.Pow(falloff, 3.5)
+		white := 0.95 * maxChan * core
+		lights[i] = [3]int{
+			min(255, int(math.Round((float64(rgb[0])*baseScale*falloff+white)*fade))),
+			min(255, int(math.Round((float64(rgb[1])*baseScale*falloff+white)*fade))),
+			min(255, int(math.Round((float64(rgb[2])*baseScale*falloff+white)*fade))),
+		}
+	}
+	return lights
+}
+
 func s1RingLightsByPWM(frame [cmccRingLEDs][3]int) (pwmFrame [cmccRingLEDs][3]int) {
 	for position, group := range s1RingPWMByPosition {
 		pwmFrame[group] = frame[position]
@@ -373,9 +466,20 @@ func followSpeakerLights() {
 		if audio.MicMuted {
 			phase = ""
 		}
-		var direction *float64
-		if phase == "listening" && !singleZoneSpeakerLights() {
-			direction = cmccRecentVoiceDirection(now)
+		var wakeStatus *sherpaDaemonStatus
+		var loc *cmccDirectionEstimate
+		var dbgRecent, dbgValid, dbgVoiced int
+		var dbgPeakDbfs float64
+		if !singleZoneSpeakerLights() && !audio.MicMuted {
+			if model == "CMCC-S1" && sherpaWakeActive() {
+				wakeStatus = readDaemonStatus()
+			}
+			if phase == "listening" || wakeStatus != nil {
+				loc = cmccRecentVoiceLocation(now)
+				if loc == nil && wakeStatus != nil {
+					dbgRecent, dbgValid, dbgVoiced, dbgPeakDbfs = cmccDirectionDebugStats(now)
+				}
+			}
 		}
 		var rgb [3]int
 		switch phase {
@@ -396,13 +500,95 @@ func followSpeakerLights() {
 			cmccRing.Unlock()
 			continue
 		}
-		phaseChanged := phase != cmccRing.voicePhase
-		if phase == "" || (phaseChanged && phase == "listening") {
-			cmccRing.direction = nil
+		if wakeStatus != nil {
+			if !cmccRing.wakeSeqInit {
+				cmccRing.wakeSeq = wakeStatus.MatchSeq
+				cmccRing.wakeSeqInit = true
+			} else if wakeStatus.MatchSeq < cmccRing.wakeSeq {
+				cmccRing.wakeSeq = wakeStatus.MatchSeq
+			} else if wakeStatus.MatchSeq > cmccRing.wakeSeq {
+				cmccRing.wakeSeq = wakeStatus.MatchSeq
+				if !audio.MicMuted {
+					cmccRing.wakeAt = now
+					cmccRing.wakeUntil = now.Add(3200 * time.Millisecond)
+					cmccRing.volumeUntil = time.Time{}
+					cmccRing.direction = nil
+					cmccRing.hasProximity = false
+					rec := s1WakeDOARecord{
+						Keyword: wakeStatus.LastMatch,
+						Seq:     wakeStatus.MatchSeq,
+						At:      now.Unix(),
+					}
+					if loc != nil {
+						angle := loc.Angle
+						cmccRing.direction = &angle
+						cmccRing.proximity = loc.Proximity
+						cmccRing.hasProximity = true
+						rec.HasAngle = true
+						rec.Angle = loc.Angle
+						rec.Proximity = loc.Proximity
+						rec.LevelDbfs = loc.LevelDbfs
+						rec.Coherence = loc.Coherence
+						rec.LitLEDs = s1CountLitLEDs(s1WakeDirectionLights(listenRGB, &angle, loc.Proximity, 1.0))
+						log.Printf("S1 wake DOA: keyword=%s seq=%d angle=%.0f prox=%.2f dbfs=%.1f coh=%.2f leds=%d",
+							wakeStatus.LastMatch, wakeStatus.MatchSeq, loc.Angle, loc.Proximity, loc.LevelDbfs, loc.Coherence, rec.LitLEDs)
+					} else {
+						log.Printf("S1 wake DOA: keyword=%s seq=%d awaiting direction (recent=%d valid=%d voiced=%d peak=%.1f dBFS)",
+							wakeStatus.LastMatch, wakeStatus.MatchSeq, dbgRecent, dbgValid, dbgVoiced, dbgPeakDbfs)
+					}
+					cmccRing.lastWakeDOA = &rec
+				}
+			}
 		}
-		directionFound := phase == "listening" && cmccRing.direction == nil && direction != nil
-		if directionFound {
-			cmccRing.direction = direction
+		if audio.MicMuted {
+			cmccRing.wakeUntil = time.Time{}
+		}
+		if !audio.MicMuted && !cmccRing.wakeUntil.IsZero() && now.Before(cmccRing.wakeUntil) &&
+			cmccRing.direction == nil && now.Sub(cmccRing.wakeAt) < 350*time.Millisecond && loc != nil {
+			angle := loc.Angle
+			cmccRing.direction = &angle
+			cmccRing.proximity = loc.Proximity
+			cmccRing.hasProximity = true
+			if cmccRing.lastWakeDOA != nil {
+				rec := *cmccRing.lastWakeDOA
+				rec.HasAngle = true
+				rec.Angle = loc.Angle
+				rec.Proximity = loc.Proximity
+				rec.LevelDbfs = loc.LevelDbfs
+				rec.Coherence = loc.Coherence
+				rec.LitLEDs = s1CountLitLEDs(s1WakeDirectionLights(listenRGB, &angle, loc.Proximity, 1.0))
+				cmccRing.lastWakeDOA = &rec
+			}
+			log.Printf("S1 wake DOA (late): angle=%.0f prox=%.2f dbfs=%.1f coh=%.2f",
+				loc.Angle, loc.Proximity, loc.LevelDbfs, loc.Coherence)
+		}
+		phaseChanged := phase != cmccRing.voicePhase
+		if phaseChanged && phase == "" {
+			cmccRing.wakeUntil = time.Time{}
+		}
+		if phase == "" || (phaseChanged && phase == "listening" && (cmccRing.wakeAt.IsZero() || now.Sub(cmccRing.wakeAt) > 1200*time.Millisecond)) {
+			if phase != "" || cmccRing.wakeUntil.IsZero() || !now.Before(cmccRing.wakeUntil) {
+				cmccRing.direction = nil
+				cmccRing.hasProximity = false
+			}
+		}
+		if phase == "listening" && cmccRing.direction == nil && loc != nil && !singleZoneSpeakerLights() {
+			angle := loc.Angle
+			cmccRing.direction = &angle
+			cmccRing.proximity = loc.Proximity
+			cmccRing.hasProximity = true
+			if cmccRing.lastWakeDOA == nil || now.Unix()-cmccRing.lastWakeDOA.At > 2 {
+				rec := s1WakeDOARecord{
+					At:        now.Unix(),
+					HasAngle:  true,
+					Angle:     loc.Angle,
+					Proximity: loc.Proximity,
+					LevelDbfs: loc.LevelDbfs,
+					Coherence: loc.Coherence,
+					LitLEDs:   s1CountLitLEDs(s1WakeDirectionLights(listenRGB, &angle, loc.Proximity, 1.0)),
+				}
+				cmccRing.lastWakeDOA = &rec
+			}
 		}
 		if phaseChanged && phase != "" {
 			cmccRing.volumeUntil = time.Time{}
@@ -428,7 +614,25 @@ func followSpeakerLights() {
 				lights = cmccVoiceLights(prefs.Idle, nil)
 			}
 		case phase != "":
-			lights = s1RingLightsByPWM(cmccVoiceLights(rgb, cmccRing.direction))
+			if !singleZoneSpeakerLights() && cmccRing.direction != nil {
+				prox := 0.5
+				if cmccRing.hasProximity {
+					prox = cmccRing.proximity
+				}
+				lights = s1RingLightsByPWM(s1WakeDirectionLights(rgb, cmccRing.direction, prox, 1.0))
+			} else {
+				lights = s1RingLightsByPWM(cmccVoiceLights(rgb, cmccRing.direction))
+			}
+		case !singleZoneSpeakerLights() && !audio.MicMuted && !cmccRing.wakeUntil.IsZero() && now.Before(cmccRing.wakeUntil):
+			fade := 1.0
+			if rem := cmccRing.wakeUntil.Sub(now); rem < 800*time.Millisecond {
+				fade = float64(rem) / float64(800*time.Millisecond)
+			}
+			prox := 0.5
+			if cmccRing.hasProximity {
+				prox = cmccRing.proximity
+			}
+			lights = s1RingLightsByPWM(s1WakeDirectionLights(listenRGB, cmccRing.direction, prox, fade))
 		case now.Before(cmccRing.volumeUntil):
 			if model == miniModel {
 				// Keep the common orange hue, using the full single-zone PWM range.

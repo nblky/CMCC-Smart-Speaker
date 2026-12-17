@@ -3,62 +3,209 @@ package acoustics
 
 import (
 	"math"
+	"math/cmplx"
 	"slices"
 )
 
 const Rate = 16000
 
+func fftInPlace(a []complex128, invert bool) {
+	n := len(a)
+	for i, j := 1, 0; i < n; i++ {
+		bit := n >> 1
+		for ; j&bit != 0; bit >>= 1 {
+			j ^= bit
+		}
+		j ^= bit
+		if i < j {
+			a[i], a[j] = a[j], a[i]
+		}
+	}
+	dir := -2.0
+	if invert {
+		dir = 2.0
+	}
+	for length := 2; length <= n; length <<= 1 {
+		ang := dir * math.Pi / float64(length)
+		wlen := complex(math.Cos(ang), math.Sin(ang))
+		half := length >> 1
+		for i := 0; i < n; i += length {
+			w := complex(1, 0)
+			for k := 0; k < half; k++ {
+				u := a[i+k]
+				v := a[i+k+half] * w
+				a[i+k] = u + v
+				a[i+k+half] = u - v
+				w *= wlen
+			}
+		}
+	}
+	if invert {
+		scale := complex(1/float64(n), 0)
+		for i := range a {
+			a[i] *= scale
+		}
+	}
+}
+
 // Direction estimates the azimuth clockwise from the positive Y axis.
 // The coordinates are in metres and are in the same order as the PCM.
 func Direction(pcm []int16, stride int, positions [][2]float64) (float64, bool) {
+	angle, _, ok := DirectionWithConfidence(pcm, stride, positions)
+	return angle, ok
+}
+
+// DirectionWithConfidence estimates the azimuth clockwise from the positive Y
+// axis together with the mean regularized GCC-PHAT SRP confidence across active
+// microphone pairs.
+func DirectionWithConfidence(pcm []int16, stride int, positions [][2]float64) (float64, float64, bool) {
 	frames := len(pcm) / stride
-	if frames < 128 || len(positions) < 3 || len(positions) > stride {
-		return 0, false
+	mics := len(positions)
+	if frames < 128 || mics < 3 || mics > stride || mics > 8 {
+		return 0, 0, false
 	}
+
+	const fftN = 512
+	win := 128
+	if frames >= 512 {
+		win = 512
+	} else if frames >= 256 {
+		win = 256
+	}
+	hop := win / 2
+	starts := make([]int, 0, 1+(frames-win)/hop+1)
+	for st := 0; st+win <= frames; st += hop {
+		starts = append(starts, st)
+	}
+	if starts[len(starts)-1] != frames-win {
+		starts = append(starts, frames-win)
+	}
+
+	hann := make([]float64, win)
+	for i := range hann {
+		hann[i] = 0.5 * (1 - math.Cos(2*math.Pi*float64(i)/float64(win-1)))
+	}
+
+	const (
+		kLo     = 250 * fftN / Rate
+		kHi     = 3600 * fftN / Rate
+		numBins = kHi - kLo + 1
+	)
+	var chEnergy [8]float64
+	numPairs := mics * (mics - 1) / 2
+	crossAcc := make([][]complex128, numPairs)
+	for p := range crossAcc {
+		crossAcc[p] = make([]complex128, numBins)
+	}
+
+	var spec [8][fftN]complex128
+	for _, st := range starts {
+		for ch := 0; ch < mics; ch++ {
+			var sum float64
+			for i := 0; i < win; i++ {
+				sum += float64(pcm[(st+i)*stride+ch])
+			}
+			mean := sum / float64(win)
+			buf := spec[ch][:]
+			clear(buf)
+			var en float64
+			for i := 0; i < win; i++ {
+				v := float64(pcm[(st+i)*stride+ch]) - mean
+				en += v * v
+				buf[i] = complex(v*hann[i], 0)
+			}
+			chEnergy[ch] += en / float64(win)
+			fftInPlace(buf, false)
+		}
+		pairIdx := 0
+		for l := 0; l < mics; l++ {
+			for r := l + 1; r < mics; r++ {
+				acc := crossAcc[pairIdx]
+				xl, xr := spec[l][:], spec[r][:]
+				for idx, k := 0, kLo; k <= kHi; idx, k = idx+1, k+1 {
+					acc[idx] += xr[k] * cmplx.Conj(xl[k])
+				}
+				pairIdx++
+			}
+		}
+	}
+	invWins := 1.0 / float64(len(starts))
+	for ch := 0; ch < mics; ch++ {
+		chEnergy[ch] *= invWins
+	}
+
 	const sectors = 72
 	var scores [sectors]float64
 	var pairs int
-	for left := range positions {
-		for right := left + 1; right < len(positions); right++ {
-			dx := (positions[right][0] - positions[left][0]) * Rate / 343
-			dy := (positions[right][1] - positions[left][1]) * Rate / 343
-			maxLag := int(math.Ceil(math.Hypot(dx, dy)))
-			if maxLag == 0 || maxLag > 32 {
+	var gBuf [fftN]complex128
+	var mags [numBins]float64
+	var corr [67]float64
+
+	pairIdx := 0
+	for l := 0; l < mics; l++ {
+		for r := l + 1; r < mics; r++ {
+			acc := crossAcc[pairIdx]
+			pairIdx++
+			if min(chEnergy[l], chEnergy[r]) < 16*16 {
 				continue
 			}
-			var correlation [67]float64
-			var best float64
-			for lag := -maxLag; lag <= maxLag; lag++ {
-				var cross, energyA, energyB float64
-				for i := maxLag + 1; i < frames-maxLag; i++ {
-					a := float64(pcm[i*stride+left]) - float64(pcm[(i-1)*stride+left])
-					j := i + lag
-					b := float64(pcm[j*stride+right]) - float64(pcm[(j-1)*stride+right])
-					cross += a * b
-					energyA += a * a
-					energyB += b * b
-				}
-				if min(energyA, energyB) > float64(frames)*16*16 {
-					value := cross / math.Sqrt(energyA*energyB)
-					correlation[lag+maxLag] = value
-					best = max(best, value)
+			dx := (positions[r][0] - positions[l][0]) * Rate / 343
+			dy := (positions[r][1] - positions[l][1]) * Rate / 343
+			ml := int(math.Ceil(math.Hypot(dx, dy))) + 1
+			if ml <= 1 || ml > 32 {
+				continue
+			}
+			var sumMag float64
+			for idx, c := range acc {
+				m := cmplx.Abs(c)
+				mags[idx] = m
+				sumMag += m
+			}
+			meanMag := sumMag / float64(numBins)
+			if meanMag < 1e-6 {
+				continue
+			}
+			eps := 0.10 * meanMag
+			clear(gBuf[:])
+			var wsum float64
+			for idx, k := 0, kLo; k <= kHi; idx, k = idx+1, k+1 {
+				mag := mags[idx]
+				denom := mag + eps
+				wsum += mag / denom
+				g := acc[idx] / complex(denom, 0)
+				gBuf[k] = g
+				gBuf[fftN-k] = cmplx.Conj(g)
+			}
+			if wsum < 1e-6 {
+				continue
+			}
+			fftInPlace(gBuf[:], true)
+			scale := float64(fftN) / (2.0 * wsum)
+			best := -1.0
+			for lag := -ml; lag <= ml; lag++ {
+				val := real(gBuf[(lag+fftN)%fftN]) * scale
+				corr[lag+ml] = val
+				if val > best {
+					best = val
 				}
 			}
-			if best < .28 {
+			if best < 0.25 {
 				continue
 			}
 			pairs++
 			for sector := range scores {
-				angle := float64(sector) * (2 * math.Pi / sectors)
-				delay := float64(maxLag) - dx*math.Sin(angle) - dy*math.Cos(angle)
-				index := int(delay)
-				fraction := delay - float64(index)
-				scores[sector] += correlation[index]*(1-fraction) + correlation[index+1]*fraction
+				ang := float64(sector) * (2 * math.Pi / sectors)
+				d := -dx*math.Sin(ang) - dy*math.Cos(ang)
+				ix := int(math.Floor(d))
+				fr := d - float64(ix)
+				if ix+ml >= 0 && ix+1+ml < len(corr) {
+					scores[sector] += corr[ix+ml]*(1-fr) + corr[ix+1+ml]*fr
+				}
 			}
 		}
 	}
 	if pairs < 3 {
-		return 0, false
+		return 0, 0, false
 	}
 	best := 0
 	for sector, score := range scores {
@@ -68,11 +215,12 @@ func Direction(pcm []int16, stride int, positions [][2]float64) (float64, bool) 
 	}
 	for sector, score := range scores {
 		distance := max(sector, best) - min(sector, best)
-		if min(distance, sectors-distance) >= sectors/8 && scores[best]-score < .08*float64(pairs) {
-			return 0, false
+		if min(distance, sectors-distance) >= sectors/6 && scores[best]-score < .045*float64(pairs) {
+			return 0, 0, false
 		}
 	}
-	return float64(best) * (360.0 / sectors), scores[best] >= .32*float64(pairs)
+	confidence := scores[best] / float64(pairs)
+	return float64(best) * (360.0 / sectors), confidence, confidence >= 0.25
 }
 
 // NearMicrophone identifies the channel dominating the clearest voiced

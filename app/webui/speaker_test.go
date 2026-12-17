@@ -385,3 +385,74 @@ func TestCMCCDirectionSuppressesKeyNoiseAndRecovers(t *testing.T) {
 		t.Fatalf("direction after key guard = %.0f°, valid %v, want 270°", angle, ok)
 	}
 }
+
+func TestS1WakeDirectionLightsProximityWidthAndFade(t *testing.T) {
+	cyan := [3]int{0, 52, 64}
+	angle := 15.0 // Core points directly at LED 6 (195°).
+	lum := func(rgb [3]int) int { return rgb[0] + rgb[1] + rgb[2] }
+
+	far := s1WakeDirectionLights(cyan, &angle, 0.0, 1.0)
+	mid := s1WakeDirectionLights(cyan, &angle, 0.5, 1.0)
+	near := s1WakeDirectionLights(cyan, &angle, 1.0, 1.0)
+
+	if n := s1CountLitLEDs(far); n != 1 {
+		t.Fatalf("far wake lit %d LEDs, want 1: %v", n, far)
+	}
+	if n := s1CountLitLEDs(mid); n != 3 {
+		t.Fatalf("mid wake lit %d LEDs, want 3: %v", n, mid)
+	}
+	if n := s1CountLitLEDs(near); n != 5 {
+		t.Fatalf("near wake lit %d LEDs, want 5: %v", n, near)
+	}
+	for deg := 0; deg < 360; deg++ {
+		a := float64(deg)
+		frame := s1WakeDirectionLights(cyan, &a, 1.0, 1.0)
+		if n := s1CountLitLEDs(frame); n < 1 || n > 5 {
+			t.Fatalf("near wake at %.0f° lit %d LEDs, want 1..5: %v", a, n, frame)
+		}
+	}
+	if lum(near[6]) < 4*lum(near[5]) || lum(near[6]) < 4*lum(near[7]) {
+		t.Fatalf("expected sharp core-to-first-ring drop: core=%d adj=(%d,%d)", lum(near[6]), lum(near[5]), lum(near[7]))
+	}
+	if lum(near[5]) < 3*lum(near[4]) || lum(near[7]) < 3*lum(near[8]) {
+		t.Fatalf("expected sharp first-to-second-ring drop: r1=(%d,%d) r2=(%d,%d)", lum(near[5]), lum(near[7]), lum(near[4]), lum(near[8]))
+	}
+	if lum(near[3]) != 0 || lum(near[9]) != 0 {
+		t.Fatalf("expected 6th/beyond LEDs off at near range: (%d, %d)", lum(near[3]), lum(near[9]))
+	}
+	for _, frame := range [][cmccRingLEDs][3]int{far, mid, near} {
+		core := lum(frame[6])
+		if core == 0 {
+			t.Fatalf("core LED 6 is dark: %v", frame)
+		}
+		for i, rgb := range frame {
+			if i != 6 && lum(rgb) >= core {
+				t.Fatalf("LED %d (%d) is not dimmer than core LED 6 (%d): %v", i, lum(rgb), core, frame)
+			}
+		}
+		// Monotonic decay outward over 1..3 steps from core LED 6.
+		for step := 1; step <= 3; step++ {
+			if lum(frame[6+step]) > lum(frame[6+step-1]) || lum(frame[6-step]) > lum(frame[6-step+1]) {
+				t.Fatalf("non-monotonic falloff around step %d: %v", step, frame)
+			}
+		}
+	}
+	midPointAngle := 0.0
+	midPoint := s1WakeDirectionLights(cyan, &midPointAngle, 0.0, 1.0)
+	if n := s1CountLitLEDs(midPoint); n != 2 || lum(midPoint[5]) == 0 || lum(midPoint[6]) == 0 {
+		t.Fatalf("far midpoint wake expected 2 bright LEDs at 5,6: got n=%d %v", n, midPoint)
+	}
+	faded := s1WakeDirectionLights(cyan, &angle, 1.0, 0.5)
+	if lum(faded[6]) >= lum(near[6]) || lum(faded[6]) == 0 {
+		t.Fatalf("expected fade=0.5 core (%d) strictly between 0 and full (%d)", lum(faded[6]), lum(near[6]))
+	}
+}
+
+func TestEstimateVoiceProximity(t *testing.T) {
+	far := estimateVoiceProximity(-46, 0.40, 1.1)
+	mid := estimateVoiceProximity(-34, 0.62, 2.5)
+	near := estimateVoiceProximity(-21, 0.85, 4.8)
+	if far < 0 || near > 1 || !(far < mid && mid < near) {
+		t.Fatalf("unexpected proximity progression: far=%.3f mid=%.3f near=%.3f", far, mid, near)
+	}
+}
