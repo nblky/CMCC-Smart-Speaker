@@ -1812,6 +1812,31 @@ if (sharedVoice || miniS1Speaker) {
     ["cmcc.speaker.nearPlay", "Play/Pause", "播放／暂停"],
     ["cmcc.speaker.micChannel", "Microphone {0}", "麦克风通道 {0}"],
     ["cmcc.speaker.measureTimeout", "Connection interrupted during measurement. Reconnect and check the saved position.", "测量期间连接中断。请在重连后确认该方位是否已保存。"],
+    ["s1.wakeCustomTitle", "Custom wake words (Sherpa-ONNX)", "自定义唤醒词（Sherpa-ONNX 热加载）"],
+    ["s1.wakeCustomHint", "One wake phrase per line (Chinese, English, or raw sherpa-onnx @ tokens). Saves to persistent storage and hot-reloads immediately without restarting voice services.", "每行一个唤醒词（支持中文、英文或原生 sherpa-onnx @ 音素规则）。保存后立即热加载，无需重启语音服务。"],
+    ["s1.wakeScore", "Boost score (0.5–4)", "触发加权分（0.5–4）"],
+    ["s1.wakeThreshold", "Threshold (0–1)", "触发阈值（0–1）"],
+    ["s1.wakeThreads", "Inference threads", "推理线程"],
+    ["s1.wakeThreads1", "1 (low power, recommended)", "1 线程（低功耗，推荐）"],
+    ["s1.wakeThreads2", "2 (lower latency, high CPU)", "2 线程（低延迟，高占用）"],
+    ["s1.wakeThreads3", "3 threads", "3 线程"],
+    ["s1.wakeThreads4", "4 threads", "4 线程"],
+    ["s1.wakeSave", "Save & hot-reload", "保存并热加载"],
+    ["s1.wakeSaving", "Reloading…", "热加载中…"],
+    ["s1.wakeSaved", "Wake words reloaded", "唤醒词已热加载"],
+    ["s1.wakeStatus", "Engine status", "引擎状态"],
+    ["s1.wakeLastMatch", "Last matched", "最近命中"],
+    ["s1.wakeCompiled", "Compiled tokens", "已编译音素"],
+    ["s1.wakeReady", "Active ({0} keywords, reloads: {1})", "运行中（{0} 个词条，热加载 {1} 次）"],
+    ["s1.wakeOffline", "Daemon offline", "守护进程未运行"],
+    ["s1.proxNear", "Near", "近"],
+    ["s1.proxMid", "Mid", "中"],
+    ["s1.proxFar", "Far", "远"],
+    ["s1.wakeLiveDoa", "Live DOA", "实时声源定位"],
+    ["s1.wakeLastDoa", "Last wake DOA", "最近唤醒定位"],
+    ["s1.wakeDoaUnlocked", "Direction not locked", "未锁定方向"],
+    ["s1.doaLeds", "{0} LEDs", "{0} 颗灯"],
+    ["s1.doaCoh", "coh {0}", "相干 {0}"],
   ]) {
     STRINGS.en[key] = en;
     STRINGS.zh[key] = zh;
@@ -1948,6 +1973,134 @@ if (sharedVoice || miniS1Speaker) {
   roomActions.append(calibrate);
   controls.after(roomActions, orientation);
 
+  const wakeCard = el("div", "card");
+  wakeCard.hidden = true;
+  const wakeHeading = el("h3", "ct");
+  wakeHeading.dataset.i18n = "s1.wakeCustomTitle";
+  const wakeHint = el("p", "note");
+  wakeHint.dataset.i18n = "s1.wakeCustomHint";
+  const wakeArea = document.createElement("textarea");
+  wakeArea.rows = 4;
+  wakeArea.style.cssText = "width:100%;font:inherit;color:inherit;background:var(--field);border:1px solid var(--field-line);border-radius:10px;padding:8px 11px;resize:vertical;margin:8px 0;";
+  const wakeParams = el("div", "bar");
+  const wakeScoreLabel = el("label", "", "");
+  const wakeScoreText = el("span", "note");
+  wakeScoreText.dataset.i18n = "s1.wakeScore";
+  const wakeScoreInput = document.createElement("input");
+  wakeScoreInput.type = "number";
+  wakeScoreInput.min = "0.5";
+  wakeScoreInput.max = "4";
+  wakeScoreInput.step = "0.1";
+  wakeScoreInput.style.width = "90px";
+  wakeScoreLabel.append(wakeScoreText, document.createTextNode(" "), wakeScoreInput);
+  const wakeThreshLabel = el("label", "", "");
+  const wakeThreshText = el("span", "note");
+  wakeThreshText.dataset.i18n = "s1.wakeThreshold";
+  const wakeThreshInput = document.createElement("input");
+  wakeThreshInput.type = "number";
+  wakeThreshInput.min = "0";
+  wakeThreshInput.max = "1";
+  wakeThreshInput.step = "0.05";
+  wakeThreshInput.style.width = "90px";
+  wakeThreshLabel.append(wakeThreshText, document.createTextNode(" "), wakeThreshInput);
+  const wakeThreadsLabel = el("label", "", "");
+  const wakeThreadsText = el("span", "note");
+  wakeThreadsText.dataset.i18n = "s1.wakeThreads";
+  const wakeThreadsSelect = document.createElement("select");
+  for (let n = 1; n <= 4; n++) {
+    const opt = document.createElement("option");
+    opt.value = String(n);
+    const key = "s1.wakeThreads" + n;
+    opt.dataset.i18n = key;
+    opt.textContent = t(key);
+    wakeThreadsSelect.append(opt);
+  }
+  wakeThreadsLabel.append(wakeThreadsText, document.createTextNode(" "), wakeThreadsSelect);
+  const wakeSave = el("button", "pri");
+  wakeSave.type = "button";
+  wakeSave.dataset.i18n = "s1.wakeSave";
+  wakeParams.append(wakeScoreLabel, wakeThreshLabel, wakeThreadsLabel, wakeSave);
+
+  const wakeMeta = el("dl", "kv");
+  const wakeStatusTerm = el("dt"), wakeStatusVal = el("dd", "", DASH);
+  wakeStatusTerm.dataset.i18n = "s1.wakeStatus";
+  const wakeMatchTerm = el("dt"), wakeMatchVal = el("dd", "", DASH);
+  wakeMatchTerm.dataset.i18n = "s1.wakeLastMatch";
+  const wakeLiveDoaTerm = el("dt"), wakeLiveDoaVal = el("dd", "", DASH);
+  wakeLiveDoaTerm.dataset.i18n = "s1.wakeLiveDoa";
+  const wakeLastDoaTerm = el("dt"), wakeLastDoaVal = el("dd", "", DASH);
+  wakeLastDoaTerm.dataset.i18n = "s1.wakeLastDoa";
+  wakeMeta.append(
+    wakeStatusTerm, wakeStatusVal,
+    wakeMatchTerm, wakeMatchVal,
+    wakeLiveDoaTerm, wakeLiveDoaVal,
+    wakeLastDoaTerm, wakeLastDoaVal,
+  );
+
+  function formatDoaResult(doa, extraParts) {
+    if (!doa || doa.angle == null || !Number.isFinite(doa.angle)) return DASH;
+    const deg = ((Math.round(doa.angle) % 360) + 360) % 360;
+    const parts = [t("vc.dirNear", [deg, t(nearButton(deg))])];
+    if (doa.proximity != null && Number.isFinite(doa.proximity)) {
+      const proxKey = doa.proximity >= 0.67 ? "s1.proxNear" : doa.proximity >= 0.34 ? "s1.proxMid" : "s1.proxFar";
+      parts.push(`${t(proxKey)} (${Math.round(doa.proximity * 100)}%)`);
+    }
+    if (Array.isArray(extraParts)) {
+      for (const part of extraParts) {
+        if (part) parts.push(part);
+      }
+    }
+    if (doa.levelDbfs != null && Number.isFinite(doa.levelDbfs)) {
+      parts.push(`${fix(doa.levelDbfs, 1)} dBFS`);
+    }
+    if (doa.coherence != null && Number.isFinite(doa.coherence)) {
+      parts.push(t("s1.doaCoh", [fix(doa.coherence, 2)]));
+    }
+    return parts.join(" · ");
+  }
+
+  const wakePreviewWrap = el("details", "more");
+  const wakePreviewSummary = el("summary");
+  wakePreviewSummary.dataset.i18n = "s1.wakeCompiled";
+  const wakePreview = document.createElement("pre");
+  wakePreview.style.cssText = "white-space:pre-wrap;word-break:break-all;font-size:.82rem;margin:8px 0 0;";
+  wakePreviewWrap.append(wakePreviewSummary, wakePreview);
+
+  wakeCard.append(wakeHeading, wakeHint, wakeArea, wakeParams, wakeMeta, wakePreviewWrap);
+  orientation.closest(".card").after(wakeCard);
+
+  let wakeDirty = false, wakeSaving = false;
+  for (const input of [wakeArea, wakeScoreInput, wakeThreshInput]) {
+    input.addEventListener("input", () => { wakeDirty = true; });
+  }
+  wakeThreadsSelect.addEventListener("change", () => { wakeDirty = true; });
+  wakeSave.onclick = async () => {
+    if (wakeSaving) return;
+    wakeSaving = wakeSave.disabled = true;
+    wakeSave.textContent = t("s1.wakeSaving");
+    try {
+      const score = Number(wakeScoreInput.value);
+      const threshold = Number(wakeThreshInput.value);
+      const threads = Number.parseInt(wakeThreadsSelect.value, 10);
+      const res = await boardRequest("wake-keywords", {
+        text: wakeArea.value,
+        score: Number.isFinite(score) ? score : undefined,
+        threshold: Number.isFinite(threshold) ? threshold : undefined,
+        threads: Number.isInteger(threads) ? threads : undefined,
+      }, 10000);
+      wakeDirty = false;
+      if (res?.compiled != null) wakePreview.textContent = res.compiled;
+      toast(t("s1.wakeSaved"));
+      await refreshVoice();
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      wakeSaving = false;
+      wakeSave.textContent = t("s1.wakeSave");
+      wakeSave.disabled = !isAdmin();
+    }
+  };
+
   const baseWakeState = wakeState;
   wakeState = function(data) {
     if (!data.board) return baseWakeState(data);
@@ -2031,6 +2184,60 @@ if (sharedVoice || miniS1Speaker) {
     measure.disabled = calibrate.disabled || selectedPosition == null;
     if (miniS1Speaker && !status.echoCancellation) calibrate.disabled = true;
     if (status.phase === "listening") setText("vc-wake", t("ago.now"));
+    if (status.wakeEngine === "sherpa-onnx" && status.wakeKeywords) {
+      wakeCard.hidden = false;
+      const kw = status.wakeKeywords;
+      if (!wakeDirty && !wakeCard.contains(document.activeElement)) {
+        if (wakeArea.value !== (kw.text || "")) wakeArea.value = kw.text || "";
+        if (kw.score != null) wakeScoreInput.value = String(kw.score);
+        if (kw.threshold != null) wakeThreshInput.value = String(kw.threshold);
+        if (kw.threads != null) wakeThreadsSelect.value = String(kw.threads);
+      }
+      wakePreview.textContent = kw.compiled || DASH;
+      const d = kw.daemon;
+      if (d?.error) {
+        wakeStatusVal.textContent = d.error;
+      } else if (d?.ready) {
+        const base = t("s1.wakeReady", [d.keywordCount ?? 0, d.reloads ?? 0]);
+        wakeStatusVal.textContent = d.threads ? `${base} · ${d.threads}T` : base;
+      } else {
+        wakeStatusVal.textContent = t("s1.wakeOffline");
+      }
+      wakeMatchVal.textContent = d?.lastMatch
+        ? (d.matchSeq ? `${d.lastMatch} (#${d.matchSeq})` : d.lastMatch)
+        : DASH;
+      if (!status.orientationReady) {
+        wakeLiveDoaVal.textContent = t("cmcc.speaker.uncalibrated");
+      } else if (status.phase === "muted") {
+        wakeLiveDoaVal.textContent = t("cmcc.speaker.muted");
+      } else if (status.liveDoa) {
+        wakeLiveDoaVal.textContent = formatDoaResult(status.liveDoa);
+      } else {
+        wakeLiveDoaVal.textContent = t("cmcc.speaker.noDirection");
+      }
+      const lastDoa = status.lastWakeDoa;
+      if (lastDoa) {
+        const kwTag = lastDoa.keyword
+          ? (lastDoa.seq ? `${lastDoa.keyword} #${lastDoa.seq}` : lastDoa.keyword)
+          : "";
+        if (lastDoa.hasAngle) {
+          const extra = [];
+          if (lastDoa.litLeds > 0) extra.push(t("s1.doaLeds", [lastDoa.litLeds]));
+          if (kwTag) extra.push(kwTag);
+          wakeLastDoaVal.textContent = formatDoaResult(lastDoa, extra);
+        } else {
+          wakeLastDoaVal.textContent = kwTag
+            ? `${t("s1.wakeDoaUnlocked")} · ${kwTag}`
+            : t("s1.wakeDoaUnlocked");
+        }
+      } else {
+        wakeLastDoaVal.textContent = DASH;
+      }
+      const editable = isAdmin() && !wakeSaving;
+      wakeArea.disabled = wakeScoreInput.disabled = wakeThreshInput.disabled = wakeThreadsSelect.disabled = wakeSave.disabled = !editable;
+    } else {
+      wakeCard.hidden = true;
+    }
   };
   const baseAssistantState = assistantState;
   assistantState = function() {

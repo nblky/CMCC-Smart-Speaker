@@ -1,5 +1,5 @@
-SOURCES := buildroot linux arm-gnu-toolchain wireless-regdb aic8800
-BOARD_INPUTS := .cache/cmcc-factory-wake
+SOURCES := buildroot linux arm-gnu-toolchain wireless-regdb aic8800 sherpa-onnx pinyin-data
+BOARD_INPUTS :=
 BUILD_VOLUME := cmcc-speaker-s1-arm64
 WEB_PACKAGE := $(OUTPUT)/recovery-upgrade/CMCC-S1-web-upgrade.tar.gz
 VERIFY_COMMAND := verify

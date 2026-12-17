@@ -659,6 +659,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		checkS1FirmwareUpload(w, r)
 		return
 	}
+	if action == "wake-keywords" {
+		s1WakeKeywordsRoute(w, r)
+		return
+	}
 	if action == "upload" {
 		if r.Header.Get("Content-Type") != "application/octet-stream" {
 			fail(w, 415, "binary WAV required")

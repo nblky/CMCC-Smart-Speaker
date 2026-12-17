@@ -254,6 +254,18 @@ func cmccVoiceStatus() map[string]any {
 		}
 	}
 	wakeWord, wakeBinary := "和苗和苗", "/opt/cmcc-factory-wake/listen"
+	wakeEngine := "factory"
+	var wakeKeywords map[string]any
+	if model == "CMCC-S1" && sherpaWakeActive() {
+		wakeEngine = "sherpa-onnx"
+		wakeBinary = sherpaWakeDaemonPath
+		wakeKeywords = sherpaWakePayload()
+		if labels, ok := wakeKeywords["labels"].([]string); ok && len(labels) > 0 {
+			wakeWord = strings.Join(labels, " / ")
+		} else {
+			wakeWord = "Sherpa-ONNX"
+		}
+	}
 	if model == miniModel {
 		wakeWord, wakeBinary = "小度小度", miniWakeRoot+"/listen"
 		if ready && phase != "offline" && phase != "muted" {
@@ -279,8 +291,10 @@ func cmccVoiceStatus() map[string]any {
 	}
 	return map[string]any{
 		"phase": phase, "esphomeEnabled": esphome,
+		"wakeEngine":       wakeEngine,
 		"wakeWord":         wakeWord,
 		"wakeAvailable":    exists(wakeBinary),
+		"wakeKeywords":     wakeKeywords,
 		"echoCancellation": echo,
 		"wakeMeter":        meter,
 		"arrayReady":       arrayReady,

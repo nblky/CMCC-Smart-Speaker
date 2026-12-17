@@ -65,6 +65,9 @@ done
 if [ -d "$out/build/cmcc-factory-wake-1" ] && ! cmp -s /project/app/factory-wake/listen.c "$out/build/cmcc-factory-wake-1/listen.c"; then
     make -C "$out" cmcc-factory-wake-dirclean
 fi
+if [ -d "$out/build/cmcc-sherpa-wake-1" ] && { ! cmp -s /project/app/sherpa-wake/daemon.c "$out/build/cmcc-sherpa-wake-1/daemon.c" || ! cmp -s /project/app/sherpa-wake/bridge.c "$out/build/cmcc-sherpa-wake-1/bridge.c" || ! cmp -s /project/app/sherpa-wake/make-pinyin.py "$out/build/cmcc-sherpa-wake-1/make-pinyin.py"; }; then
+    make -C "$out" cmcc-sherpa-wake-dirclean
+fi
 # Buildroot keeps the previous FFmpeg configuration across defconfig changes.
 codec_input=$({ cat /project/boards/common/patches/ffmpeg/*.patch
     grep '^BR2_PACKAGE_FFMPEG_' "$out/.config"
