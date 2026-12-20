@@ -1,0 +1,162 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp	2026-12-18 17:30:59.926398058 +0800
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp	2026-12-18 17:30:59.954398054 +0800
+@@ -449,6 +449,9 @@
+     constexpr char geometry_path[] = "/run/cmcc-mic-geometry.json";
+     struct stat geometry_stat{};
+     unsigned geometry_poll = 0;
++    constexpr char acoustics_path[] = "/run/cmcc-room-acoustics.json";
++    struct stat acoustics_stat{};
++    float acoustic_delay_ms = 0.f;
+     unsigned reference_hold = 0;
+     WakeMeter meter;
+     CaptureCounters counters;
+@@ -489,6 +492,7 @@
+             if (!processor) {
+                 processor = std::make_unique<WebRtcProcessor>(
+                     noise_level, have_ref, false, render_channels, WebRtcProcessor::WakePath::Directional);
++                if (acoustic_delay_ms > 0.f) processor->SetAcousticDelayMs(acoustic_delay_ms);
+             } else {
+                 processor->SetNoiseLevel(noise_level);
+             }
+@@ -654,7 +658,31 @@
+             continue;
+         }
+ 
+-        if (WakeBeam(0) && geometry_poll++ % 100 == 0) {
++        const bool do_poll = (geometry_poll++ % 100 == 0);
++        if (do_poll && have_ref) {
++            struct stat ac_cur{};
++            if (stat(acoustics_path, &ac_cur) == 0 &&
++                (ac_cur.st_ino != acoustics_stat.st_ino ||
++                 ac_cur.st_mtim.tv_sec != acoustics_stat.st_mtim.tv_sec ||
++                 ac_cur.st_mtim.tv_nsec != acoustics_stat.st_mtim.tv_nsec)) {
++                acoustics_stat = ac_cur;
++                std::ifstream input(acoustics_path);
++                auto doc = nlohmann::json::parse(input, nullptr, false);
++                if (doc.is_object() && doc.contains("delayMs") && doc["delayMs"].is_number()) {
++                    const float delay = std::clamp(doc["delayMs"].get<float>(), 0.f, 30.f);
++                    if (std::fabs(delay - acoustic_delay_ms) > 0.05f) {
++                        acoustic_delay_ms = delay;
++                        if (processor_) processor_->SetAcousticDelayMs(acoustic_delay_ms);
++                        for (auto& bp : beam_processors) {
++                            if (bp) bp->SetAcousticDelayMs(acoustic_delay_ms);
++                        }
++                        LVA_LOGI(kTag, "room acoustics AEC delay updated: %.2f ms", acoustic_delay_ms);
++                    }
++                }
++            }
++        }
++
++        if (WakeBeam(0) && do_poll) {
+             struct stat current{};
+             if (stat(geometry_path, &current) != 0) {
+                 if (array.Ready()) {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp	2026-12-18 17:30:59.926398058 +0800
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp	2026-12-18 17:30:59.954398054 +0800
+@@ -58,16 +58,27 @@
+ class WebRtcProcessor::StereoWakeEcho {
+    public:
+     void Process(rtc::ArrayView<std::int16_t> samples, rtc::ArrayView<const std::int16_t> render,
+-                 float strength) {
++                 float strength, std::size_t wanted_delay) {
+         constexpr std::size_t taps = kMaxTaps;
+         constexpr float rate = .15f;
+         constexpr float emphasis = .9f;
+         constexpr double regularizer = taps * 32.0 * 32.0;
++        wanted_delay = std::min(wanted_delay, kMaxPreDelay - 1);
++        if (wanted_delay != pre_delay_) {
++            pre_delay_ = wanted_delay;
++            pre_delay_buf_ = {};
++            pre_delay_pos_ = 0;
++        }
+         for (std::size_t i = 0; i < samples.size(); ++i) {
+             next_ = (next_ + taps - 1) % taps;
+             for (unsigned channel = 0; channel < 2; ++channel) {
+                 auto& history = history_[channel];
+-                const auto value = render[2 * i + channel];
++                auto value = render[2 * i + channel];
++                if (pre_delay_ > 0) {
++                    pre_delay_buf_[channel][pre_delay_pos_] = value;
++                    const std::size_t read_pos = (pre_delay_pos_ + kMaxPreDelay - pre_delay_) % kMaxPreDelay;
++                    value = pre_delay_buf_[channel][read_pos];
++                }
+                 // Train on first differences to reduce the influence of loud
+                 // bass on convergence. Predict and subtract in full bandwidth.
+                 auto& gradient = gradient_[channel];
+@@ -77,6 +88,7 @@
+                 history[next_] = history[next_ + taps] = value;
+                 gradient[next_] = gradient[next_ + taps] = x;
+             }
++            if (pre_delay_ > 0) pre_delay_pos_ = (pre_delay_pos_ + 1) % kMaxPreDelay;
+             const auto* left = history_[0].data() + next_;
+             const auto* right = history_[1].data() + next_;
+             const float estimate = Predict<taps>(left, right);
+@@ -136,8 +148,12 @@
+     }
+ 
+     static constexpr std::size_t kMaxTaps = 256;  // 16 ms at 16 kHz.
++    static constexpr std::size_t kMaxPreDelay = 128;  // Up to 8 ms reference alignment.
+     std::array<std::array<float, 2 * kMaxTaps>, 2> history_{}, gradient_{};
+     std::array<std::array<float, kMaxTaps>, 2> weights_{};
++    std::array<std::array<std::int16_t, kMaxPreDelay>, 2> pre_delay_buf_{};
++    std::size_t pre_delay_ = 0;
++    std::size_t pre_delay_pos_ = 0;
+     float previous_error_ = 0;
+     double reference_power_ = 0;
+     std::size_t next_ = 0;
+@@ -163,6 +179,13 @@
+     }
+ }
+ 
++void WebRtcProcessor::SetAcousticDelayMs(float delay_ms) noexcept {
++    const float clamped = std::clamp(delay_ms, 0.f, 30.f);
++    stream_delay_ms_.store(static_cast<int>(std::lround(clamped)), std::memory_order_relaxed);
++    const int samples = std::max(0, static_cast<int>(std::lround(clamped * 16.f)) - 12);
++    stereo_pre_delay_.store(static_cast<std::size_t>(samples), std::memory_order_relaxed);
++}
++
+ void WebRtcProcessor::SetNoiseLevel(int ns_level) {
+     std::lock_guard<std::mutex> lk(apm_mutex_);
+     if (ns_level == ns_level_) return;
+@@ -317,9 +340,9 @@
+             // Keep quiet syllables that AEC3 can mask under loud music. The
+             // speech stream still goes through the original APM below.
+             std::copy(mic.begin(), mic.end(), wake.begin());
+-            stereo_wake_echo_->Process(wake, render, 1.f);
++            stereo_wake_echo_->Process(wake, render, 1.f, stereo_pre_delay_.load(std::memory_order_relaxed));
+         } else if (stereo_echo) {
+-            stereo_wake_echo_->Process(mic, render, .95f);
++            stereo_wake_echo_->Process(mic, render, .95f, stereo_pre_delay_.load(std::memory_order_relaxed));
+         }
+         result.apm_ok = ProcessApmLocked(mic, render);
+         result.echo_active = result.apm_ok && echo_on_applied_ && !render.empty();
+@@ -403,8 +426,8 @@
+                 return false;
+             }
+         }
+-        // Mic and render are captured in the same ALSA period.
+-        if (echo_on_applied_) apm_->set_stream_delay_ms(0);
++        // Align WebRTC AEC3 with the speaker's measured acoustic delay.
++        if (echo_on_applied_) apm_->set_stream_delay_ms(stream_delay_ms_.load(std::memory_order_relaxed));
+         const int err = apm_->ProcessStream(
+             mic.data() + off, *stream_cfg_, *stream_cfg_, mic.data() + off);
+         if (err != ::webrtc::AudioProcessing::kNoError) {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h	2026-12-18 17:30:59.926398058 +0800
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h	2026-12-18 17:30:59.954398054 +0800
+@@ -34,6 +34,7 @@
+     WebRtcProcessor& operator=(const WebRtcProcessor&) = delete;
+ 
+     void SetNoiseLevel(int ns_level);
++    void SetAcousticDelayMs(float delay_ms) noexcept;
+ 
+     // AEC must run only during playback: otherwise the loopback ref is
+     // just crosstalk and AEC3 gates near-end speech as echo. Main thread.
+@@ -82,6 +83,8 @@
+ 
+     // Desired (main thread) vs. applied (capture thread) echo state.
+     std::atomic<unsigned> playback_sources_{0};
++    std::atomic<int> stream_delay_ms_{0};
++    std::atomic<std::size_t> stereo_pre_delay_{0};
+     bool echo_on_applied_ = false;
+ 
+     tr_afe::GainControl wake_gain_{tr_afe::GainControl::Target::kWake};

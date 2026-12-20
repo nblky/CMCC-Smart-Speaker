@@ -4,6 +4,10 @@
 #include <dt-bindings/thermal/thermal.h>
 
 / {
+	aliases {
+		serial1 = &uart_A;
+	};
+
 	thermal-zones {
 		aml_thermal {
 			polling-delay = <1000>;
@@ -56,6 +60,16 @@
 		regulator-name = "VDDIO_AO18";
 		regulator-min-microvolt = <1800000>;
 		regulator-max-microvolt = <1800000>;
+		regulator-always-on;
+	};
+
+	bt_reg_on: regulator-bt-en {
+		compatible = "regulator-fixed";
+		regulator-name = "bt-reg-on";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio GPIOX_21 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
 		regulator-always-on;
 	};
 
@@ -309,16 +323,19 @@
 	};
 };
 
+&sd_emmc_b {
+	no-1-8-v;
+	no-sd;
+	no-mmc;
+};
+
 &uart_A {
+	clocks = <&xtal>, <&clkc CLKID_UART0>, <&clkc CLKID_UART0>;
+	clock-names = "xtal", "pclk", "baud";
 	pinctrl-0 = <&uart_a_pins>, <&uart_a_cts_rts_pins>;
 	pinctrl-names = "default";
 	uart-has-rtscts;
 	status = "okay";
-
-	bluetooth {
-		compatible = "realtek,rtl8723ds-bt";
-		enable-gpios = <&gpio GPIOX_21 GPIO_ACTIVE_HIGH>;
-	};
 };
 
 &{/sound} {

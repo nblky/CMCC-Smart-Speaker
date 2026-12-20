@@ -1,0 +1,62 @@
+#!/bin/sh
+
+load_mod() {
+	name=$1
+	shift
+	if grep -q "^${name} " /proc/modules 2>/dev/null; then
+		return 0
+	fi
+	insmod "/lib/modules/${name}.ko" "$@" || {
+		logger -t cmcc-s1-radio "failed to load ${name}.ko"
+		return 1
+	}
+}
+
+start() {
+	load_mod aic8800_bsp || return 1
+	load_mod aic8800_fdrv || return 1
+
+	# Wait briefly for wlan0 so USB gadget MAC derivation and cmcc-web see it.
+	for attempt in $(seq 1 25); do
+		[ -d /sys/class/net/wlan0 ] && break
+		sleep 0.2
+	done
+
+	load_mod aic8800_btlpm || logger -t cmcc-s1-radio "aic8800_btlpm load failed"
+
+	for rf in /sys/class/rfkill/rfkill*; do
+		[ -r "$rf/type" ] || continue
+		if [ "$(cat "$rf/type" 2>/dev/null)" = bluetooth ] && [ -w "$rf/state" ]; then
+			echo 1 > "$rf/state" || true
+		fi
+	done
+
+	sleep 0.5
+
+	if [ -c /dev/ttyAML1 ] && [ -x /usr/bin/hciattach ]; then
+		start-stop-daemon -S -q -b -m -p /run/cmcc-s1-bt-hci.pid \
+			-x /usr/bin/hciattach -O /run/cmcc-s1-bt-hci.log -- \
+			-n -s 1500000 /dev/ttyAML1 any 1500000 flow nosleep
+		for attempt in $(seq 1 25); do
+			[ -d /sys/class/bluetooth/hci0 ] && break
+			sleep 0.2
+		done
+	fi
+}
+
+stop() {
+	start-stop-daemon -K -q -p /run/cmcc-s1-bt-hci.pid -x /usr/bin/hciattach 2>/dev/null || true
+	rm -f /run/cmcc-s1-bt-hci.pid
+	for mod in aic8800_btlpm aic8800_fdrv aic8800_bsp; do
+		if grep -q "^${mod} " /proc/modules 2>/dev/null; then
+			rmmod "$mod" 2>/dev/null || true
+		fi
+	done
+}
+
+case "${1:-}" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop; start ;;
+	*) exit 1 ;;
+esac

@@ -31,4 +31,11 @@ case "$1" in
     *) exit 2 ;;
 esac
 # udhcpc daemonizes after obtaining a lease. Never pass the lock to that daemon.
-udhcpc "$mode" -t 3 -T 2 -i wlan0 -p "$pidfile" -s /opt/cmcc-web/dhcp 9>&-
+# Send DHCP Option 12 (hostname) so routers register the speaker by name.
+host=$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || :)
+host=$(printf '%s' "$host" | tr -cd 'A-Za-z0-9-')
+if [ -n "$host" ]; then
+    udhcpc "$mode" -t 3 -T 2 -i wlan0 -p "$pidfile" -s /opt/cmcc-web/dhcp -x "hostname:$host" 9>&-
+else
+    udhcpc "$mode" -t 3 -T 2 -i wlan0 -p "$pidfile" -s /opt/cmcc-web/dhcp 9>&-
+fi

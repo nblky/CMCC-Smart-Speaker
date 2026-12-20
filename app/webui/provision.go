@@ -36,12 +36,33 @@ var cmccProvision struct {
 
 var speakerHostLabel = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
 
-func speakerLocalHost() string {
+func speakerHostName() string {
 	name, err := os.Hostname()
 	if err != nil || !speakerHostLabel.MatchString(name) {
 		return ""
 	}
+	return name
+}
+
+func speakerLocalHost() string {
+	name := speakerHostName()
+	if name == "" {
+		return ""
+	}
 	return name + ".local"
+}
+
+func allowedSpeakerHost(host string) bool {
+	if host == "" {
+		return false
+	}
+	name := speakerHostName()
+	if name == "" {
+		return false
+	}
+	return strings.EqualFold(host, name) ||
+		strings.EqualFold(host, name+".local") ||
+		strings.EqualFold(host, name+".lan")
 }
 
 func setupConnectPolicy() string {

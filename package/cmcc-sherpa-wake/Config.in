@@ -1,0 +1,8 @@
+config BR2_PACKAGE_CMCC_SHERPA_WAKE
+	bool "CMCC-S1 Sherpa-ONNX custom wake word"
+	depends on BR2_aarch64
+	depends on BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP
+	help
+	  Recognize custom hot-reloadable Chinese and English wake words
+	  using Sherpa-ONNX KWS (sherpa-onnx-kws-zipformer-zh-en-3M) and
+	  a resident multi-stream daemon compatible with FactoryWake.

@@ -1575,12 +1575,82 @@ if (sharedVoice || miniS1Speaker) {
     soundRows.append(row);
     return {setting, id, toggle};
   });
+  let chimeSelect, chimePreview, previewingChime = false;
+  if (s1Speaker) {
+    STRINGS.en["cmcc.speaker.sounds.chimeSelect"] = "Startup & calibration chime";
+    STRINGS.zh["cmcc.speaker.sounds.chimeSelect"] = "开机与声学校准音乐";
+    STRINGS.en["cmcc.speaker.sounds.preview"] = "Preview";
+    STRINGS.zh["cmcc.speaker.sounds.preview"] = "试听";
+    const chimeRow = el("li");
+    const chimeLabel = el("span");
+    chimeLabel.dataset.i18n = "cmcc.speaker.sounds.chimeSelect";
+    const chimeWrap = el("div", "bar");
+    chimeWrap.style.margin = "0";
+    chimeSelect = document.createElement("select");
+    chimeSelect.id = "cmcc-startup-chime-select";
+    chimeSelect.disabled = true;
+    chimePreview = el("button", "ghost");
+    chimePreview.type = "button";
+    chimePreview.dataset.i18n = "cmcc.speaker.sounds.preview";
+    chimePreview.disabled = true;
+    chimeWrap.append(chimeSelect, chimePreview);
+    chimeRow.append(chimeLabel, chimeWrap);
+    soundRows.append(chimeRow);
+  }
   let sounds, soundRevision = 0, savingSound = false;
   function renderSounds() {
     for (const {setting, toggle} of soundSwitches) {
       toggle.setAttribute("aria-checked", String(!!sounds?.[setting]));
       toggle.disabled = savingSound || !sounds || !isAdmin();
     }
+    if (chimeSelect && sounds?.chimes?.length) {
+      const sig = JSON.stringify(sounds.chimes);
+      if (chimeSelect.dataset.sig !== sig) {
+        chimeSelect.dataset.sig = sig;
+        chimeSelect.replaceChildren(...sounds.chimes.map(c => {
+          const opt = document.createElement("option");
+          opt.value = String(c.id);
+          opt.textContent = `${c.id}. ${c.name}`;
+          return opt;
+        }));
+      }
+      if (document.activeElement !== chimeSelect) {
+        chimeSelect.value = String(sounds.startupChime || 1);
+      }
+      chimeSelect.disabled = savingSound || !sounds || !isAdmin();
+      chimePreview.disabled = previewingChime || !sounds || !isAdmin();
+    }
+  }
+  if (chimeSelect) {
+    chimeSelect.onchange = async () => {
+      const id = Number.parseInt(chimeSelect.value, 10) || 1;
+      soundRevision++;
+      savingSound = true;
+      renderSounds();
+      try {
+        sounds = await boardRequest("sound-settings", {id: "startup_chime_id", value: id});
+        toast(t("com.saved"), true);
+      } catch (err) {
+        toast(describe(err));
+      } finally {
+        savingSound = false;
+        renderSounds();
+      }
+    };
+    chimePreview.onclick = async () => {
+      if (previewingChime) return;
+      const id = Number.parseInt(chimeSelect.value, 10) || 1;
+      previewingChime = true;
+      renderSounds();
+      try {
+        await boardRequest("preview-chime", {value: id}, 12000);
+      } catch (err) {
+        toast(describe(err));
+      } finally {
+        previewingChime = false;
+        renderSounds();
+      }
+    };
   }
   for (const {setting, id, toggle} of soundSwitches) {
     toggle.onclick = async () => {
@@ -1812,6 +1882,31 @@ if (sharedVoice || miniS1Speaker) {
     ["cmcc.speaker.nearPlay", "Play/Pause", "播放／暂停"],
     ["cmcc.speaker.micChannel", "Microphone {0}", "麦克风通道 {0}"],
     ["cmcc.speaker.measureTimeout", "Connection interrupted during measurement. Reconnect and check the saved position.", "测量期间连接中断。请在重连后确认该方位是否已保存。"],
+    ["s1.wakeCustomTitle", "Custom wake words (Sherpa-ONNX)", "自定义唤醒词（Sherpa-ONNX 热加载）"],
+    ["s1.wakeCustomHint", "One wake phrase per line (Chinese, English, or raw sherpa-onnx @ tokens). Saves to persistent storage and hot-reloads immediately without restarting voice services.", "每行一个唤醒词（支持中文、英文或原生 sherpa-onnx @ 音素规则）。保存后立即热加载，无需重启语音服务。"],
+    ["s1.wakeScore", "Boost score (0.5–4)", "触发加权分（0.5–4）"],
+    ["s1.wakeThreshold", "Threshold (0–1)", "触发阈值（0–1）"],
+    ["s1.wakeThreads", "Inference threads", "推理线程"],
+    ["s1.wakeThreads1", "1 (low power, recommended)", "1 线程（低功耗，推荐）"],
+    ["s1.wakeThreads2", "2 (lower latency, high CPU)", "2 线程（低延迟，高占用）"],
+    ["s1.wakeThreads3", "3 threads", "3 线程"],
+    ["s1.wakeThreads4", "4 threads", "4 线程"],
+    ["s1.wakeSave", "Save & hot-reload", "保存并热加载"],
+    ["s1.wakeSaving", "Reloading…", "热加载中…"],
+    ["s1.wakeSaved", "Wake words reloaded", "唤醒词已热加载"],
+    ["s1.wakeStatus", "Engine status", "引擎状态"],
+    ["s1.wakeLastMatch", "Last matched", "最近命中"],
+    ["s1.wakeCompiled", "Compiled tokens", "已编译音素"],
+    ["s1.wakeReady", "Active ({0} keywords, reloads: {1})", "运行中（{0} 个词条，热加载 {1} 次）"],
+    ["s1.wakeOffline", "Daemon offline", "守护进程未运行"],
+    ["s1.proxNear", "Near", "近"],
+    ["s1.proxMid", "Mid", "中"],
+    ["s1.proxFar", "Far", "远"],
+    ["s1.wakeLiveDoa", "Live DOA", "实时声源定位"],
+    ["s1.wakeLastDoa", "Last wake DOA", "最近唤醒定位"],
+    ["s1.wakeDoaUnlocked", "Direction not locked", "未锁定方向"],
+    ["s1.doaLeds", "{0} LEDs", "{0} 颗灯"],
+    ["s1.doaCoh", "coh {0}", "相干 {0}"],
   ]) {
     STRINGS.en[key] = en;
     STRINGS.zh[key] = zh;
@@ -1943,10 +2038,482 @@ if (sharedVoice || miniS1Speaker) {
     }
   };
   actions.append(measure);
-  orientation.append(summary, hint, positions, actions);
+
+  // S1 enhanced acoustic controls: Room EQ summary, Baseline buttons, 4-mic health,
+  // Hands-free covered-mic calibration wizard, Reset orientation, DOA angle offset.
+  let roomEqSummaryEl, micHealthBox, setBaseBtn, resetBaseBtn;
+  let coveredStartBtn, coveredCancelBtn, coveredStatusEl, orientResetBtn, doaOffsetInput, doaOffsetOut;
+  if (s1Speaker) {
+    const eqTerm = el("dt", "", "自动低频补偿");
+    roomEqSummaryEl = el("dd", "", DASH);
+    controls.append(eqTerm, roomEqSummaryEl);
+
+    micHealthBox = el("div", "note");
+    micHealthBox.style.cssText = "margin:8px 0;font-size:.86rem;line-height:1.55;";
+
+    setBaseBtn = el("button", "ghost", "设当前位置为参考基准");
+    setBaseBtn.type = "button";
+    setBaseBtn.onclick = async () => {
+      try {
+        await boardRequest("voice-room-baseline", {name: "current"});
+        toast("已将当前位置设为声学参考基准", true);
+        await refreshVoice();
+      } catch (err) { toast(err.message); }
+    };
+    resetBaseBtn = el("button", "ghost", "恢复出厂基准");
+    resetBaseBtn.type = "button";
+    resetBaseBtn.onclick = async () => {
+      try {
+        await boardRequest("voice-room-baseline", {name: "default"});
+        toast("已恢复出厂声学参考基准", true);
+        await refreshVoice();
+      } catch (err) { toast(err.message); }
+    };
+
+    const coveredBox = el("div", "note");
+    coveredBox.style.cssText = "padding:10px 12px;border:1px solid var(--field-line);border-radius:10px;margin:8px 0;";
+    const coveredTitle = el("strong", "", "推荐：免靠近「堵孔说话」自动校准");
+    const coveredDesc = el("p", "muted", "按提示依次用指腹稳稳堵住 3 个拾音孔（第 4 个自动推导），正常距离说出唤醒词或一句话即可自动识别并切换下一步。");
+    coveredDesc.style.margin = "4px 0 8px";
+    coveredStatusEl = el("p", "", "");
+    coveredStatusEl.style.cssText = "margin:6px 0;font-weight:500;";
+    const coveredBar = el("div", "bar");
+    coveredStartBtn = el("button", "pri", "开始堵孔自动校准");
+    coveredStartBtn.type = "button";
+    coveredCancelBtn = el("button", "ghost danger", "取消校准");
+    coveredCancelBtn.type = "button";
+    coveredCancelBtn.hidden = true;
+    orientResetBtn = el("button", "ghost", "恢复默认方位 [0,1,2,3]");
+    orientResetBtn.type = "button";
+    coveredStartBtn.onclick = async () => {
+      try {
+        await boardRequest("voice-orient-covered-start", {});
+        await refreshVoice();
+      } catch (err) { toast(err.message); }
+    };
+    coveredCancelBtn.onclick = async () => {
+      try {
+        await boardRequest("voice-orient-covered-cancel", {});
+        await refreshVoice();
+      } catch (err) { toast(err.message); }
+    };
+    orientResetBtn.onclick = async () => {
+      try {
+        await boardRequest("voice-orient-reset", {});
+        toast("已恢复 CMCC-S1 出厂麦克风方位 [0, 1, 2, 3]", true);
+        await refreshVoice();
+      } catch (err) { toast(err.message); }
+    };
+    coveredBar.append(coveredStartBtn, coveredCancelBtn, orientResetBtn);
+    coveredBox.append(coveredTitle, coveredDesc, coveredStatusEl, coveredBar);
+
+    const doaBar = el("div", "bar");
+    doaBar.style.marginTop = "10px";
+    const doaLbl = el("label", "", "灯环方向角度微调 ");
+    doaOffsetInput = document.createElement("input");
+    Object.assign(doaOffsetInput, {type: "range", min: -45, max: 45, step: 5, value: 0});
+    doaOffsetOut = el("output", "", "0°");
+    doaOffsetInput.oninput = () => {
+      const v = Number(doaOffsetInput.value);
+      doaOffsetOut.textContent = (v > 0 ? "+" : "") + v + "°";
+    };
+    doaOffsetInput.onchange = async () => {
+      try {
+        await boardRequest("voice-doa-offset", {value: Number(doaOffsetInput.value)});
+        toast("已保存灯环指向微调", true);
+      } catch (err) { toast(err.message); }
+    };
+    doaBar.append(doaLbl, doaOffsetInput, doaOffsetOut);
+
+    orientation.append(summary, coveredBox, doaBar, hint, positions, actions);
+  } else {
+    orientation.append(summary, hint, positions, actions);
+  }
   const roomActions = el("div", "bar");
   roomActions.append(calibrate);
-  controls.after(roomActions, orientation);
+  if (s1Speaker) roomActions.append(setBaseBtn, resetBaseBtn);
+  controls.after(roomActions, ...(s1Speaker ? [micHealthBox, orientation] : [orientation]));
+
+  const wakeCard = el("div", "card");
+  wakeCard.hidden = true;
+  const wakeHeading = el("h3", "ct");
+  wakeHeading.dataset.i18n = "s1.wakeCustomTitle";
+  const wakeHint = el("p", "note");
+  wakeHint.dataset.i18n = "s1.wakeCustomHint";
+  const wakeArea = document.createElement("textarea");
+  wakeArea.rows = 4;
+  wakeArea.style.cssText = "width:100%;font:inherit;color:inherit;background:var(--field);border:1px solid var(--field-line);border-radius:10px;padding:8px 11px;resize:vertical;margin:8px 0;";
+  const wakeParams = el("div", "bar");
+  const wakeScoreLabel = el("label", "", "");
+  const wakeScoreText = el("span", "note");
+  wakeScoreText.dataset.i18n = "s1.wakeScore";
+  const wakeScoreInput = document.createElement("input");
+  wakeScoreInput.type = "number";
+  wakeScoreInput.min = "0.5";
+  wakeScoreInput.max = "4";
+  wakeScoreInput.step = "0.1";
+  wakeScoreInput.style.width = "90px";
+  wakeScoreLabel.append(wakeScoreText, document.createTextNode(" "), wakeScoreInput);
+  const wakeThreshLabel = el("label", "", "");
+  const wakeThreshText = el("span", "note");
+  wakeThreshText.dataset.i18n = "s1.wakeThreshold";
+  const wakeThreshInput = document.createElement("input");
+  wakeThreshInput.type = "number";
+  wakeThreshInput.min = "0";
+  wakeThreshInput.max = "1";
+  wakeThreshInput.step = "0.05";
+  wakeThreshInput.style.width = "90px";
+  wakeThreshLabel.append(wakeThreshText, document.createTextNode(" "), wakeThreshInput);
+  const wakeThreadsLabel = el("label", "", "");
+  const wakeThreadsText = el("span", "note");
+  wakeThreadsText.dataset.i18n = "s1.wakeThreads";
+  const wakeThreadsSelect = document.createElement("select");
+  for (let n = 1; n <= 4; n++) {
+    const opt = document.createElement("option");
+    opt.value = String(n);
+    const key = "s1.wakeThreads" + n;
+    opt.dataset.i18n = key;
+    opt.textContent = t(key);
+    wakeThreadsSelect.append(opt);
+  }
+  wakeThreadsLabel.append(wakeThreadsText, document.createTextNode(" "), wakeThreadsSelect);
+  const wakeSave = el("button", "pri");
+  wakeSave.type = "button";
+  wakeSave.dataset.i18n = "s1.wakeSave";
+  wakeParams.append(wakeScoreLabel, wakeThreshLabel, wakeThreadsLabel, wakeSave);
+
+  const wakeMeta = el("dl", "kv");
+  const wakeStatusTerm = el("dt"), wakeStatusVal = el("dd", "", DASH);
+  wakeStatusTerm.dataset.i18n = "s1.wakeStatus";
+  const wakeMatchTerm = el("dt"), wakeMatchVal = el("dd", "", DASH);
+  wakeMatchTerm.dataset.i18n = "s1.wakeLastMatch";
+  const wakeLiveDoaTerm = el("dt"), wakeLiveDoaVal = el("dd", "", DASH);
+  wakeLiveDoaTerm.dataset.i18n = "s1.wakeLiveDoa";
+  const wakeLastDoaTerm = el("dt"), wakeLastDoaVal = el("dd", "", DASH);
+  wakeLastDoaTerm.dataset.i18n = "s1.wakeLastDoa";
+  wakeMeta.append(
+    wakeStatusTerm, wakeStatusVal,
+    wakeMatchTerm, wakeMatchVal,
+    wakeLiveDoaTerm, wakeLiveDoaVal,
+    wakeLastDoaTerm, wakeLastDoaVal,
+  );
+
+  function formatDoaResult(doa, extraParts) {
+    if (!doa || doa.angle == null || !Number.isFinite(doa.angle)) return DASH;
+    const deg = ((Math.round(doa.angle) % 360) + 360) % 360;
+    const parts = [t("vc.dirNear", [deg, t(nearButton(deg))])];
+    if (doa.proximity != null && Number.isFinite(doa.proximity)) {
+      const proxKey = doa.proximity >= 0.67 ? "s1.proxNear" : doa.proximity >= 0.34 ? "s1.proxMid" : "s1.proxFar";
+      parts.push(`${t(proxKey)} (${Math.round(doa.proximity * 100)}%)`);
+    }
+    if (Array.isArray(extraParts)) {
+      for (const part of extraParts) {
+        if (part) parts.push(part);
+      }
+    }
+    if (doa.levelDbfs != null && Number.isFinite(doa.levelDbfs)) {
+      parts.push(`${fix(doa.levelDbfs, 1)} dBFS`);
+    }
+    if (doa.coherence != null && Number.isFinite(doa.coherence)) {
+      parts.push(t("s1.doaCoh", [fix(doa.coherence, 2)]));
+    }
+    return parts.join(" · ");
+  }
+
+  const wakePreviewWrap = el("details", "more");
+  const wakePreviewSummary = el("summary");
+  wakePreviewSummary.dataset.i18n = "s1.wakeCompiled";
+  const wakePreview = document.createElement("pre");
+  wakePreview.style.cssText = "white-space:pre-wrap;word-break:break-all;font-size:.82rem;margin:8px 0 0;";
+  wakePreviewWrap.append(wakePreviewSummary, wakePreview);
+
+  wakeCard.append(wakeHeading, wakeHint, wakeArea, wakeParams, wakeMeta, wakePreviewWrap);
+  orientation.closest(".card").after(wakeCard);
+
+  // Voiceprint recognition & granular permissions card (CMCC-S1, Sherpa-ONNX CAM++).
+  if (s1Speaker) {
+    const vpCard = el("div", "card");
+    vpCard.id = "s1-voiceprint-card";
+    vpCard.innerHTML = `
+      <div class="ch">
+        <h3 class="ct">声纹识别与对话权限（本地 CAM++）</h3>
+        <span class="pill" id="vp-status-pill">未启用</span>
+      </div>
+      <p class="note">完全本地离线运行（复用 Sherpa-ONNX），支持按成员管理对话权限、控制未注册访客是否允许对话，并将识别到的说话人身份告知大模型。</p>
+      <ul class="rows" id="vp-switches">
+        <li><span>启用声纹识别门禁</span><button type="button" class="sw" id="vp-sw-enabled" role="switch" aria-checked="false"></button></li>
+        <li><span>允许未注册访客对话</span><button type="button" class="sw" id="vp-sw-unknown" role="switch" aria-checked="false"></button></li>
+        <li><span>将说话人身份告知大模型</span><button type="button" class="sw" id="vp-sw-inject" role="switch" aria-checked="true"></button></li>
+        <li><span>物理电话键允许绕过声纹</span><button type="button" class="sw" id="vp-sw-bypass" role="switch" aria-checked="true"></button></li>
+      </ul>
+      <div class="bar" style="margin:8px 0">
+        <label>灵敏度 <select id="vp-sens">
+          <option value="loose">宽松（更易通过）</option>
+          <option value="standard">标准（推荐）</option>
+          <option value="strict">严格（高安全性）</option>
+        </select></label>
+        <label>拒绝反馈 <select id="vp-reject">
+          <option value="silent">静默忽略</option>
+          <option value="flash">灯环红光闪烁</option>
+          <option value="prompt">灯环红光 + 轻提示音</option>
+        </select></label>
+      </div>
+      <dl class="kv">
+        <dt>声纹模型</dt><dd id="vp-model-info">–</dd>
+      </dl>
+      <div class="bar" style="margin:6px 0 12px">
+        <input type="file" id="vp-model-file" accept=".onnx" style="max-width:240px">
+        <button type="button" class="ghost" id="vp-model-upload">上传模型 (.onnx)</button>
+        <button type="button" class="ghost" id="vp-test-btn">实时声纹测试</button>
+        <button type="button" class="ghost danger" id="vp-test-cancel" hidden>停止测试</button>
+      </div>
+      <div id="vp-test-box" class="note" hidden style="padding:8px 10px;border:1px solid var(--field-line);border-radius:10px;margin-bottom:10px;"></div>
+      <div id="vp-enroll-box" class="note" hidden style="padding:10px 12px;border:1px solid var(--accent, #2b7);border-radius:10px;margin-bottom:10px;"></div>
+      <h4 style="margin:10px 0 6px;font-size:.95rem">已注册成员（最多 8 人）</h4>
+      <ul class="rows" id="vp-member-list"></ul>
+      <div class="bar" style="margin-top:8px">
+        <input type="text" id="vp-new-name" placeholder="成员姓名（如：爸爸 / 主人）" maxlength="20" style="width:150px">
+        <input type="text" id="vp-new-note" placeholder="身份备注（可选，会传给大模型）" maxlength="80" style="flex:1;min-width:160px">
+        <label style="display:inline-flex;align-items:center;gap:4px"><input type="checkbox" id="vp-new-allow" checked> 允许对话</label>
+        <button type="button" class="pri" id="vp-add-member">添加成员</button>
+      </div>
+      <details class="more" style="margin-top:10px">
+        <summary>最近声纹识别记录</summary>
+        <ul class="rows" id="vp-log-list" style="margin-top:6px;font-size:.85rem"></ul>
+      </details>
+    `;
+    wakeCard.after(vpCard);
+
+    let vpBusy = false;
+    async function vpAction(body, timeout = 15000) {
+      vpBusy = true;
+      try {
+        const res = await boardRequest("voiceprint", body, timeout);
+        renderVoiceprint(res);
+        return res;
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        vpBusy = false;
+      }
+    }
+
+    function renderVoiceprint(vp) {
+      if (!vp) return;
+      const m = vp.model || {};
+      const pill = $("vp-status-pill");
+      if (!vp.enabled) {
+        pill.textContent = "未启用";
+        pill.className = "pill";
+      } else if (m.loaded) {
+        pill.textContent = `运行中 · ${vp.members?.filter(x => x.enrolled).length || 0} 人`;
+        pill.className = "pill on";
+      } else {
+        pill.textContent = m.exists ? "模型待加载" : "缺少模型";
+        pill.className = "pill warn";
+      }
+
+      $("vp-sw-enabled").setAttribute("aria-checked", String(!!vp.enabled));
+      $("vp-sw-unknown").setAttribute("aria-checked", String(!!vp.allowUnknown));
+      $("vp-sw-inject").setAttribute("aria-checked", String(vp.injectSpeakerContext !== false));
+      $("vp-sw-bypass").setAttribute("aria-checked", String(vp.bypassButton !== false));
+      if (document.activeElement !== $("vp-sens")) $("vp-sens").value = vp.sensitivity || "standard";
+      if (document.activeElement !== $("vp-reject")) $("vp-reject").value = vp.rejectAction || "flash";
+
+      const admin = isAdmin();
+      for (const id of ["vp-sw-enabled", "vp-sw-unknown", "vp-sw-inject", "vp-sw-bypass", "vp-sens", "vp-reject", "vp-add-member", "vp-test-btn", "vp-model-upload"]) {
+        $(id).disabled = !admin || vpBusy;
+      }
+
+      $("vp-model-info").textContent = m.exists
+        ? `${m.loaded ? "已加载" : "已就绪"} (${m.sizeMB} MB${m.dim ? `, ${m.dim}维` : ""})${m.error ? " · " + m.error : ""}`
+        : `未找到模型文件（请上传 ONNX 到 data 分区）`;
+
+      const enr = vp.enroll || {};
+      const enrBox = $("vp-enroll-box");
+      if (enr.active || enr.done || enr.error) {
+        enrBox.hidden = false;
+        const lines = [];
+        if (enr.active) {
+          lines.push(`正在录入【${enr.name}】声纹（${enr.step}/${enr.total}）${enr.listening ? " · 正在收音…" : ""}`);
+          if (enr.prompt) lines.push(`提示：${enr.prompt}`);
+        }
+        if (enr.message) lines.push(enr.message);
+        if (enr.error) lines.push(`错误：${enr.error}`);
+        enrBox.textContent = lines.join("\n");
+        enrBox.style.whiteSpace = "pre-line";
+        if (enr.active) {
+          const cancelBtn = el("button", "ghost danger", "取消录入");
+          cancelBtn.type = "button";
+          cancelBtn.style.marginTop = "6px";
+          cancelBtn.onclick = () => vpAction({action: "enroll-cancel"});
+          enrBox.append(document.createElement("br"), cancelBtn);
+        }
+      } else {
+        enrBox.hidden = true;
+      }
+
+      const tst = vp.test || {};
+      $("vp-test-cancel").hidden = !tst.active;
+      const tstBox = $("vp-test-box");
+      if (tst.active || tst.result || tst.error) {
+        tstBox.hidden = false;
+        const parts = [];
+        if (tst.message) parts.push(tst.message);
+        if (tst.error) parts.push("错误：" + tst.error);
+        if (tst.result?.scores?.length) {
+          parts.push(tst.result.scores.map(s => `${s.memberName}: ${Number(s.score).toFixed(3)}`).join(" | "));
+          parts.push(tst.result.allowed ? "判定：允许对话" : `判定：拦截（${tst.result.reason || "未授权"}）`);
+        }
+        tstBox.textContent = parts.join("\n");
+        tstBox.style.whiteSpace = "pre-line";
+      } else {
+        tstBox.hidden = true;
+      }
+
+      const list = $("vp-member-list");
+      const mems = vp.members || [];
+      const sig = JSON.stringify([admin, mems, enr.active]);
+      if (list.dataset.sig !== sig) {
+        list.dataset.sig = sig;
+        if (mems.length === 0) {
+          list.replaceChildren(el("li", "empty", "暂未添加成员。请先在下方添加成员姓名并录入声纹。"));
+        } else {
+          list.replaceChildren(...mems.map(mem => {
+            const li = el("li");
+            const info = el("div", "stack");
+            const title = el("strong", "", mem.name);
+            const sub = el("span", "meta", `${mem.enrolled ? `已录入 (${mem.sampleCount}/5)` : "待录入声纹"}${mem.note ? " · " + mem.note : ""}`);
+            info.append(title, sub);
+
+            const ctl = el("div", "bar");
+            ctl.style.margin = "0";
+            const allowLbl = el("span", "meta", mem.allowChat ? "允许对话" : "禁止对话");
+            const sw = el("button", "sw");
+            sw.type = "button";
+            sw.setAttribute("role", "switch");
+            sw.setAttribute("aria-checked", String(!!mem.allowChat));
+            sw.disabled = !admin;
+            sw.onclick = () => vpAction({action: "member-save", id: mem.id, name: mem.name, note: mem.note || "", allowChat: !mem.allowChat});
+
+            const enrollBtn = el("button", "ghost", mem.enrolled ? "重录声纹" : "录入声纹");
+            enrollBtn.type = "button";
+            enrollBtn.disabled = !admin || enr.active || !m.exists;
+            enrollBtn.onclick = () => vpAction({action: "enroll-start", id: mem.id});
+
+            const delBtn = el("button", "ghost danger", "删除");
+            delBtn.type = "button";
+            delBtn.disabled = !admin;
+            delBtn.onclick = () => {
+              if (window.confirm(`确定删除成员「${mem.name}」的声纹数据吗？`)) {
+                vpAction({action: "member-delete", id: mem.id});
+              }
+            };
+            ctl.append(allowLbl, sw, enrollBtn, delBtn);
+            li.append(info, ctl);
+            return li;
+          }));
+        }
+      }
+
+      const logList = $("vp-log-list");
+      const logs = vp.logs || [];
+      if (logs.length === 0) {
+        logList.replaceChildren(el("li", "empty", "暂无识别记录"));
+      } else {
+        logList.replaceChildren(...logs.map(entry => {
+          const li = el("li");
+          const ts = entry.timestamp ? new Date(entry.timestamp * 1000).toLocaleTimeString() : "";
+          const who = entry.matched ? entry.memberName : "未注册访客";
+          const txt = `${ts} · ${entry.source} · ${who} (${Number(entry.score).toFixed(2)}, ${entry.latencyMs}ms)`;
+          const badge = el("span", entry.allowed ? "pill on" : "pill warn", entry.allowed ? "放行" : "拦截");
+          li.append(el("span", "", txt), badge);
+          return li;
+        }));
+      }
+    }
+
+    $("vp-sw-enabled").onclick = () => vpAction({action: "config", enabled: $("vp-sw-enabled").getAttribute("aria-checked") !== "true"});
+    $("vp-sw-unknown").onclick = () => vpAction({action: "config", allowUnknown: $("vp-sw-unknown").getAttribute("aria-checked") !== "true"});
+    $("vp-sw-inject").onclick = () => vpAction({action: "config", injectSpeakerContext: $("vp-sw-inject").getAttribute("aria-checked") !== "true"});
+    $("vp-sw-bypass").onclick = () => vpAction({action: "config", bypassButton: $("vp-sw-bypass").getAttribute("aria-checked") !== "true"});
+    $("vp-sens").onchange = () => vpAction({action: "config", sensitivity: $("vp-sens").value});
+    $("vp-reject").onchange = () => vpAction({action: "config", rejectAction: $("vp-reject").value});
+    $("vp-add-member").onclick = async () => {
+      const name = $("vp-new-name").value.trim();
+      const note = $("vp-new-note").value.trim();
+      const allowChat = $("vp-new-allow").checked;
+      if (!name) { toast("请输入成员姓名"); return; }
+      const res = await vpAction({action: "member-save", name, note, allowChat});
+      if (res) {
+        $("vp-new-name").value = "";
+        $("vp-new-note").value = "";
+      }
+    };
+    $("vp-test-btn").onclick = () => vpAction({action: "test-start"});
+    $("vp-test-cancel").onclick = () => vpAction({action: "test-cancel"});
+    $("vp-model-upload").onclick = async () => {
+      const file = $("vp-model-file").files[0];
+      if (!file) { toast("请先选择 .onnx 声纹模型文件"); return; }
+      $("vp-model-upload").disabled = true;
+      $("vp-model-upload").textContent = "上传中…";
+      try {
+        const resp = await fetch("/api/voiceprint-model", {
+          method: "POST",
+          headers: {"Content-Type": "application/octet-stream", "X-CMCC-Request": "1"},
+          body: file,
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || resp.statusText);
+        renderVoiceprint(data);
+        toast("声纹模型上传成功", true);
+      } catch (err) {
+        toast(err.message);
+      } finally {
+        $("vp-model-upload").textContent = "上传模型 (.onnx)";
+        $("vp-model-upload").disabled = !isAdmin();
+      }
+    };
+
+    every(1200, () => view === "voice" && !document.hidden && isAdmin(), async () => {
+      if (vpBusy) return;
+      try {
+        renderVoiceprint(await boardRequest("voiceprint", undefined, 4000));
+      } catch {}
+    });
+  }
+
+  let wakeDirty = false, wakeSaving = false;
+  for (const input of [wakeArea, wakeScoreInput, wakeThreshInput]) {
+    input.addEventListener("input", () => { wakeDirty = true; });
+  }
+  wakeThreadsSelect.addEventListener("change", () => { wakeDirty = true; });
+  wakeSave.onclick = async () => {
+    if (wakeSaving) return;
+    wakeSaving = wakeSave.disabled = true;
+    wakeSave.textContent = t("s1.wakeSaving");
+    try {
+      const score = Number(wakeScoreInput.value);
+      const threshold = Number(wakeThreshInput.value);
+      const threads = Number.parseInt(wakeThreadsSelect.value, 10);
+      const res = await boardRequest("wake-keywords", {
+        text: wakeArea.value,
+        score: Number.isFinite(score) ? score : undefined,
+        threshold: Number.isFinite(threshold) ? threshold : undefined,
+        threads: Number.isInteger(threads) ? threads : undefined,
+      }, 10000);
+      wakeDirty = false;
+      if (res?.compiled != null) wakePreview.textContent = res.compiled;
+      toast(t("s1.wakeSaved"));
+      await refreshVoice();
+    } catch (error) {
+      toast(error.message);
+    } finally {
+      wakeSaving = false;
+      wakeSave.textContent = t("s1.wakeSave");
+      wakeSave.disabled = !isAdmin();
+    }
+  };
 
   const baseWakeState = wakeState;
   wakeState = function(data) {
@@ -1960,10 +2527,11 @@ if (sharedVoice || miniS1Speaker) {
       return;
     }
     const modes = {listening:"wake", thinking:"think", speaking:"speak"};
-    const mode = modes[data.board.phase] || "";
+    const lights = data.board.ringLights;
+    const mode = modes[data.board.phase] ||
+      (data.board.direction != null && lights?.some(rgb => rgb.some(v => v > 0)) ? "wake" : "");
     if (wakeRing.mode !== mode) wakeRing.since = performance.now() / 1000;
     wakeRing.mode = mode;
-    const lights = data.board.ringLights;
     const brightness = lights ? Math.max(1, ...lights.flat()) : 1;
     wakeRing.targets = wakeLeds.map(([seg, glow], index) => {
       const rgb = mode ? lights?.[index] : null;
@@ -1991,12 +2559,20 @@ if (sharedVoice || miniS1Speaker) {
     delete wakeLabel.dataset.i18n;
     wakeLabel.textContent = status.wakeWord || DASH;
     setText("vc-hint", t("cmcc.speaker.hint"));
-    if (status.direction == null)
+    if (status.direction == null) {
       setText("vc-beam", t(status.orientationReady ? "cmcc.speaker.noDirection" : "cmcc.speaker.uncalibrated"));
+    } else if (status.proximity != null) {
+      const proxKey = status.proximity >= 0.67 ? "s1.proxNear" : status.proximity >= 0.34 ? "s1.proxMid" : "s1.proxFar";
+      setText("vc-beam", `${Math.round(status.direction) % 360}° · ${t(proxKey)} (${Math.round(status.proximity * 100)}%)`);
+    }
+    const ringAnyLit = Boolean(status.ringLights?.some(rgb => rgb?.some(value => value > 0)));
+    const activeSector = status.direction == null ? -1 : Math.floor((((status.direction % 360) + 360) % 360) / 30);
     for (const [index, tile] of beamTiles.entries()) {
       // Angular sectors start at the bottom. The LED frame starts at the top.
       const rgb = status.ringLights?.[(index + BEAMS / 2) % BEAMS];
-      const active = status.direction != null && (miniS1Speaker ? index === Math.floor(status.direction / 30) : rgb?.some(value => value > 0));
+      const active = status.direction != null && (miniS1Speaker
+        ? index === activeSector
+        : ringAnyLit ? Boolean(rgb?.some(value => value > 0)) : index === activeSector);
       tile.bg.toggleAttribute("data-cmcc-voice-lit", active);
     }
     const map = status.microphoneMap;
@@ -2018,9 +2594,47 @@ if (sharedVoice || miniS1Speaker) {
     }
     setText("cmcc-voice-echo", t(echoLabel));
     const profile = status.profile;
+    const srcMap = {boot: "开机自动", manual: "手动测量", sweep: "扫频"};
     setText("cmcc-voice-calibration", profile
-      ? profile.delayMs.toFixed(1) + " ms · DRR " + profile.directToReverbDb.toFixed(1) + " dB"
+      ? `${profile.delayMs.toFixed(2)} ms · DRR ${profile.directToReverbDb.toFixed(1)} dB` +
+        (profile.coherence ? ` · 相干 ${profile.coherence.toFixed(2)}` : "") +
+        (profile.source ? ` (${srcMap[profile.source] || profile.source})` : "")
       : t("cmcc.speaker.uncalibrated"));
+    if (s1Speaker && roomEqSummaryEl) {
+      const eq = profile?.roomEqHalfDb;
+      if (Array.isArray(eq) && eq.length >= 4) {
+        const fmt = (h) => `${h > 0 ? "+" : ""}${(h / 2).toFixed(1)} dB`;
+        const baseTag = status.roomBaseline ? "自定义基准" : "出厂基准";
+        roomEqSummaryEl.textContent = `62Hz ${fmt(eq[1])} · 125Hz ${fmt(eq[2])} · 250Hz ${fmt(eq[3])}（${baseTag}）`;
+      } else {
+        roomEqSummaryEl.textContent = t("cmcc.speaker.uncalibrated");
+      }
+      if (profile?.mics?.length) {
+        const stTxt = {ok: "正常", degraded: "偏弱", fault: "异常"};
+        micHealthBox.textContent = "四麦健康体检：" + profile.mics.map(m =>
+          `ch${m.channel} ${stTxt[m.status] || m.status} (${m.delayMs.toFixed(2)}ms, ${m.gainRelDb >= 0 ? "+" : ""}${m.gainRelDb.toFixed(1)}dB, 底噪${m.noiseFloorDb.toFixed(0)}dBFS)`
+        ).join(" | ");
+      } else {
+        micHealthBox.textContent = "";
+      }
+      setBaseBtn.disabled = !isAdmin() || !profile?.bandsDb;
+      resetBaseBtn.disabled = !isAdmin() || !status.roomBaseline;
+      if (doaOffsetInput && document.activeElement !== doaOffsetInput) {
+        const off = status.doaOffsetDeg || 0;
+        doaOffsetInput.value = String(off);
+        doaOffsetOut.textContent = (off > 0 ? "+" : "") + off + "°";
+      }
+      doaOffsetInput.disabled = !isAdmin();
+      const cc = status.coveredCal || {};
+      coveredStartBtn.disabled = !isAdmin() || !status.arrayReady || status.phase !== "idle" || !!cc.active;
+      coveredCancelBtn.hidden = !cc.active;
+      orientResetBtn.disabled = !isAdmin() || !!cc.active;
+      if (cc.active || cc.done || cc.error) {
+        coveredStatusEl.textContent = cc.error ? `错误：${cc.error}` : (cc.message || "");
+      } else {
+        coveredStatusEl.textContent = "";
+      }
+    }
     for (const [index, button] of positionButtons.entries()) {
       const side = t(button.dataset.i18n);
       const saved = sl1Speaker ? status.axesSaved?.[index] : map?.[index] >= 0;
@@ -2031,6 +2645,60 @@ if (sharedVoice || miniS1Speaker) {
     measure.disabled = calibrate.disabled || selectedPosition == null;
     if (miniS1Speaker && !status.echoCancellation) calibrate.disabled = true;
     if (status.phase === "listening") setText("vc-wake", t("ago.now"));
+    if (status.wakeEngine === "sherpa-onnx" && status.wakeKeywords) {
+      wakeCard.hidden = false;
+      const kw = status.wakeKeywords;
+      if (!wakeDirty && !wakeCard.contains(document.activeElement)) {
+        if (wakeArea.value !== (kw.text || "")) wakeArea.value = kw.text || "";
+        if (kw.score != null) wakeScoreInput.value = String(kw.score);
+        if (kw.threshold != null) wakeThreshInput.value = String(kw.threshold);
+        if (kw.threads != null) wakeThreadsSelect.value = String(kw.threads);
+      }
+      wakePreview.textContent = kw.compiled || DASH;
+      const d = kw.daemon;
+      if (d?.error) {
+        wakeStatusVal.textContent = d.error;
+      } else if (d?.ready) {
+        const base = t("s1.wakeReady", [d.keywordCount ?? 0, d.reloads ?? 0]);
+        wakeStatusVal.textContent = d.threads ? `${base} · ${d.threads}T` : base;
+      } else {
+        wakeStatusVal.textContent = t("s1.wakeOffline");
+      }
+      wakeMatchVal.textContent = d?.lastMatch
+        ? (d.matchSeq ? `${d.lastMatch} (#${d.matchSeq})` : d.lastMatch)
+        : DASH;
+      if (!status.orientationReady) {
+        wakeLiveDoaVal.textContent = t("cmcc.speaker.uncalibrated");
+      } else if (status.phase === "muted") {
+        wakeLiveDoaVal.textContent = t("cmcc.speaker.muted");
+      } else if (status.liveDoa) {
+        wakeLiveDoaVal.textContent = formatDoaResult(status.liveDoa);
+      } else {
+        wakeLiveDoaVal.textContent = t("cmcc.speaker.noDirection");
+      }
+      const lastDoa = status.lastWakeDoa;
+      if (lastDoa) {
+        const kwTag = lastDoa.keyword
+          ? (lastDoa.seq ? `${lastDoa.keyword} #${lastDoa.seq}` : lastDoa.keyword)
+          : "";
+        if (lastDoa.hasAngle) {
+          const extra = [];
+          if (lastDoa.litLeds > 0) extra.push(t("s1.doaLeds", [lastDoa.litLeds]));
+          if (kwTag) extra.push(kwTag);
+          wakeLastDoaVal.textContent = formatDoaResult(lastDoa, extra);
+        } else {
+          wakeLastDoaVal.textContent = kwTag
+            ? `${t("s1.wakeDoaUnlocked")} · ${kwTag}`
+            : t("s1.wakeDoaUnlocked");
+        }
+      } else {
+        wakeLastDoaVal.textContent = DASH;
+      }
+      const editable = isAdmin() && !wakeSaving;
+      wakeArea.disabled = wakeScoreInput.disabled = wakeThreshInput.disabled = wakeThreadsSelect.disabled = wakeSave.disabled = !editable;
+    } else {
+      wakeCard.hidden = true;
+    }
   };
   const baseAssistantState = assistantState;
   assistantState = function() {
@@ -2077,6 +2745,7 @@ for (const [key, en, zh, de] of [
   ["snd.auto", "Default", "系统默认", "Standard"],
   ["snd.attenuation", "Maximum volume", "最大音量", "Maximale Lautstärke"],
   ["snd.keepAlive", "Keep audio open to reduce clicks", "保持音频输出，减少爆音", "Audiogerät offen halten"],
+  ["snd.roomEnabled", "Room acoustic auto low-frequency EQ", "房间声学自动低频补偿 (Room EQ)", "Raumakustik Bass-EQ"],
   ["snd.bass", "Bass", "低音", "Bässe"], ["snd.mid", "Midrange", "中音", "Mitten"], ["snd.treble", "Treble", "高音", "Höhen"],
   ["snd.boost", "Loudness boost", "响度增强", "Lautstärke anheben"],
   ["snd.resetTone", "Reset tone", "重置音调", "Zurücksetzen"],
@@ -2099,7 +2768,7 @@ for (const [key, en, zh, de] of [
 }
 const soundControls = [];
 function initSoundControls() {
-  for (const [name, min, max, index] of [["attenuation", -30, 0], ["initial", 0, 100], ["keepAlive"],
+  for (const [name, min, max, index] of [["attenuation", -30, 0], ["initial", 0, 100], ["keepAlive"], ["roomEnabled"],
         ["bass", -6, 6, 0], ["mid", -6, 6, 1], ["treble", -6, 6, 2], ["boost"]]) {
     const tone = index !== undefined || name === "boost";
     const row = el("li", "sound-control"), label = el("label");
@@ -2638,4 +3307,6 @@ $("report-actions").addEventListener("click", async event => {
 });
 
 initNetworkMusic();
+if (s1Speaker && typeof initVoiceAssistantPage === "function") initVoiceAssistantPage();
+if (s1Speaker && typeof initSpeedtestPage === "function") initSpeedtestPage();
 start();

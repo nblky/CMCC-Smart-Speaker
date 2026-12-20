@@ -1,0 +1,65 @@
+#view-speedtest .st-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+#view-speedtest .st-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; margin-bottom: 10px; }
+#view-speedtest .st-field label { font-size: .82rem; color: var(--muted); }
+#view-speedtest .st-field input,
+#view-speedtest .st-field select {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  color: inherit;
+  background: var(--field, rgba(255,255,255,.04));
+  border: 1px solid var(--field-line, var(--line));
+  border-radius: 10px;
+  padding: 8px 10px;
+}
+#view-speedtest .st-check { display: flex; align-items: center; gap: 8px; font-size: .9rem; margin: 6px 0; cursor: pointer; }
+#view-speedtest .st-check input { width: auto; }
+#view-speedtest .st-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin: 10px 0 12px;
+}
+#view-speedtest .st-metric {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--field, rgba(255,255,255,.03));
+}
+#view-speedtest .st-metric small { display: block; color: var(--muted); font-size: .75rem; margin-bottom: 2px; }
+#view-speedtest .st-metric b { font-size: 1rem; font-variant-numeric: tabular-nums; }
+#view-speedtest .st-log {
+  margin: 10px 0 0;
+  padding: 10px;
+  max-height: min(42vh, 360px);
+  overflow: auto;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--field, rgba(0,0,0,.2));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: .8rem;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overscroll-behavior: contain;
+}
+#view-speedtest .st-hist { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+#view-speedtest .st-hist details {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 8px 10px;
+  background: var(--field, rgba(255,255,255,.02));
+}
+#view-speedtest .st-hist summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: space-between;
+  font-size: .86rem;
+}
+@media (max-width: 640px) {
+  #view-speedtest .st-grid { grid-template-columns: minmax(0, 1fr); }
+  #view-speedtest .st-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

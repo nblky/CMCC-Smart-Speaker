@@ -1,0 +1,53 @@
+#!/bin/sh
+set -eu
+
+daemon=/opt/cmcc-sherpa-wake/daemon
+pidfile=/run/cmcc-sherpa-wake.pid
+sock=/run/cmcc-sherpa-wake.sock
+keywords=/run/cmcc-config/wake-keywords.txt
+fallback=/opt/cmcc-sherpa-wake/default-keywords.txt
+
+start() {
+	[ -x "$daemon" ] || return 0
+	if [ -s "$pidfile" ] && start-stop-daemon -K -t -q -p "$pidfile" -x "$daemon"; then
+		return 0
+	fi
+	mkdir -p /run/cmcc-sherpa-wake
+	start-stop-daemon -S -q -b -m -p "$pidfile" -x "$daemon" -O /run/cmcc-sherpa-wake.log -- \
+		-m /opt/cmcc-sherpa-wake/models \
+		-k "$keywords" \
+		-f "$fallback" \
+		-s "$sock" \
+		-p "$pidfile" \
+		-t 1 \
+		--status /run/cmcc-sherpa-wake/status.json
+	for attempt in $(seq 1 30); do
+		[ -S "$sock" ] && return 0
+		sleep 0.1
+	done
+	start-stop-daemon -K -t -q -p "$pidfile" -x "$daemon" && return 0
+	return 1
+}
+
+stop() {
+	if [ -s "$pidfile" ]; then
+		start-stop-daemon -K -q -p "$pidfile" -x "$daemon" || true
+	fi
+	rm -f "$pidfile" "$sock"
+}
+
+reload() {
+	if [ -s "$pidfile" ] && start-stop-daemon -K -t -q -p "$pidfile" -x "$daemon"; then
+		kill -HUP "$(cat "$pidfile")"
+	else
+		start
+	fi
+}
+
+case "${1:-}" in
+	start) start ;;
+	stop) stop ;;
+	restart) stop; start ;;
+	reload) reload ;;
+	*) exit 1 ;;
+esac

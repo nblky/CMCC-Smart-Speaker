@@ -38,7 +38,7 @@ if args.thermal_test:
                      'CONFIG_MESON_GXBB_WATCHDOG=y'})
 if args.system_rootfs:
     required.update({'CONFIG_RD_XZ=y', 'CONFIG_CPU_FREQ_GOV_SCHEDUTIL=y', 'CONFIG_CPU_FREQ_STAT=y',
-                     'CONFIG_CPU_FREQ_THERMAL=y', 'CONFIG_RTW88_8723DS=y', 'CONFIG_BT_HCIUART_RTL=y'})
+                     'CONFIG_CPU_FREQ_THERMAL=y', 'CONFIG_MODULES=y', 'CONFIG_BT_HCIUART_H4=y'})
 if required - config:
     parser.error(f'Missing RAM diagnostic kernel settings: {sorted(required - config)}')
 board = Path(__file__).resolve().parents[1]

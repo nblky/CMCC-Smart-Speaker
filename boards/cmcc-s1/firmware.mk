@@ -1,15 +1,18 @@
-SOURCES := buildroot linux arm-gnu-toolchain wireless-regdb rtl8723ds-fw
-BOARD_INPUTS := .cache/cmcc-factory-wake
+SOURCES := buildroot linux arm-gnu-toolchain wireless-regdb aic8800 sherpa-onnx pinyin-data
+BOARD_INPUTS :=
 BUILD_VOLUME := cmcc-speaker-s1-arm64
 WEB_PACKAGE := $(OUTPUT)/recovery-upgrade/CMCC-S1-web-upgrade.tar.gz
 VERIFY_COMMAND := verify
 
 kernel: $(OUTPUT)/kernel/Image.gz
-$(OUTPUT)/kernel/Image.gz: $(RTL_KERNEL_INPUTS) $(wildcard boards/cmcc-s1/linux/*) tools/docker/kernel.Dockerfile | sources kernel-builder
+$(OUTPUT)/kernel/Image.gz: boards/common/kernel-profile.sh tools/sources.lock $(wildcard boards/cmcc-s1/linux/*) tools/docker/kernel.Dockerfile | sources kernel-builder
 	mkdir -p "$(OUTPUT)/kernel"
 	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" -e PROFILE \
 		$(PROJECT_MOUNT) -v "$(CURDIR)/$(OUTPUT)/kernel:/out" \
 		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh
+
+# The root filesystem includes AIC8800 modules from this exact kernel build.
+rootfs: kernel
 
 RADIO_OUTPUT := $(OUTPUT)/radio-ram
 RADIO_ROOTFS ?= $(OUTPUT)/rootfs/rootfs.cpio.xz
@@ -110,7 +113,7 @@ first-install-from-release:
 S1_MIGRATION := $(OUTPUT)/migration
 .PHONY: migration-kernel
 migration-kernel: $(S1_MIGRATION)/kernel/Image.gz
-$(S1_MIGRATION)/kernel/Image.gz: $(RTL_KERNEL_INPUTS) $(wildcard boards/cmcc-s1/linux/*) boards/cmcc-s1/migration/recovery-window.h boards/cmcc-s1/migration/ofpart.patch tools/docker/kernel.Dockerfile | sources kernel-builder
+$(S1_MIGRATION)/kernel/Image.gz: boards/common/kernel-profile.sh tools/sources.lock $(wildcard boards/cmcc-s1/linux/*) boards/cmcc-s1/migration/recovery-window.h boards/cmcc-s1/migration/ofpart.patch tools/docker/kernel.Dockerfile | sources kernel-builder
 	mkdir -p "$(@D)"
 	docker run --rm --platform linux/arm64 --network none -e JOBS="$(JOBS)" -e PROFILE \
 		$(PROJECT_MOUNT) -v "$(CURDIR)/$(@D):/out" \

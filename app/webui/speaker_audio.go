@@ -342,12 +342,26 @@ func startCMCCAudio() {
 	go publishCMCCHABoard()
 }
 
+var cmccPromptPlayMu sync.Mutex
+
+func playCMCCPromptSync(name string) bool {
+	if (model != "CMCC-S1" && model != miniModel) || !cmccSoundPreferences().promptEnabled(name) {
+		return false
+	}
+	cmccPromptPlayMu.Lock()
+	defer cmccPromptPlayMu.Unlock()
+	playCMCCPromptFile("/usr/share/cmcc-s1/sounds", name)
+	return true
+}
+
 func startCMCCPrompts(directory string) {
 	go func() {
 		for range cmccPromptReady {
 			for name := cmccPrompts.next(); name != ""; name = cmccPrompts.next() {
 				if cmccSoundPreferences().promptEnabled(name) {
+					cmccPromptPlayMu.Lock()
 					playCMCCPromptFile(directory, name)
+					cmccPromptPlayMu.Unlock()
 				}
 				if name == cmccStartupPrompt {
 					finishCMCCStartupPrompt()
@@ -355,21 +369,88 @@ func startCMCCPrompts(directory string) {
 			}
 		}
 	}()
-	if !cmccRing.bootAt.IsZero() && !playCMCCPrompt(cmccStartupPrompt) && model == "CMCC-S1" {
-		finishCMCCStartupPrompt()
+	if !cmccRing.bootAt.IsZero() {
+		if model == "CMCC-S1" {
+			go runCMCCBootChimeAndCalibrate(directory)
+		} else if !playCMCCPrompt(cmccStartupPrompt) {
+			finishCMCCStartupPrompt()
+		}
 	}
+}
+
+func cmccStartupChimePath(directory string, id int) string {
+	if id >= 1 && id <= len(cmccStartupChimes) {
+		chime := filepath.Join(directory, "chimes", strconv.Itoa(id)+".wav")
+		if exists(chime) {
+			return chime
+		}
+	}
+	if first := filepath.Join(directory, "chimes", "1.wav"); exists(first) {
+		return first
+	}
+	return filepath.Join(directory, cmccStartupPrompt+".wav")
+}
+
+func previewCMCCStartupChime(id int) error {
+	if model != "CMCC-S1" {
+		return errors.New("chime preview unavailable")
+	}
+	if id < 1 || id > len(cmccStartupChimes) {
+		return errors.New("startup chime must be 1–11")
+	}
+	path := cmccStartupChimePath("/usr/share/cmcc-s1/sounds", id)
+	_, err := command(8, "aplay", "-q", "-D", "cmcc_speaker", "-B", "80000", "-F", "20000", path)
+	return err
+}
+
+func runCMCCBootChimeAndCalibrate(directory string) {
+	defer finishCMCCStartupPrompt()
+	if !cmccSoundPreferences().Startup {
+		return
+	}
+	// Wait up to 15 seconds for S96cmcc-ha (array.sock) to come online so the
+	// pleasant startup chime also performs automatic room calibration & mic check.
+	deadline := time.Now().Add(15 * time.Second)
+	ready := false
+	for time.Now().Before(deadline) {
+		if cmccArrayReady() {
+			// Give ALSA capture + ADC DC offset 400 ms to settle after first frame.
+			time.Sleep(400 * time.Millisecond)
+			ready = true
+			break
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
+	if ready {
+		played, err := calibrateCMCCRoomWithSource("boot")
+		if err == nil {
+			log.Printf("CMCC-S1 boot acoustic calibration completed")
+			return
+		}
+		log.Printf("CMCC-S1 boot acoustic calibration skipped/degraded: %v", err)
+		if played {
+			return
+		}
+	}
+	playCMCCPromptFile(directory, cmccStartupPrompt)
 }
 
 func playCMCCPromptFile(directory, name string) {
 	pcm := "cmcc_prompt"
-	if name == cmccVolumePrompt && model != miniModel {
+	if model != miniModel {
 		pcm = "cmcc_speaker"
+		if audio, _ := cmccSnapshot(); audio.MediaMuted || audio.Percent == 0 {
+			return
+		}
 	}
 	if model == miniModel {
 		setMiniWakePromptPlaying(true)
 		defer setMiniWakePromptPlaying(false)
 	}
 	path := filepath.Join(directory, name+".wav")
+	if name == cmccStartupPrompt && model == "CMCC-S1" {
+		path = cmccStartupChimePath(directory, cmccSoundPreferences().StartupChime)
+	}
 	if _, err := command(8, "aplay", "-q", "-D", pcm, "-B", "80000", "-F", "20000", path); err != nil {
 		log.Printf("%s prompt %s: %v", model, name, err)
 	} else {

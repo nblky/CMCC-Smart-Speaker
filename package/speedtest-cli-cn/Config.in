@@ -1,0 +1,7 @@
+config BR2_PACKAGE_SPEEDTEST_CLI_CN
+	bool "speedtest_cli_cn"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	help
+	  Chinese network speedtest CLI tool based on LibreSpeed.
+
+	  https://gitee.com/haiyuanzhang/speedtest_cli_cn

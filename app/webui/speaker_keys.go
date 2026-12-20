@@ -279,6 +279,11 @@ func handleSpeakerKey(code uint16) {
 	if code == cmccKeyPlayPause && speakerClock.silence() {
 		return
 	}
+	if model == "CMCC-S1" && voicePrint.isEnrolling() &&
+		(code == cmccKeyPlayPause || code == cmccKeyPlayPause|cmccKeyHoldFlag) {
+		voicePrint.cancelEnrollWithVoice()
+		return
+	}
 	var err error
 	if model == miniModel && !usesSharedVolume() {
 		return
@@ -316,11 +321,17 @@ func handleSpeakerKey(code uint16) {
 	case cmccKeyPhone:
 		if model == miniModel {
 			triggerMiniWake(true)
+		} else if model == "CMCC-S1" && aiAssistantActive() {
+			err = aiAssistant.startVoiceSession("button")
 		} else {
 			err = sendCMCCVoiceControl("CMCC_WAKE")
 		}
 	case cmccKeyPlayPause | cmccKeyHoldFlag:
-		err = toggleCMCCBluetoothPower()
+		if model == "CMCC-S1" {
+			err = voicePrint.startButtonGuidedEnroll()
+		} else {
+			err = toggleCMCCBluetoothPower()
+		}
 	case speakerKeyProvision:
 		err = startCMCCProvisioning()
 	case cmccKeyMicMute | cmccKeyHoldFlag:
