@@ -29,8 +29,9 @@ type cmccAudioState struct {
 var cmccAudio struct {
 	sync.Mutex
 	cmccAudioState
-	revision uint64
-	save     *time.Timer
+	revision   uint64
+	save       *time.Timer
+	micPending bool // software gate is closed, ALSA mute still unconfirmed
 }
 
 // Preserve the speaker's gain curve while exposing 12 evenly spaced steps
@@ -112,6 +113,9 @@ func cmccKeyVolume(percent, direction int) int {
 }
 
 func cmccApplyVolume(s cmccAudioState) error {
+	if rustMixer {
+		return errors.New("legacy media writer disabled")
+	}
 	device := "hw:CMCCS1"
 	if model == miniModel {
 		device = "hw:0"
@@ -122,6 +126,9 @@ func cmccApplyVolume(s cmccAudioState) error {
 }
 
 func cmccApplyMic(muted bool) error {
+	if rustMixer {
+		return s1ApplyMic(muted)
+	}
 	if model == miniModel {
 		muteMiniWake(muted)
 		return nil
@@ -145,51 +152,66 @@ func cmccApplyMic(muted bool) error {
 }
 
 // Commit both changes and their revision under the same lock for keys and receivers.
-func changeCMCCAudio(action string, value int, expectedRevision *uint64) error {
+func changeCMCCAudio(action string, value int, expectedRevision *uint64, origin volumeOrigin) error {
 	cmccAudio.Lock()
 	defer cmccAudio.Unlock()
 	if expectedRevision != nil && *expectedRevision != cmccAudio.revision {
 		return errors.New("volume changed concurrently")
 	}
 	state := cmccAudio.cmccAudioState
-	switch action {
-	case "volume":
-		if value < 0 || value >= len(cmccGainSteps) {
-			return errors.New("invalid volume step")
+	if rustMixer && action != "mic" {
+		frame, err := s1MediaFrame(state, action, value, origin)
+		if err != nil {
+			return err
 		}
-		value = cmccStepPercent(value + 1)
-		fallthrough
-	case "volume-percent":
-		if value < 0 || value > 100 {
-			return errors.New("volume must be 0–100")
+		state, err = s1MediaRequest(frame, state.MicMuted)
+		if err != nil {
+			return err
 		}
-	case "volume-step":
-		value = cmccKeyVolume(state.audiblePercent(), value)
-	case "media-mute", "mic":
-		if value != 0 && value != 1 && !(action == "mic" && value == 2) {
-			return errors.New("expected 0 or 1")
+	} else {
+		switch action {
+		case "volume":
+			if value < 0 || value >= len(cmccGainSteps) {
+				return errors.New("invalid volume step")
+			}
+			value = cmccStepPercent(value + 1)
+			fallthrough
+		case "volume-percent":
+			if value < 0 || value > 100 {
+				return errors.New("volume must be 0–100")
+			}
+		case "volume-step":
+			value = cmccKeyVolume(state.audiblePercent(), value)
+		case "media-mute", "mic":
+			if value != 0 && value != 1 && !(action == "mic" && value == 2) {
+				return errors.New("expected 0 or 1")
+			}
+			if action == "mic" {
+				state.MicMuted = value == 1 || value == 2 && !state.MicMuted
+			} else {
+				state.MediaMuted = value == 1
+			}
+		default:
+			return errors.New("invalid audio command")
 		}
-		if action == "mic" {
-			state.MicMuted = value == 1 || value == 2 && !state.MicMuted
-		} else {
-			state.MediaMuted = value == 1
+		if action == "volume" || action == "volume-percent" || action == "volume-step" {
+			state.MediaMuted = value == 0
+			if value != 0 {
+				state.Percent = value
+				state.Step = cmccVolumeStep(value)
+			}
 		}
-	default:
-		return errors.New("invalid audio command")
+		state.Level = state.audiblePercent()
 	}
-	if action == "volume" || action == "volume-percent" || action == "volume-step" {
-		state.MediaMuted = value == 0
-		if value != 0 {
-			state.Percent = value
-			state.Step = cmccVolumeStep(value)
-		}
-	}
-	state.Level = state.audiblePercent()
-	if state == cmccAudio.cmccAudioState {
+	if state == cmccAudio.cmccAudioState && !(action == "mic" && cmccAudio.micPending) {
 		if action != "mic" {
 			sendCMCCHAState(state)
 		}
 		if action == "volume-step" {
+			// Preserve accepted key presses even at the volume limit.
+			if !rustMixer {
+				s1AudioHistory.record(origin, state.Level, state.Level)
+			}
 			showCMCCVolumeRing(state.audibleStep())
 			if model == miniModel {
 				playCMCCPrompt(cmccVolumePrompt)
@@ -199,16 +221,25 @@ func changeCMCCAudio(action string, value int, expectedRevision *uint64) error {
 	}
 	if action == "mic" {
 		if err := cmccApplyMic(state.MicMuted); err != nil {
+			if rustMixer && exists(s1MicGate) {
+				cmccAudio.micPending = true
+				cmccAudio.MicMuted = true
+				scheduleCMCCAudioSaveLocked()
+			}
 			return err
 		}
+		cmccAudio.micPending = false
 		if state.MicMuted {
 			playCMCCPrompt("go_to_sleep_hand_1")
 		} else {
 			playCMCCPrompt("cancel_sleep")
 		}
 	} else {
-		if err := cmccApplyVolume(state); err != nil {
-			return err
+		if !rustMixer {
+			if err := cmccApplyVolume(state); err != nil {
+				return err
+			}
+			s1AudioHistory.record(origin, cmccAudio.Level, state.Level)
 		}
 		cmccAudio.revision++
 		sendCMCCHAState(state)
@@ -218,6 +249,11 @@ func changeCMCCAudio(action string, value int, expectedRevision *uint64) error {
 		}
 	}
 	cmccAudio.cmccAudioState = state
+	scheduleCMCCAudioSaveLocked()
+	return nil
+}
+
+func scheduleCMCCAudioSaveLocked() {
 	if cmccAudio.save != nil {
 		cmccAudio.save.Stop()
 	}
@@ -229,7 +265,6 @@ func changeCMCCAudio(action string, value int, expectedRevision *uint64) error {
 			log.Printf("CMCC audio settings: %v", err)
 		}
 	})
-	return nil
 }
 
 func (s cmccSoundSettings) promptEnabled(name string) bool {
@@ -288,10 +323,15 @@ func (q *cmccPromptQueue) next() string {
 }
 
 func loadSharedVolume() {
+	if rustMixer {
+		cmccAudio.cmccAudioState = s1LoadVolume()
+		return
+	}
 	state := cmccAudioState{Percent: cmccStepPercent(4)}
 	if data, err := os.ReadFile(configDir + "/audio.json"); err == nil {
 		var saved cmccAudioState
-		if json.Unmarshal(data, &saved) == nil && saved.Percent > 0 && saved.Percent <= 100 {
+		decoded := json.Unmarshal(data, &saved) == nil
+		if decoded && saved.Percent > 0 && saved.Percent <= 100 {
 			state = saved
 			if state.Step < 1 || state.Step > len(cmccGainSteps) {
 				// Old settings stored the gain curve position as a percentage.
@@ -319,9 +359,16 @@ func loadSharedVolume() {
 }
 
 func startCMCCAudio() {
+	if !rustMixer {
+		claimS1Mixer()
+	}
 	loadSharedVolume()
 	state := cmccAudio.cmccAudioState
 	if err := cmccApplyMic(state.MicMuted); err != nil {
+		if rustMixer {
+			cmccAudio.MicMuted = true
+			cmccAudio.micPending = true
+		}
 		log.Printf("CMCC startup microphone: %v", err)
 	}
 	loadCMCCRing()
@@ -334,7 +381,9 @@ func startCMCCAudio() {
 	go followCMCCAirPlayVolume()
 	go followCMCCBluetoothConnections()
 	go followCMCCBluetoothVolume()
-	go listenSpeakerKeys()
+	if !rustMixer {
+		go listenSpeakerKeys()
+	}
 	go followSpeakerLights()
 	go followCMCCReceiverPlayback()
 	go listenCMCCArray()
@@ -437,28 +486,111 @@ func listenCMCCVolume() {
 		log.Printf("CMCC media volume socket permissions: %v", err)
 		return
 	}
-	var data [128]byte
+	var keys chan s1Key
+	var lastKey, lastVoice, lastTransport uint64
+	var credentials []byte
+	if rustMixer {
+		keys = make(chan s1Key, 8)
+		defer close(keys)
+		go handleS1Keys(keys)
+		credentials, err = enableSatelliteCredentials(socket)
+		if err != nil {
+			log.Printf("S1 volume sender credentials: %v", err)
+			return
+		}
+	}
+	var data [129]byte
 	for {
-		n, peer, err := socket.ReadFromUnix(data[:])
+		n, oob, flags, peer, err := socket.ReadMsgUnix(data[:], credentials)
 		if err != nil {
 			log.Printf("CMCC media volume request: %v", err)
 			return
 		}
-		if peer == nil {
+		if rustMixer {
+			pid, ok := volumeSender(credentials[:oob], flags)
+			if !ok {
+				continue
+			}
+			if n >= 2 && data[0] == 'K' && data[1] == '1' {
+				key, valid := decodeKeyFrame(data[:n], s1MonotonicMillis())
+				if !valid || !isKeyOwner(pid) {
+					continue
+				}
+				if key.held == 0 {
+					suppressSpeakerDirection(cmccKeyDirectionTail)
+				} else if key.at > lastKey {
+					lastKey = key.at
+					select {
+					case keys <- key:
+					default:
+					} // never stall the media socket
+				}
+				continue
+			}
+			if n >= 2 && data[0] == 'T' && data[1] == '1' {
+				if isSatelliteProcess(pid) {
+					action, target, at := s1TransportPacket(data[:n], s1MonotonicMillis(), lastTransport)
+					if action != 0 {
+						lastTransport = at
+						s1HACommand(action, target, at)
+					}
+				}
+				continue
+			}
+			if n == 11 && data[0] == 'F' && data[1] == '1' && isSatelliteProcess(pid) {
+				if reason := s1VoiceFailure(data[2]); reason != "" {
+					localVoice.Lock()
+					localVoice.action = 0
+					localVoice.result = reason
+					s1PlaybackHistory.record(volumeOrigin{name: "transport=local-voice result=" + localVoice.result}, 0, 0)
+					localVoice.Unlock()
+				}
+				continue
+			}
+			if n >= 2 && data[0] == 'V' && data[1] == '1' {
+				if isSatelliteProcess(pid) {
+					action, at := s1VoicePacket(data[:n], s1MonotonicMillis(), lastVoice)
+					if action != 0 {
+						lastVoice = at
+						queueVoiceAction(action)
+					}
+				}
+				continue
+			}
+			if n >= 2 && data[0] == 'L' && data[1] == '1' {
+				if isSatelliteProcess(pid) {
+					if err := s1SatelliteCommand(data[:n]); err != nil {
+						// Restore the confirmed board state on a failed command too.
+						cmccAudio.Lock()
+						sendCMCCHAState(cmccAudio.cmccAudioState)
+						cmccAudio.Unlock()
+					}
+				}
+				continue
+			}
+		}
+		if peer == nil || n > 128 {
 			continue
 		}
 		var response []byte
-		if err := cmccVolumeCommand(string(data[:n])); err != nil {
+		if err := cmccVolumeCommand(string(data[:n]), peer.Name); err != nil {
 			response = []byte(fmt.Sprintf("{\"error\":%q}", err.Error()))
 		} else {
-			state, _ := cmccSnapshot()
+			// The hardware acknowledgement is volatile. Keep it out of audio.json
+			// and take it under the same lock as the software privacy state.
+			cmccAudio.Lock()
+			state := struct {
+				cmccAudioState
+				MicPending bool `json:"micPending,omitempty"`
+			}{cmccAudio.cmccAudioState, cmccAudio.micPending}
+			cmccAudio.Unlock()
 			response, _ = json.Marshal(state)
 		}
 		socket.WriteToUnix(response, peer)
 	}
 }
 
-func cmccVolumeCommand(cmd string) error {
+func cmccVolumeCommand(cmd, peer string) error {
 	words := strings.Fields(cmd)
 	if len(words) == 1 {
 		switch words[0] {
@@ -484,7 +616,7 @@ func cmccVolumeCommand(cmd string) error {
 	if words[0] == "mic" && value != 0 && value != 1 {
 		return errors.New("invalid microphone setting")
 	}
-	return changeCMCCAudio(words[0], value, nil)
+	return changeCMCCAudio(words[0], value, nil, socketVolumeOrigin(peer))
 }
 
 func cmccAudioClient(args []string) error {
@@ -549,11 +681,15 @@ func cmccAudioClient(args []string) error {
 }
 
 func sendCMCCHAState(state cmccAudioState) {
+	cmccNotify("CMCC_VOLUME_STATE:" + strconv.Itoa(state.Level) + "," + strconv.Itoa(state.Percent))
+}
+
+func cmccNotify(message string) {
 	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: "/tmp/lva-control.sock", Net: "unixgram"})
 	if err != nil {
 		return
 	}
 	defer conn.Close()
 	_ = conn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
-	_, _ = conn.Write([]byte("CMCC_VOLUME_STATE:" + strconv.Itoa(state.Level) + "," + strconv.Itoa(state.Percent)))
+	_, _ = conn.Write([]byte(message))
 }

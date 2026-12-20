@@ -1,0 +1,4 @@
+feecb974f1a676eb408957b8de6c8871182f24dbcd8b0255fe59fc2dde1feb3e rk3588/rkllm/decoder_qwen3.w8a8.rebuild.3core.rk3588.rkllm
+f60de939f1ccfea3bdcc173e4daf744f30709d02873e3b0efcf95c4c1948bc4b rk3588/rknn/encoder-4s.fp16.rk3588.rknn
+e93e4f3730970e64a1028e5fd87da72e84aed88df4b7fb2bdbc61aad6cb75bc5 rk3588/rknn/encoder-15s.fp16.rk3588.rknn
+8abf12444e0d9c0fd6c5e49f8b977d41e47b51a5eb48d399c232578d3d5e914f rk3588/preprocessor/mel_filters.npy

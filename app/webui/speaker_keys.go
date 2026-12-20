@@ -91,8 +91,10 @@ func speakerKeyGesture(code uint16, held time.Duration) uint16 {
 			if held >= 6*time.Second {
 				return speakerKeyProvision
 			}
-		} else if model != miniModel && held >= 8*time.Second {
-			return code | cmccKeyHoldFlag
+		} else if model == "CMCC-S1" && held >= 8*time.Second {
+			// The S1 ladder reports a single key. Even a very long contact
+			// cannot prove play + mute were held together. Leave privacy as is.
+			return 0
 		}
 	}
 	return code
@@ -180,11 +182,15 @@ func readSpeakerKeys(path string, adc bool) error {
 			}
 		}
 	}()
-	actions := make(chan uint16, 32)
+	type keyAction struct {
+		code uint16
+		held time.Duration
+	}
+	actions := make(chan keyAction, 32)
 	defer close(actions)
 	go func() {
-		for code := range actions {
-			handleSpeakerKey(code)
+		for action := range actions {
+			handleSpeakerKey(action.code, action.held)
 		}
 	}()
 	pressed := make(map[uint16]time.Duration)
@@ -227,7 +233,7 @@ func readSpeakerKeys(path string, adc bool) error {
 					continue
 				}
 				if code := discreteKey(pressed, event); code != 0 {
-					actions <- code
+					actions <- keyAction{code: code}
 				}
 				continue
 			}
@@ -247,7 +253,7 @@ func readSpeakerKeys(path string, adc bool) error {
 			}()
 		case <-quiet:
 			if code := contact.key(); code != 0 {
-				actions <- code
+				actions <- keyAction{code: code, held: contact.held}
 			}
 			contact = cmccKeyContact{}
 			quiet = nil
@@ -275,7 +281,7 @@ func discreteKey(pressed map[uint16]time.Duration, event cmccKeyEvent) uint16 {
 	return 0
 }
 
-func handleSpeakerKey(code uint16) {
+func handleSpeakerKey(code uint16, held time.Duration) {
 	if code == cmccKeyPlayPause && speakerClock.silence() {
 		return
 	}
@@ -306,11 +312,11 @@ func handleSpeakerKey(code uint16) {
 	}
 	switch code {
 	case cmccKeyVolumeDown:
-		err = changeCMCCAudio("volume-step", -1, nil)
+		err = changeCMCCAudio("volume-step", -1, nil, volumeOrigin{name: "key-114", held: held})
 	case cmccKeyVolumeUp:
-		err = changeCMCCAudio("volume-step", 1, nil)
+		err = changeCMCCAudio("volume-step", 1, nil, volumeOrigin{name: "key-115", held: held})
 	case cmccKeyMicMute:
-		err = changeCMCCAudio("mic", 2, nil)
+		err = changeCMCCAudio("mic", 2, nil, volumeOrigin{})
 	case cmccKeyPlayPause:
 		toggleReceiverPlayback()
 	case cmccKeyPhone:
@@ -323,8 +329,6 @@ func handleSpeakerKey(code uint16) {
 		err = toggleCMCCBluetoothPower()
 	case speakerKeyProvision:
 		err = startCMCCProvisioning()
-	case cmccKeyMicMute | cmccKeyHoldFlag:
-		err = requestSpeakerFactoryReset()
 	}
 	if err != nil {
 		log.Printf("%s key action: %v", model, err)

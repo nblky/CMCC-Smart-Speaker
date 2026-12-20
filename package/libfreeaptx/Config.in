@@ -1,0 +1,9 @@
+config BR2_PACKAGE_LIBFREEAPTX
+	bool "libfreeaptx for the S1 A2DP receiver"
+	depends on BR2_PACKAGE_BLUEZ_ALSA
+	depends on !BR2_PACKAGE_LIBOPENAPTX
+	depends on !BR2_STATIC_LIBS
+	help
+	  Shared aptX and aptX HD codec for BlueALSA.
+
+	  https://github.com/regularhunter/libfreeaptx

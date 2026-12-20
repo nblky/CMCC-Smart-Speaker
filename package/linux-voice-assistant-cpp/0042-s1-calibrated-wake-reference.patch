@@ -1,0 +1,119 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -451,6 +451,9 @@
+     constexpr char geometry_path[] = "/run/cmcc-mic-geometry.json";
+     struct stat geometry_stat{};
+     unsigned geometry_poll = 0;
++#ifdef CMCC_S1_SHERPA
++    unsigned room_poll = 0;
++#endif
+     unsigned reference_hold = 0;
+     WakeMeter meter;
+     CaptureCounters counters;
+@@ -701,6 +704,15 @@
+             if (reference_hold) spatial = playback_array->Start(il.data(), nch, ref.data());
+             else playback_array->Reset();
+         }
++#ifdef CMCC_S1_SHERPA
++        // The Go controller atomically publishes one byte after a valid
++        // three-sweep measurement. Missing or invalid means no offset.
++        if (nch == 10 && have_ref && room_poll++ % 100 == 0) {
++            std::ifstream in("/run/cmcc-wake-offset", std::ios::binary);
++            const int offset = in.get();
++            processor_->SetWakeOffset(offset >= 0 && offset <= 127 && in.peek() == EOF ? offset : 0);
++        }
++#endif
+         const auto processed = processor_->ProcessCapture(mic, wake, render, linear);
+         beam_echo = have_ref && processed.playback_active;
+         if (beam_epoch & 1) {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.cpp
+@@ -58,7 +58,7 @@
+ class WebRtcProcessor::StereoWakeEcho {
+    public:
+     void Process(rtc::ArrayView<std::int16_t> samples, rtc::ArrayView<const std::int16_t> render,
+-                 float strength) {
++                 float strength, [[maybe_unused]] unsigned offset = 0) {
+         constexpr std::size_t taps = kMaxTaps;
+         constexpr float rate = .15f;
+         constexpr float emphasis = .9f;
+@@ -67,7 +67,15 @@
+             next_ = (next_ + taps - 1) % taps;
+             for (unsigned channel = 0; channel < 2; ++channel) {
+                 auto& history = history_[channel];
+-                const auto value = render[2 * i + channel];
++                auto value = render[2 * i + channel];
++#ifdef CMCC_S1_SHERPA
++                if (offset) {
++                    auto& ring = pre_delay_[channel];
++                    ring[pos_] = value;
++                    value = ring[(pos_ + 128 - offset) % 128];
++                    if (channel == 1) pos_ = (pos_ + 1) % 128;
++                }
++#endif
+                 // Train on first differences to reduce the influence of loud
+                 // bass on convergence. Predict and subtract in full bandwidth.
+                 auto& gradient = gradient_[channel];
+@@ -135,6 +143,10 @@
+ #endif
+     }
+ 
++#ifdef CMCC_S1_SHERPA
++    std::array<std::array<std::int16_t, 128>, 2> pre_delay_{};
++    unsigned pos_ = 0;
++#endif
+     static constexpr std::size_t kMaxTaps = 256;  // 16 ms at 16 kHz.
+     std::array<std::array<float, 2 * kMaxTaps>, 2> history_{}, gradient_{};
+     std::array<std::array<float, kMaxTaps>, 2> weights_{};
+@@ -162,6 +174,15 @@
+         apm_->Release();
+     }
+ }
++
++#ifdef CMCC_S1_SHERPA
++void WebRtcProcessor::SetWakeOffset(unsigned samples) {
++    std::lock_guard<std::mutex> lk(apm_mutex_);
++    if (!stereo_wake_echo_ || samples == wake_offset_ || samples > 127) return;
++    wake_offset_ = samples;
++    *stereo_wake_echo_ = {};
++}
++#endif
+ 
+ void WebRtcProcessor::SetNoiseLevel(int ns_level) {
+     std::lock_guard<std::mutex> lk(apm_mutex_);
+@@ -317,7 +338,13 @@
+             // Keep quiet syllables that AEC3 can mask under loud music. The
+             // speech stream still goes through the original APM below.
+             std::copy(mic.begin(), mic.end(), wake.begin());
++#ifdef CMCC_S1_SHERPA
++            // Only align the primary wake FIR. The WebRTC speech reference
++            // is synchronous with capture and its stream delay stays zero.
++            stereo_wake_echo_->Process(wake, render, 1.f, wake_offset_);
++#else
+             stereo_wake_echo_->Process(wake, render, 1.f);
++#endif
+         } else if (stereo_echo) {
+             stereo_wake_echo_->Process(mic, render, .95f);
+         }
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WebRtcProcessor.h
+@@ -34,6 +34,9 @@
+     WebRtcProcessor& operator=(const WebRtcProcessor&) = delete;
+ 
+     void SetNoiseLevel(int ns_level);
++#ifdef CMCC_S1_SHERPA
++    void SetWakeOffset(unsigned samples);
++#endif
+ 
+     // AEC must run only during playback: otherwise the loopback ref is
+     // just crosstalk and AEC3 gates near-end speech as echo. Main thread.
+@@ -99,6 +102,9 @@
+ 
+     class StereoWakeEcho;
+     std::unique_ptr<StereoWakeEcho> stereo_wake_echo_;
++#ifdef CMCC_S1_SHERPA
++    unsigned wake_offset_ = 0;
++#endif
+ };
+ 
+ }  // namespace lva::audio

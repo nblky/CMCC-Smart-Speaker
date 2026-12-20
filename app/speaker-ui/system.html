@@ -1,0 +1,34 @@
+<div class="columns">
+  <section class="panel">
+    <div class="row"><h3>CMCC Speaker OS</h3><button @click="refresh" :disabled="!!message">刷新</button></div>
+    <strong>{{data.upgrade.installedVersion}}</strong>
+    <p>{{data.kernel}}</p>
+    <div class="row">启动来源<b>{{data.bootMode.toUpperCase()}}</b></div>
+    <div class="row">设置存储<b>{{data.settingsPersistent?'持久存储':'临时存储'}}</b></div>
+    <div class="row" v-for="(size,key) in data.partitions">{{key}}<small>{{bytes(size)}}</small></div>
+    <details><summary>网络校时</summary>
+      <form @submit.prevent="timeServer"><label>NTP 服务器<input required v-model.trim="ntp"></label><button>保存</button></form>
+    </details>
+    <button @click="restart('reboot')" :disabled="!!message">重启音箱</button>
+  </section>
+  <section class="panel">
+    <h3>系统升级</h3>
+    <p v-if="message" role="status">{{message}} <button @click="reload">重新连接</button></p>
+    <template v-else-if="data.upgrade.recoveryMigration==='pending'">
+      <p>需要先迁移 Recovery。更新期间请勿断电。</p>
+      <button @click="restart('firmware-recovery')" :disabled="!session.reports">备份并更新 Recovery</button>
+    </template>
+    <template v-else-if="data.upgrade.installReady && data.bootMode==='nand'">
+      <p>Recovery 已就绪 · 可用 {{bytes(data.upgrade.stageFreeBytes)}}</p>
+      <small>请选择可信来源的 CMCC-S1 网页升级包。更新期间请保持供电。</small>
+      <label>本地系统包<input type="file" accept=".tar.gz,.gz" @change="select"></label>
+      <button v-if="!staged" :disabled="!file" class="primary" @click="stage">上传并校验</button>
+      <p v-if="progress!==null">{{progress===100?'正在校验…':'正在上传 '+progress+'%'}}<progress :value="progress" max="100"></progress></p>
+      <template v-if="staged">
+        <p>校验通过 · {{staged.package.model}}<br>{{staged.package.version}} · {{staged.package.kernel}}</p>
+        <button @click="restart('firmware-install')" class="primary">确认安装并重启</button>
+      </template>
+    </template>
+    <p v-else>当前无法安装系统包。{{data.upgrade.reason || (data.upgrade.recoveryRequired?'请检查 Recovery 状态。':'需要 NAND 启动与持久存储。')}}</p>
+  </section>
+</div>

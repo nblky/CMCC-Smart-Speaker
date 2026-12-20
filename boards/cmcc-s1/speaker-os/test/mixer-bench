@@ -1,0 +1,41 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Guest only. The real speaker must never receive sweep commands.
+set -eu
+grep -qw cmcc_test=mixer-bench /proc/cmdline
+grep -q -- '-cmcc-s1-virt' /proc/version
+test ! -e /run/cmcc-web.pid
+test ! -e /run/cmcc-ha/voice.pid
+pid=$(cat /run/cmcc-sserverd/pid)
+sha256sum /usr/bin/cmcc-sserverd
+sample() {
+    test "$(cat /run/cmcc-sserverd/pid)" = "$pid"
+    test "$(readlink /proc/$pid/exe)" = /usr/bin/cmcc-sserverd
+    # Sum the first eight counters, omitting the already included guest times.
+    cpu=$(awk '$1=="cpu" {for (i=2; i<=9; i++) n+=$i} /^cpu[0-9]+ / {cpus++} END {if(cpus!=4) exit 1; print n}' /proc/stat)
+    ticks=$(awk '$2=="(cmcc-sserverd)" {print $14+$15}' /proc/$pid/stat)
+    uptime=$(awk '{print $1}' /proc/uptime)
+    fds=$(ls /proc/$pid/fd | wc -l)
+    awk -v index_no="$1" -v pid="$pid" -v uptime="$uptime" -v cpu="$cpu" -v ticks="$ticks" -v fds="$fds" '
+        /^(Pss|RssAnon|VmHWM|Threads):/ { a[$1]=$2; fields++ }
+        END {
+            if (fields != 4) exit 1
+            print "S1-BENCH", index_no, pid, uptime, cpu, ticks, fds, a["Pss:"], a["RssAnon:"], a["VmHWM:"], a["Threads:"]
+        }' /proc/$pid/status /proc/$pid/smaps_rollup
+}
+# Warm the worker, then exclude this sweep from the timing population.
+mixer sweep >/dev/null
+sample 0
+for round in $(seq 1 100); do
+    mixer sweep
+    sample "$round"
+done
+mixer check 0 0
+test -e /run/cmcc-mic-muted
+# No traffic or monitoring loop during the idle window.
+sleep 1
+sample 101
+sleep 600
+sample 102
+mixer check 0 0
+echo 'S1-BENCH idle done'

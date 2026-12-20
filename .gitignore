@@ -31,3 +31,9 @@ hemiao-voice-v1.json
 .DS_Store
 ._*
 __pycache__/
+
+# S1 standalone Rust service (direct Cargo builds)
+/services/cmcc-sserverd/target/
+
+/app/speaker-ui/node_modules/
+/app/speaker-ui/dist/

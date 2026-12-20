@@ -1,0 +1,86 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Added only to an isolated QEMU guest. Never install this script on an S1.
+set -eu
+export PATH=/sbin:/bin
+bb=/bin/busybox
+test "$$" = 1
+$bb mount -t proc proc /proc
+$bb grep -q 'cmcc-s1-virt' /proc/version
+$bb grep -qw 'cmcc_test=install' /proc/cmdline
+$bb mount -t sysfs sysfs /sys
+$bb mount -t devtmpfs devtmpfs /dev
+test "$(cat /proc/1/comm)" = init
+. /s1-layout
+# Start with a disposable data volume, an independent settings file, and a
+# confirmed Recovery request. Include a sentinel in misc beyond the command.
+ubiattach /dev/ubi_ctrl -m 6 -d 0 -O 2048
+/s1-test/ubimkvol /dev/ubi0 -n 0 -N data -m
+mount -t ubifs -o rw,noatime,nosuid,nodev,noexec ubi0:data /run/cmcc-s1-data
+data=/run/cmcc-s1-data
+staged=$data/cmcc-s1-update
+$bb mkdir -p "$staged" "$data/cmcc-settings-v2" /mnt
+echo 'retained-test-setting' >"$data/cmcc-settings-v2/example"
+$bb mv /package.tar.gz "$staged/package.tar.gz"
+sync
+ubiattach /dev/ubi_ctrl -m 5 -d 1 -O 2048
+/s1-test/ubimkvol /dev/ubi1 -n 0 -N rootfs -m
+printf 'boot-recovery' >/run/request
+$bb dd if=/dev/zero bs=1 count=19 >>/run/request 2>/dev/null
+printf 'preserve-this-field' >>/run/request
+nandwrite -q -p /dev/mtd1 /run/request
+printf 'untouched' >/run/marker
+nandwrite -q -p /dev/mtd3 /run/marker
+nandwrite -q -p /dev/mtd4 /run/marker
+ubiupdatevol /dev/ubi1_0 /run/marker
+check_marker() {
+    nanddump --bb=skipbad -q -l 2048 "$1" | $bb head -c 9 >/run/actual
+    $bb cmp /run/marker /run/actual
+}
+# Confirming a different package must leave the old boot, system and request intact.
+echo wrong-confirmation >"$staged/pending"
+if cmcc-upgrade install >/run/rejected 2>&1; then exit 1; fi
+grep -q 'confirmed firmware package changed' /run/rejected || { cat /run/rejected; exit 1; }
+check_marker /dev/mtd4
+$bb head -c 9 /dev/ubi1_0 >/run/actual
+$bb cmp /run/marker /run/actual
+nanddump --bb=skipbad -q -l 2048 /dev/mtd1 | $bb head -c 51 >/run/actual
+$bb cmp /run/request /run/actual
+echo 'S1-OS mismatched confirmation refused before writes'
+cat /s1-test/id >"$staged/pending"
+# Simulate a tool failure between the verified system update and the first
+# boot write. This affects only the disposable guest's initramfs. The device
+# must retain the pending package for a subsequent standalone Recovery run.
+$bb mv /sbin/nandwrite /run/nandwrite
+if cmcc-upgrade install >/run/interrupted 2>&1; then exit 1; fi
+$bb mv /run/nandwrite /sbin/nandwrite
+grep -q 'Updating boot image' /run/interrupted || { cat /run/interrupted; exit 1; }
+grep -q 'nandwrite' /run/interrupted || { cat /run/interrupted; exit 1; }
+test ! -e "$staged/installed"
+test -s "$staged/package.tar.gz"
+$bb cmp /s1-test/id "$staged/pending"
+nanddump --bb=skipbad -q -l 2048 /dev/mtd1 | $bb head -c 51 >/run/actual
+$bb cmp /run/request /run/actual
+check_marker /dev/mtd3
+sync
+umount "$data"
+mount -t ubifs -o rw,noatime,nosuid,nodev,noexec ubi0:data "$data"
+echo 'S1-OS simulated boot write failure retained package, pending ID, and Recovery request'
+cmcc-upgrade install
+sync
+test ! -e "$staged/pending"
+test ! -e "$staged/package.tar.gz"
+test "$(cat "$staged/installed")" = "$(cat /s1-test/version)"
+check_marker /dev/mtd3
+$bb dd if=/dev/zero bs=32 count=1 >/run/cleared 2>/dev/null
+printf 'preserve-this-field' >>/run/cleared
+nanddump --bb=skipbad -q -l 2048 /dev/mtd1 | $bb head -c 51 >/run/actual
+$bb cmp /run/cleared /run/actual
+umount "$data"
+mount -t ubifs -o ro ubi0:data "$data"
+test "$(cat "$data/cmcc-settings-v2/example")" = 'retained-test-setting'
+mount -t ubifs -o ro ubi1:rootfs /mnt
+test "$(cat /mnt/etc/cmcc-release)" = "$(cat /s1-test/version)"
+echo "S1-OS installed $(cat /s1-test/version), boot and system read back, misc cleared, settings retained"
+echo CMCC_S1_OS_OK
+$bb poweroff -f

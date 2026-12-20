@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0-only
 package acoustics
 
-const echoTaps = 128 // 8 ms at 16 kHz, covering the S1's direct echo and early reflections.
+import "math"
+
+const (
+	echoTaps        = 128 // 8 ms at 16 kHz, covering the S1's direct echo and early reflections.
+	echoPreDelayMax = 128 // Up to 8 ms of reference pre-delay alignment.
+)
 
 // PlaybackEcho subtracts the two render references independently from each S1
 // microphone. This keeps the microphones' relative arrival times for direction
@@ -9,11 +14,64 @@ const echoTaps = 128 // 8 ms at 16 kHz, covering the S1's direct echo and early 
 type PlaybackEcho struct {
 	reference  [2][2 * echoTaps]float32
 	weights    [4][2][echoTaps]float32
+	delayBuf   [2][echoPreDelayMax]float32
+	delayPos   int
+	preDelay   int
+	warmTarget int
 	next       int
 	power      float64
 	background float64
 	trained    int
 	speech     bool
+}
+
+// The measured IR and the reference ring must start at exactly the same
+// sample, including when the reference ring reaches its delay limit.
+func echoOffset(delayMs float64) int {
+	return min(echoPreDelayMax-1, max(0, int(math.Round(delayMs*Rate/1000))-12))
+}
+
+// ReferenceOffset is disabled for legacy, implausible or unstable profiles.
+func (r *RoomProfile) ReferenceOffset() int {
+	if r == nil || r.Array == nil || !r.Array.QualityOK || !(r.Array.Coherence >= .70 && r.Array.Coherence <= 1) || !(r.DelayMs > 0 && r.DelayMs*Rate/1000 <= echoPreDelayMax+echoTaps-2) {
+		return 0
+	}
+	n := 0
+	for i, m := range r.Array.Mics {
+		if m.Channel == i && m.Status == "ok" && m.Coherence >= .35 && math.Abs(m.DelayMs-r.DelayMs) <= .5 {
+			n++
+		}
+	}
+	if n < 3 {
+		return 0
+	}
+	return echoOffset(r.DelayMs)
+}
+
+func (e *PlaybackEcho) Configure(room *RoomProfile) {
+	*e = PlaybackEcho{preDelay: room.ReferenceOffset()}
+	if e.preDelay == 0 || room.EarlyIR == nil {
+		return
+	}
+	earlyIR := room.EarlyIR
+	warmed := false
+	for mic := 0; mic < 4; mic++ {
+		if room.Array.Mics[mic].Status != "ok" || len(earlyIR[mic]) != echoTaps {
+			continue
+		}
+		warmed = true
+		for tap := 0; tap < echoTaps; tap++ {
+			// The sweep is mono; share the estimated gain across L/R.
+			v := 0.5 * earlyIR[mic][tap]
+			e.weights[mic][0][tap] = v
+			e.weights[mic][1][tap] = v
+		}
+	}
+	if warmed {
+		e.warmTarget = 12 // 120 ms quick settle instead of 500 ms blind training.
+	} else {
+		e.warmTarget = 0
+	}
 }
 
 // Cancel takes the S1's ten-slot PCM and writes four interleaved residuals.
@@ -32,10 +90,18 @@ func (e *PlaybackEcho) Cancel(input, output []int16) bool {
 		e.next = (e.next - 1) & (echoTaps - 1)
 		for channel := range e.reference {
 			x := float32(row[8+channel])
+			if e.preDelay > 0 {
+				e.delayBuf[channel][e.delayPos] = x
+				readPos := (e.delayPos - e.preDelay + echoPreDelayMax) % echoPreDelayMax
+				x = e.delayBuf[channel][readPos]
+			}
 			old := e.reference[channel][e.next]
 			e.reference[channel][e.next] = x
 			e.reference[channel][e.next+echoTaps] = x
 			e.power += float64(x)*float64(x) - float64(old)*float64(old)
+		}
+		if e.preDelay > 0 {
+			e.delayPos = (e.delayPos + 1) % echoPreDelayMax
 		}
 		left := e.reference[0][e.next : e.next+echoTaps]
 		right := e.reference[1][e.next : e.next+echoTaps]
@@ -65,7 +131,11 @@ func (e *PlaybackEcho) Cancel(input, output []int16) bool {
 	if e.trained == 0 {
 		e.background = ratio
 	}
-	if e.trained < 50 {
+	target := 50
+	if e.warmTarget > 0 {
+		target = e.warmTarget
+	}
+	if e.trained < target {
 		e.trained++
 		e.background += .12 * (ratio - e.background)
 		return false

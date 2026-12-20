@@ -3,6 +3,14 @@
 case "$1" in
 	start|restart)
 		set -e
+		# Boot-time route and softvol initialization must not race a running owner.
+		exec 9>/run/cmcc-s1-mixer.lock
+		flock -n 9
+		initial=170
+		if [ -e /etc/cmcc-s1-rust-mixer ]; then
+			initial=0
+			touch /run/cmcc-mic-muted
+		fi
 		amixer -D hw:CMCCS1 cset name='FRDDR_A SINK SEL' 'OUT 2' >/dev/null
 		amixer -D hw:CMCCS1 cset name='TDMOUT_C SRC SEL' 'IN 0' >/dev/null
 		amixer -D hw:CMCCS1 cset name='TODDR_A SRC SEL' 'IN 4' >/dev/null
@@ -10,7 +18,10 @@ case "$1" in
 		amixer -q -D hw:CMCCS1 cset name='TODDR_B SRC SEL' 'IN 6'
 		# Opening the softvol PCMs creates their ALSA controls.
 		aplay -q -D cmcc_speaker -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero
-		amixer -q -D hw:CMCCS1 cset name='CMCC Media Playback Volume' 170
+		amixer -q -D hw:CMCCS1 cset name='CMCC Media Playback Volume' "$initial"
 		arecord -q -D cmcc_mic -t raw -f S24_LE -c 8 -r 16000 -d 1 /dev/null
+		if [ -e /etc/cmcc-s1-rust-mixer ]; then
+			amixer -q -D hw:CMCCS1 cset name='CMCC Mic Capture Switch' 0
+		fi
 		;;
 esac

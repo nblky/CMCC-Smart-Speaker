@@ -1,0 +1,23 @@
+--- a/drivers/mmc/core/sdio_bus.c
++++ b/drivers/mmc/core/sdio_bus.c
+@@ -411,6 +411,8 @@
+ /*
+  * Register a new SDIO function with the driver model.
+  */
++void cmcc_s1_combo_add(struct sdio_func *func);
++
+ int sdio_add_func(struct sdio_func *func)
+ {
+ 	int ret;
+@@ -421,8 +423,10 @@
+ 	sdio_acpi_set_handle(func);
+ 	device_enable_async_suspend(&func->dev);
+ 	ret = device_add(&func->dev);
+-	if (ret == 0)
++	if (ret == 0) {
+ 		sdio_func_set_present(func);
++		cmcc_s1_combo_add(func);
++	}
+ 
+ 	return ret;
+ }

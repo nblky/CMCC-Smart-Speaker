@@ -680,6 +680,7 @@ const STRINGS = {
     "bt.power": "Bluetooth ein/aus",
     "bt.addr": "Adresse",
     "bt.speaker": "Lautsprecher",
+    "bt.codec": "Audiocodec",
     "bt.paired": "Gekoppelte Handys",
     "bt.pairing": "Kopplungsmodus",
     "bt.note": "Den Kopplungsmodus startest du auch mit der Aktionstaste (3 Sekunden halten). Gekoppelte Handys verbinden sich von selbst; der speaker baut nie selbst eine Verbindung auf. Der Schalter schaltet Bluetooth bis zum nächsten Start aus.",
@@ -3163,6 +3164,7 @@ function checkFirstRun() {
 
 /* ---------- login ---------- */
 
+const speakerOS = document.body.hasAttribute("data-speaker-os");
 let auth = null;                /* the last ?setup answer: done, admin, auth, auth_kind, need_login, logged_in, listen */
 let loginShown = false;         /* only the login form shows, and nothing polls */
 let loginTimer;
@@ -3218,12 +3220,12 @@ function authForm(box, onChange) {
   box.append($('auth-fields').content.cloneNode(true));
   for (const input of box.querySelectorAll('input[type=password]')) addReveal(input);
   const f = (name) => box.querySelector('[data-f="' + name + '"]');
-  const needCurrent = () => authOn() && !auth.logged_in;
+  const needCurrent = () => !speakerOS && authOn() && !auth.logged_in;
   const form = {
     /* what the device holds; whatever was typed is dropped */
     load(scope) {
       f('scope').value = authOn() ? auth.auth : scope;
-      f('kind').value = (authOn() && auth.auth_kind) || 'pin';
+      f('kind').value = (!speakerOS && authOn() && auth.auth_kind) || 'pin';
       for (const n of ['new', 'again', 'cur']) f(n).value = '';
       form.render();
     },
@@ -3249,7 +3251,7 @@ function authForm(box, onChange) {
       if (needCurrent() && form.changed() && !f('cur').value) return t(auth.auth_kind === 'pin' ? 'auth.needCurPin' : 'auth.needCurPassword');
       if (f('scope').value === 'off') return '';
       if (!v) return authOn() && f('kind').value === auth.auth_kind ? '' : t(pin ? 'auth.needPin' : 'auth.needPassword');
-      if (pin && !/^\d{6,64}$/.test(v)) return t('auth.pinRule');
+      if (pin && (!/^\d{6,64}$/.test(v) || (speakerOS && v.length > 12))) return t('auth.pinRule');
       if (!pin && !/^[ -~]{10,128}$/.test(v)) return t('auth.passwordRule');
       return v === f('again').value ? '' : f('again').value ? t('auth.differ') : t('auth.needAgain');
     },
@@ -3303,7 +3305,7 @@ function addReveal(input) {
 async function refreshAuth() {
   await loadAuth();
   if (!auth) return;
-  wzAuth.load('all');
+  wzAuth.load(speakerOS ? 'off' : 'all');
   sysAuth.load('off');
   for (const id of ['auth-state', 'wz-auth-state']) setPill(id, t('scope.' + auth.auth), authOn() ? 'on' : '');
   $('auth-box').hidden = !auth.admin;

@@ -1,0 +1,39 @@
+S1: retain the network queue while lowering the buffering high watermark
+
+--- a/src/output_gstreamer.c
++++ b/src/output_gstreamer.c
+@@ -620,6 +620,24 @@
+ 	upnp_transport_end_output();
+ }
+ 
++/* Keep the full network queue for jitter. Only lower the level needed
++ * to start or resume a buffered stream. Do not bypass controller pause,
++ * opening seek, or the live stream checks in the bus callback. */
++static void cmcc_early_buffer(GstElement *playbin, GstElement *element,
++                              gpointer unused)
++{
++	(void)playbin;
++	(void)unused;
++	GstElementFactory *factory = gst_element_get_factory(element);
++	if (!factory || g_strcmp0(gst_plugin_feature_get_name(GST_PLUGIN_FEATURE(factory)), "queue2"))
++		return;
++	guint64 duration = 0;
++	gboolean enabled = FALSE;
++	g_object_get(element, "max-size-time", &duration, "use-buffering", &enabled, NULL);
++	if (enabled && duration == 5 * GST_SECOND)
++		g_object_set(element, "high-watermark", 0.30, NULL);
++}
++
+ static int output_gstreamer_init(void)
+ {
+ 	GstBus *bus;
+@@ -640,6 +658,9 @@
+ 			  player_element_name);
+ 		return 1;
+ 	}
++
++	if (g_strcmp0(g_getenv("CMCC_DLNA_EARLY_BUFFER"), "1") == 0)
++		g_signal_connect(player_, "element-setup", G_CALLBACK(cmcc_early_buffer), NULL);
+ 
+         /* set buffer size */
+         if (buffer_duration > 0) {

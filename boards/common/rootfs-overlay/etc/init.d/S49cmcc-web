@@ -14,6 +14,11 @@ start_wifi() {
         (umask 077; printf '%s\n' 'ctrl_interface=/run/wpa_supplicant' > "$profile")
     fi
     ip link set wlan0 up || return
+    if [ -f /etc/cmcc-s1-rust-mixer ]; then
+        # RTL8723DS shares 2.4 GHz airtime with A2DP. Reapply on AP exit.
+        iw dev wlan0 set power_save off ||
+            logger -t cmcc-web 'Unable to disable S1 Wi-Fi station power save'
+    fi
     if ! wpa_cli -i wlan0 ping 2>/dev/null | grep -q PONG; then
         # Older firmware saved exactly one station without scan_ssid. Migrate
         # once before the first scan, respecting an explicit setting.

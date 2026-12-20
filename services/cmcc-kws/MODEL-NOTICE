@@ -1,0 +1,13 @@
+CMCC-S1 keyword spotting model
+
+Source: pkufool/icefall-kws-zipformer-zh-en-3M-2025-12-20
+https://www.modelscope.cn/models/pkufool/icefall-kws-zipformer-zh-en-3M-2025-12-20
+Model card revision: afc4a534ef85f2db4f84f05ed78eaac385b3387e
+License: Apache License 2.0 (text in sherpa-onnx-v2.0.4-LICENSE)
+Upstream clarification: https://github.com/k2-fsa/sherpa-onnx/issues/3802#issuecomment-6052663364
+
+The source ONNX graphs were converted to optimized ORT format with ONNX
+Runtime 1.28.2. The token table is unchanged. The local keyword list is
+specific to CMCC-S1. The original graphs and token table are identified
+in model-inputs.sha256. The upstream model files were obtained via the
+sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20 release archive.

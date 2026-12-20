@@ -79,12 +79,22 @@ export GST_REGISTRY_FORK=no
 export CMCC_DLNA_HANDOFF_PCM=cmcc_mix
 : > "$run/renderer.log"
 chown cmccdlna:audio "$run/renderer.log"
+# S1 Speaker OS mixes 480-frame periods at 48 kHz. Negotiate that exact
+# format in playbin so ALSA plug does not keep a second rate-conversion
+# buffer between the sink clock and dmix. Keep hardware pacing enabled.
+if [ "${CMCC_MODEL:-}" = CMCC-S1 ] && [ -e /etc/cmcc-s1-rust-mixer ]; then
+    # Start at 30% of the network queue, retaining the full 5 s capacity.
+    export CMCC_DLNA_EARLY_BUFFER=1
+    set -- '--gstout-audiopipe=audioconvert ! audioresample ! audio/x-raw,format=S16LE,channels=2,rate=48000 ! alsasink device=cmcc_receiver buffer-time=80000 latency-time=10000'
+else
+    set -- --gstout-audiosink=alsasink --gstout-audiodevice="${CMCC_RECEIVER_PCM:-cmcc_speaker}"
+fi
 start-stop-daemon -S -b -m -p "$pidfile" -c cmccdlna:audio -x "$program" \
     -O "$run/renderer.log" -- \
     -I "$interface" -p 49494 -u "9d03a7ad-3775-4614-8781-$mac" -f "$name" \
     --mime-filter 'none,+audio/mpeg,+audio/wav,+audio/x-wav,+audio/flac,+audio/x-flac,+audio/aac,+audio/aacp,+audio/mp4,+audio/x-m4a,+audio/ape,+audio/x-ape,+application/x-ape' \
     --gstout-buffer-duration=5.0 \
-    --gstout-audiosink=alsasink --gstout-audiodevice="${CMCC_RECEIVER_PCM:-cmcc_speaker}" --gstout-initial-volume-db=0 9>&-
+    "$@" --gstout-initial-volume-db=0 9>&-
 
 for attempt in $(seq 1 "$(( ${CMCC_DLNA_START_TIMEOUT:-8} * 5 ))"); do
     if running && grep -q 'Ready for rendering' "$run/renderer.log" 2>/dev/null; then

@@ -27,6 +27,14 @@ config BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP
 	  Requires gcc >= 10 (C++20). Do not enable together with
 	  BR2_PACKAGE_LINUX_VOICE_ASSISTANT.
 
+config BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP_S1_SHERPA
+	bool "CMCC-S1 single-stream sherpa-onnx wake helper"
+	depends on BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP && BR2_aarch64
+	depends on !BR2_PACKAGE_CMCC_FACTORY_WAKE
+	help
+	  Feed the post-AEC signal to /usr/bin/cmcc-kws. The S1 Speaker OS
+	  build installs the ARM64 helper, runtime and quantized wake model.
+
 config BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP_DIAG_LOG
 	bool "diagnostic logging"
 	depends on BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP

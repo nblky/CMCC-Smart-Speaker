@@ -52,3 +52,6 @@ CMCC_PROFILE="$PROFILE"
 VARIANT="$CMCC_MODEL"
 BUILDROOT_VERSION="$CMCC_BUILDROOT_VERSION"
 EOF
+if [ "${CMCC_SPEAKER_OS:-0}" = 1 ]; then
+    sh "$BR2_EXTERNAL_CMCC_SPEAKER_PATH/boards/cmcc-s1/speaker-os/install.sh" "$root"
+fi

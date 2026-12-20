@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Added only to the NAND-free RAM image. Never import or persist board settings.
+set -eu
+[ "${1:-}" = start ] || exit 0
+[ ! -e /run/cmcc-settings-ready ] || exit 1
+umask 077
+mkdir -p /run/cmcc-web
+printf '%s\n' '{"percent":8,"step":1,"mediaMuted":true,"micMuted":true}' >/run/cmcc-web/audio.json
+printf '%s\n' '{"startup":false,"operation":false,"wake":false}' >/run/cmcc-web/sounds.json
+printf '%s\n' usb >/run/cmcc-web/web-listen
+touch /run/cmcc-mic-muted /run/cmcc-ha-wake-chime-off

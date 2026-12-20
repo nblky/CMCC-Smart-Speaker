@@ -1,0 +1,21 @@
+<div class="columns">
+  <section class="panel" v-for="[key,name,port,hint] in links">
+    <label class="row"><h3>{{name}}</h3>
+      <input type="checkbox" role="switch" :checked="data.services[key+'Enabled']" @change="integration(key)">
+    </label>
+    <small>{{hint}}</small>
+    <div class="row">{{data.services.address || '等待联网'}} · {{port}}<b>{{data.services[key]?'监听中':'未监听'}}</b></div>
+  </section>
+  <template v-for="(name,key) in {airplay:'AirPlay',dlna:'DLNA'}">
+    <section class="panel" v-if="data.receivers[key+'Installed']">
+      <label class="row"><h3>{{name}}</h3>
+        <input type="checkbox" role="switch" :checked="data.receivers[key+'.enabled']==='on'" @change="receiver(key+'.enabled',$event.target.checked?'on':'off')">
+      </label>
+      <small>{{({playing:'正在播放',paused:'已暂停',ready:'就绪'})[data.media[key]?.state]||'离线'}}</small>
+      <form @submit.prevent="receiver(key+'.name',data.receivers[key+'.name'])">
+        <label>投放名称<input required v-model.trim="data.receivers[key+'.name']" maxlength="48"></label>
+        <button>保存名称</button>
+      </form>
+    </section>
+  </template>
+</div>

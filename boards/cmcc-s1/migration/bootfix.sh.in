@@ -1,0 +1,63 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Run on the computer, not in the speaker's shell. No Recovery write or reboot.
+set -eu
+action=${1:-check}
+host=${2:-192.168.78.1}
+case "$action" in check|apply) ;; *) echo "Usage: sh $0 [check|apply] [speaker-ip]" >&2; exit 2 ;; esac
+case "$host" in *[!a-zA-Z0-9._:-]*) echo 'Invalid speaker address' >&2; exit 2 ;; esac
+[ "$#" -le 2 ] || exit 2
+remote=$(cat <<'DEVICE'
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+fail() { echo "$*" >&2; exit 1; }
+digest() { sha256sum "$1" | awk '{print $1}'; }
+tool=/usr/sbin/cmcc-s1-migrate
+backup=$tool.pre-bootfix
+original=d80bb115d912d6cba074dd94aba07d6fed30af01adac7ac5617d263dba8dec0e
+fixed=@TOOL_SHA256@
+[ "$(cat /etc/cmcc-release)" = 2026.12.2-dev-migration ] || fail 'Wrong migration version'
+[ -f "$tool" ] && [ ! -L "$tool" ] || fail 'Missing migration tool'
+[ "$(digest /usr/share/cmcc-s1/migration/recovery.img)" = ad0cee2f96da9f6a65ee490a07ea4232c02b7f511c3623b5bcb97bf835df7c60 ] || fail 'Recovery image mismatch'
+old=$(digest "$tool")
+[ "$old" = "$original" ] || [ "$old" = "$fixed" ] || fail 'Unexpected migration tool'
+work=$(mktemp -d /tmp/cmcc-s1-bootfix.XXXXXX)
+staged=
+trap 'rm -rf "$work"; if [ -n "$staged" ]; then rm -f "$staged"; fi' EXIT
+base64 -d | gzip -dc > "$work/checker"
+[ "$(digest "$work/checker")" = "$fixed" ] || fail 'Incomplete SSH transfer'
+chmod 700 "$work/checker"
+state=$("$work/checker" check)
+echo "$state"
+[ "$action" = apply ] || exit 0
+if [ "$old" = "$fixed" ]; then echo 'Already repaired'; exit 0; fi
+[ "$state" = pending ] || fail 'Expected a pending Recovery migration'
+# The checker uses this same lock. Acquire it only after the read-only check.
+exec 9>>/run/cmcc-s1-migration.lock
+flock -n 9 || fail 'Recovery operation busy'
+[ ! -e /run/cmcc-s1-rebooting ] || fail 'Reboot pending'
+[ "$(digest "$tool")" = "$original" ] || fail 'Migration tool changed'
+grep -q '^ubi0:rootfs / ubifs rw,' /proc/mounts || fail 'System volume is read-only'
+free=$(df -Pk /usr/sbin | awk 'NR==2 {print $4}')
+bytes=$(wc -c < "$work/checker")
+needed=$(( (bytes + 1023) / 1024 ))
+[ "${free:-0}" -ge "$needed" ] || fail "Need $needed KiB free on system for the tool replacement"
+staged=$(mktemp /usr/sbin/.cmcc-s1-bootfix.XXXXXX)
+cp "$work/checker" "$staged"
+chmod 755 "$staged"
+[ "$(digest "$staged")" = "$fixed" ] || fail 'Staged tool mismatch'
+if [ ! -e "$backup" ]; then ln "$tool" "$backup"; fi
+[ ! -L "$backup" ] && [ "$(digest "$backup")" = "$original" ] || fail 'Backup mismatch'
+sync
+mv -f "$staged" "$tool"
+staged=
+sync
+[ "$(digest "$tool")" = "$fixed" ] || fail 'Installed tool mismatch'
+echo 'Migration tool repaired. Recovery unchanged. Refresh the System page.'
+DEVICE
+)
+ssh -T "root@$host" "action=$action
+$remote" <<'PAYLOAD'
+@TOOL_DATA@
+PAYLOAD

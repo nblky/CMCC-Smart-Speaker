@@ -1,0 +1,29 @@
+<div v-if="info" class="columns">
+  <section class="panel">
+    <h3>本地唤醒</h3>
+    <div class="row">引擎<b>{{info.wakeEngine?.name || '未上报'}} {{info.wakeEngine?.version}}</b></div>
+    <div class="row" v-if="info.wakeEngine?.model">模型<b>{{info.wakeEngine.model}}</b></div>
+    <div class="row">当前唤醒词<b>{{info.wakeWord || '未配置'}}</b></div>
+    <div class="row" v-if="detector">主路命中<b>{{detector.hits}} 次</b></div>
+    <small v-if="detector">已确认 {{detector.confirmedFrames}} 帧 · 发送错误 {{detector.sendErrors}} 次</small>
+    <small v-else>{{muted?'麦克风已关闭，暂停检测':info.wakeAvailable?'暂无检测数据':'未找到唤醒程序'}}</small>
+  </section>
+  <section class="panel">
+    <h3>四麦阵列</h3>
+    <div class="row">阵列状态<b>{{info.arrayReady?'已就绪':'未就绪'}}</b></div>
+    <div class="row">回声消除<b>{{info.echoCancellation?'工作中':'暂无活动'}}</b></div>
+    <div class="row" v-if="info.direction!=null">声源方向<b>{{Math.round(info.direction)}}°</b></div>
+    <div v-for="(level,i) in info.microphoneDbfs" class="slide">
+      <small>麦克风 {{i+1}}</small><meter min="-96" max="0" :value="level"></meter><small>{{Math.round(level)}} dBFS</small>
+    </div>
+    <details><summary>校准与方位测量</summary>
+      <small>{{info.profile?'已有房间校准记录':'尚未校准房间'}} · {{info.orientationReady?'方位已校准':'方位待校准'}}</small>
+      <button :disabled="locked || muted || !info.arrayReady" @click="calibrate(true)">房间校准</button>
+      <small>靠近所选拾音孔，点击测量后说话两秒。</small>
+      <div class="bar"><select v-model="position" aria-label="拾音孔位置">
+        <option v-for="(side,i) in ['上方 · 静音键','右侧 · 音量加','下方 · 播放键','左侧 · 音量减']" :value="i">{{side}}</option>
+      </select><button :disabled="locked || muted || !info.arrayReady" @click="calibrate(false)">测量方位</button></div>
+    </details>
+  </section>
+</div>
+<p v-else-if="!info" class="byline">暂时无法读取唤醒详情</p>

@@ -7,6 +7,9 @@ CMCC_WEB_GOMOD = cmcc-speaker/webui
 CMCC_WEB_DEPENDENCIES = alsa-lib
 CMCC_WEB_GO_ENV = CGO_ENABLED=0
 CMCC_WEB_LDFLAGS = -s -w
+ifeq ($(BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP_S1_SHERPA),y)
+CMCC_WEB_TAGS += s1services
+endif
 
 define CMCC_WEB_VENDOR_MODULES
 	cd $(@D) && $(HOST_GO_COMMON_ENV) GOFLAGS= GOPROXY=https://proxy.golang.org \

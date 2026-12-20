@@ -1,0 +1,64 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/protocol/proto_ids.h
+@@ -6,7 +6,7 @@
+ namespace lva::proto {
+ 
+ // ESPHome wire compatibility, independent of the board's firmware version.
+-inline constexpr char kEspHomeVersion[] = "2026.12.0b3";
++inline constexpr char kEspHomeVersion[] = "2026.12.1";
+ inline constexpr std::uint32_t kApiVersionMajor = 1;
+ inline constexpr std::uint32_t kApiVersionMinor = 20;
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/AudioCapture.cpp
+@@ -88,9 +88,11 @@
+ 
+ AudioCapture::AudioCapture(const Options& opts, PcmRingBuffer& ring)
+     : opts_(opts), ring_(ring) {
++#ifndef CMCC_S1_SHERPA
+     if (opts_.reference_activity && !opts_.afe) {
+         for (auto& ring : wake_beams_) ring = std::make_unique<PcmRingBuffer>(4096);
+     }
++#endif
+ }
+ 
+ void AudioCapture::AddTap(PcmRingBuffer& ring) {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -27,7 +27,12 @@
+ constexpr const char* kTag = "ww_engine";
+ constexpr std::size_t kPopSamples = 1024;
+ constexpr std::chrono::milliseconds kIdleSleep{10};
++#ifdef CMCC_S1_SHERPA
++// Preserve the HA word ID. Use a single post-AEC stream, never five ONNX sessions.
++constexpr char kFactoryProgram[] = "/usr/bin/cmcc-kws";
++#else
+ constexpr char kFactoryProgram[] = "/opt/cmcc-factory-wake/run";
++#endif
+ 
+ // The factory detector is ARM32. Keep PCM off the capture thread and
+ // drop stale data if the subprocess falls behind real time.
+@@ -62,7 +67,12 @@
+             return;
+         }
+         fd_ = sockets[0];
++        // Allow for ONNX model startup and periodic decoder bursts. Send stays nonblocking.
++#ifdef CMCC_S1_SHERPA
++        const int buffer_bytes = 65536;
++#else
+         const int buffer_bytes = 8192;
++#endif
+         setsockopt(fd_, SOL_SOCKET, SO_SNDBUF, &buffer_bytes, sizeof(buffer_bytes));
+     }
+ 
+@@ -263,8 +273,8 @@
+     std::chrono::steady_clock::time_point primary_detection{};
+     auto dispatch = [&](int beam) {
+         if (!FactoryModelActive()) return;
+-        if (beam < 0) LVA_LOGI(kTag, "factory wake detected: %s", kFactoryModelId);
+-        else LVA_LOGI(kTag, "factory wake detected: %s beam=%d", kFactoryModelId, beam * 90);
++        if (beam < 0) LVA_LOGI(kTag, "local wake detected: %s", kFactoryModelId);
++        else LVA_LOGI(kTag, "local wake detected: %s beam=%d", kFactoryModelId, beam * 90);
+         total_detections_.fetch_add(1, std::memory_order_relaxed);
+         if (on_beam_detected_) {
+             on_beam_detected_(beam);

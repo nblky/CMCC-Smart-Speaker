@@ -1,0 +1,97 @@
+blueprint:
+  name: CMCC-S1 家庭成员与语音卫星绑定
+  description: >-
+    通过 HA 内置 ESPHome 集成接收「当前说话人」。只匹配同一设备的语音卫星，
+    在 HA 内发送 cmcc_voice_member_recognized 事件。仅用于个性化，不用于身份授权。
+  domain: automation
+  input:
+    sensors:
+      name: 当前说话人
+      description: 每台 S1 选择一个「当前说话人」传感器。请确保各台的成员编号含义相同。
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - integration: esphome
+              domain: sensor
+    routes:
+      name: 语音卫星与播放器
+      description: 每台 S1 选一个 ESPHome 语音卫星。播放器可选，请按实际播放位置指定。
+      selector:
+        object:
+          multiple: true
+          label_field: satellite
+          fields:
+            satellite:
+              label: 语音卫星
+              required: true
+              selector:
+                entity:
+                  filter:
+                    - integration: esphome
+                      domain: assist_satellite
+            player:
+              label: Music Assistant 播放器
+              required: false
+              selector:
+                entity:
+                  filter:
+                    - integration: music_assistant
+                      domain: media_player
+    people:
+      name: 家庭成员
+      description: 每个已录入的编号只绑定一个 HA 人员实体。未绑定的编号不会产生事件。
+      selector:
+        object:
+          multiple: true
+          label_field: member
+          description_field: person
+          fields:
+            member:
+              label: 声纹成员
+              required: true
+              selector:
+                select:
+                  options: [成员1, 成员2, 成员3, 成员4, 成员5, 成员6, 成员7, 成员8]
+            person:
+              label: HA 人员
+              required: true
+              selector:
+                entity:
+                  filter:
+                    - domain: person
+
+mode: parallel
+triggers:
+  - trigger: state
+    entity_id: !input sensors
+    from: "未知"
+    to: [成员1, 成员2, 成员3, 成员4, 成员5, 成员6, 成员7, 成员8]
+
+variables:
+  routes: !input routes
+  people: !input people
+  source_device: "{{ device_id(trigger.entity_id) }}"
+  matched_routes: >-
+    {{ routes | selectattr('satellite', 'in', device_entities(source_device)) | list
+       if source_device else [] }}
+  matched_people: >-
+    {{ people | selectattr('member', 'eq', trigger.to_state.state) | list }}
+
+conditions:
+  - condition: template
+    value_template: >-
+      {{ matched_routes | count == 1 and matched_people | count == 1
+         and matched_routes[0].satellite.startswith('assist_satellite.')
+         and has_value(matched_routes[0].satellite)
+         and matched_people[0].person in (states.person | map(attribute='entity_id') | list) }}
+
+actions:
+  - event: cmcc_voice_member_recognized
+    event_data:
+      device_id: "{{ source_device }}"
+      satellite_id: "{{ matched_routes[0].satellite }}"
+      speaker_entity_id: "{{ trigger.entity_id }}"
+      member: "{{ trigger.to_state.state }}"
+      person_entity_id: "{{ matched_people[0].person }}"
+      player_entity_id: "{{ matched_routes[0].get('player', '') }}"

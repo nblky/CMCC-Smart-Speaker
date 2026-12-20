@@ -2,6 +2,10 @@
 
 为 CMCC-S1、CMCC-SL1 和 CMCC-MINI S1I 构建 Linux 智能音箱固件。三款设备共用 Web 管理页、无线配网、蓝牙音频、AirPlay 和 DLNA。构建时用 `BOARD` 选择型号，设备树、声卡、灯光和升级流程随板型切换。
 
+**`dev-rust` 分支**提供 [CMCC Speaker OS · S1 开发镜像](boards/cmcc-s1/speaker-os/README.md)。运行 `make BOARD=cmcc-s1 speaker-os-upgrade` 构建 Linux 7.3.10、[Rust 板控与原生 ALSA 混音器](services/cmcc-sserverd/README.md)、Go 内嵌管理页、ESPHome 2026.12.1 语音卫星和 [sherpa-onnx 本地唤醒](services/cmcc-kws/README.md)。第十六版已在一台 S1 上[从 RAM 静音启动并返回原系统](docs/s1-rust/trial-20261220.md)。下文普通 `firmware`、`release` 和其他型号沿用原有构建入口。
+
+重构范围、业务流程和交接步骤见 [S1 工程手册](docs/s1-rust/README.md)。前端对接可查阅[接口设计](docs/s1-rust/interfaces.md)和[已实现的 OpenAPI 契约](docs/s1-rust/openapi.json)。
+
 ## 选择设备
 
 | 型号与板级指南 | `BOARD` | 处理器 | 麦克风与灯光 | 本地唤醒词 | USB 管理页 |
@@ -22,7 +26,7 @@
 
 手机也可在 Home Assistant App 的「设置 → 设备与服务」选择附近的 Improv via BLE 设备提交 Wi-Fi 信息。三款设备均提供蓝牙配网。S1 和 SL1 默认还可接入 ESPHome 语音卫星与 Music Assistant 的 Sendspin 播放器。CMCC-MINI S1I 默认固件提供本地唤醒，ESPHome 语音和 Sendspin 仍处于实验阶段。[Home Assistant 接入与联调](docs/home-assistant.md)
 
-正常系统的 Micro-USB 网口默认使用 CDC NCM，电脑自动获取地址。局域网内默认可用音箱的 Wi-Fi IP 修改设置。在 `#security` 可设置登录验证和访问范围，或为 Dropbear SSH 配置公钥。
+正常系统的 Micro-USB 网口默认使用 CDC NCM，电脑自动获取地址。CMCC Speaker OS 在 `s1rust.18` 恢复 Go 管理页。Wi-Fi 默认免密，可在「安全 → 网页登录」设置 6–12 位数字 PIN。USB 直连始终免 PIN。局域网内能访问管理页的人在免密状态下可以更改配置和安装升级包，请仅在可信网络使用。配网热点开关在「Wi-Fi」，SSH 公钥管理在「安全」。普通固件沿用原有管理策略。
 
 ## 播放与声音
 

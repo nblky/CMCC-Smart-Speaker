@@ -8,10 +8,10 @@ require (
 	github.com/hirochachacha/go-smb2 v1.1.0
 	github.com/vmware/go-nfs-client v0.0.0-20190605212624-d43b92724c1b
 	golang.org/x/crypto v0.32.0
+	golang.org/x/sys v0.29.0
 )
 
 require (
 	github.com/geoffgarside/ber v1.1.0 // indirect
 	github.com/rasky/go-xdr v0.0.0-20170124162913-1a41d1a06c93 // indirect
-	golang.org/x/sys v0.29.0 // indirect
 )

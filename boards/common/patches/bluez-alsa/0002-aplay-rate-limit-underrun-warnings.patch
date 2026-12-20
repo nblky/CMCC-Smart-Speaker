@@ -1,0 +1,44 @@
+Subject: [PATCH] aplay: report playback underruns in release builds
+
+Rate limit per worker using a monotonic clock only on EPIPE.
+Do not retry writes against a failed prepare.
+
+--- a/utils/aplay/aplay.c
++++ b/utils/aplay/aplay.c
+@@ -28,6 +28,7 @@
+ #include <syslog.h>
+ #include <sys/eventfd.h>
+ #include <sys/param.h>
++#include <time.h>
+ #include <unistd.h>
+ 
+ #include <alsa/asoundlib.h>
+@@ -608,6 +609,7 @@
+ 	size_t pause_retry_pcm_samples = pcm_1s_samples;
+ 	size_t pause_retries = 0;
+ 
++	time_t underrun_log_after = 0;
+ 	int timeout = -1;
+ 
+ 	debug("Starting IO loop");
+@@ -806,10 +808,17 @@
+ 			switch (-frames) {
+ 			case EINTR:
+ 				goto retry_alsa_write;
+-			case EPIPE:
+-				debug("ALSA playback PCM underrun");
+-				snd_pcm_prepare(w->snd_pcm);
++			case EPIPE: {
++				struct timespec now;
++				if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
++						now.tv_sec >= underrun_log_after) {
++					warn("ALSA playback PCM underrun");
++					underrun_log_after = now.tv_sec + 5;
++				}
++				if (snd_pcm_prepare(w->snd_pcm) < 0)
++					goto close_alsa;
+ 				goto retry_alsa_write;
++			}
+ 			default:
+ 				error("ALSA playback PCM write error: %s", snd_strerror(frames));
+ 				goto close_alsa;

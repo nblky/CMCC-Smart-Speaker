@@ -1,0 +1,18 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Never run the Recovery installer. This guest sees only RAM copies of the files.
+set -eu
+bb=/bin/busybox
+$bb mount -t proc proc /proc
+$bb mount -t devtmpfs devtmpfs /dev
+$bb grep -q cmcc-s1-virt /proc/version
+$bb grep -qw cmcc_test=recovery /proc/cmdline
+/sbin/cmcc-upgrade verify /package.tar.gz
+# A truncated archive must fail closed even after a valid manifest and system.
+size=$($bb wc -c </package.tar.gz)
+$bb dd if=/dev/null of=/package.tar.gz bs=1 count=0 seek=$((size - 1024))
+test "$($bb wc -c </package.tar.gz)" = "$((size - 1024))"
+if /sbin/cmcc-upgrade verify /package.tar.gz; then exit 1; fi
+echo 'S1-OS ARM64 Recovery accepted the release and rejected a truncated copy'
+echo CMCC_S1_OS_OK
+$bb poweroff -f

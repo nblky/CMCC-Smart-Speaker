@@ -1,0 +1,21 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+@@ -223,12 +223,18 @@
+     wakeword_engine->SetDetectionCallback([dispatch](const std::string& id, float prob) {
+         dispatch(id, prob, -1);
+     });
++#ifdef CMCC_S1_SHERPA
++    // The single post-AEC helper also reports to the primary detector slot.
++    // Supply capture counters without enabling beam dispatch or more models.
++    wakeword_engine->SetArrayWake(*audio_capture, {});
++#else
+     if (audio_capture->WakeBeam(0)) {
+         satellite->SetSpeechBeamHandler([this](int beam) { audio_capture->SelectSpeechBeam(beam); });
+         wakeword_engine->SetArrayWake(*audio_capture, [dispatch](int beam) {
+             dispatch(lva::audio::WakeWordEngine::kFactoryModelId, 1.0f, beam);
+         });
+     }
++#endif
+ 
+     linear_wakeword_engine->SetDetectionCallback([this](const std::string& model_id, float prob) {
+         const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(

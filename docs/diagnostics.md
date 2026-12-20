@@ -14,6 +14,53 @@ ssh root@192.168.78.1 cmcc-diagnostics export > cmcc-diagnostics.txt
 
 报告含机型、版本、时间、运行时长、分区、内存、负载、声卡、内核消息和服务错误计数。S1 另读取复位原因和可用的 pstore。未校时时 UTC 可能不准。服务日志只统计末尾 64 KiB 中的错误关键词，不收集原文、录音、配置或密钥；内核日志会过滤常见凭据和地址，**公开分享前仍需人工复核**。若某服务异常，先在本机检查其 RAM 日志，不要上传整个设置目录。
 
+## S1 音量与语音事件
+
+从 `s1rust.8` 起，在遥控器或语音页点**查看记录**，可以看到最近一次调档的来源、按键时长、前后音量与写入结果。当前页面按浏览器时区展示，点**更新记录**获取新快照。免登录配置需通过 USB 连接。设备时钟尚未同步时先看事件顺序。重启 Rust 或系统都会清空记录。
+
+需要留存时，尽快通过网页**下载诊断报告**。从 `s1rust.7` 起由 [Rust 混音器](../services/cmcc-sserverd/src/audio/policy/history.rs)在 RAM 保留最近 32 条记录，[Go 网关](../app/webui/s1_audio_trace.go)读取并格式化。普通开发版的历史仍由 Go 保管。重启持有历史的进程或断电会清空记录。单独运行 `cmcc-diagnostics export` 或点击「保存现场」无法取得实时记录。旧固件可能没有此段。
+
+在开发机的项目根目录运行[离线提取工具](../boards/cmcc-s1/speaker-os/test/audio_events.py)。它只输出允许的时间、来源、语音阶段、按键时长、音量、播放命令、接收器类型和结果。报告其他内容保留在本机。
+
+```sh
+python3 boards/cmcc-s1/speaker-os/test/audio_events.py /path/to/cmcc-diagnostics.txt
+```
+
+`key-115` 是音量加，`key-114` 是音量减。`heldMs` 表示被接收的接触时长。按键记录也可能来自 ADC 干扰。`sserverd` 表示经 Rust 接口提交。从 `s1rust.9` 起，`esphome` 和 `sendspin` 分别表示 C++ 卫星收到这两个协议的媒体命令，`tr-volume` 为本地音量工具。网关会核实卫星进程，无法从记录辨认具体 HA 用户。第八版及之前的卫星可能共用 `tr-volume` 入口。
+
+`voice` 阶段只提供时间线。同值绝对命令会被去重，边界处的有效按键仍记录。`result=failed` 表示 Rust 未确认该次媒体写入，前后值是原提交值。若写入后才发生读回错误，需另查实际控件。`unavailable` 表示未取得历史。未完成的手势、进程离线时的请求和部分语音阶段可能缺失。判断原因需要同时对照输入、HA 和播放端记录。
+
+### S1 投播排查
+
+从 `s1rust.21` 起，`local-voice` 表示本地口令调档。从 [`s1rust.22`](s1-rust/voice-22.md) 起，实时报告在混音器历史后追加 Go 网关最近 32 条播放与口令回退记录。两组分别按写入顺序输出，需对照 UTC 时间。音量事件 API 仍只读第一组。
+
+- `transport=local-voice result=unmatched` 表示未匹配完整口令，`timeout` 表示识别等待超时。之后可检查 HA 是否接到语音请求。
+- `boundary` 表示已检测到候选，但与整句的起点、终点或时长不符。`multiple` 表示一轮有多个候选。这两种情况都没有下发本地控制。
+- 从 `s1rust.27` 起，播放中再次要求继续会记录 `already-playing`，已暂停时再次要求暂停会记录 `already-paused`。两者都不重复发送命令。之前这两种情况会和缺少可用音源一样记录为 `no-source`。
+- `transport=key-164 source=dlna command=P result=sent` 表示按键请求暂停 DLNA，调用已返回成功。还需对照接收器的播放状态。其他入口包括 `web`、`esphome`、`local-voice`。P、R、S、A、N、M 分别表示暂停、继续、停止、上一首、下一首、恢复音乐。
+- `[Wi-Fi, current dmesg tail]` 只统计本次内核日志末尾可见的 H2C 等待恢复、发送失败和主动断开相关字样。音频服务的 `*_lines` 按含特定关键词的错误或警告行统计，一行可以命中多类。核对实际采集故障时同时看 `/api/voice` 的 `wakeMeter.capture.xruns`、丢帧和处理错误计数。
+
+## S1 蓝牙断续播放
+
+从 [s1rust.26](s1-rust/voice-26.md) 起，对照同一开机期间、同一连接播放前后的两份实时报告。先记下手机当前协商的编码、采样率和卡顿时间。切歌、暂停、重新连接也可能改变计数。
+
+| 计数 | 含义 |
+| --- | --- |
+| `missing_rtp_packets_lines`、`bt_poll_and_read_error_lines` | RTP 序号不连续或蓝牙读取异常。单凭序号无法定位无线故障 |
+| `aac_buffer_fill_error_lines`、`aac_decode_frame_error_lines` | AAC 输入或解码错误 |
+| `pcm_fifo_retry_recovered_lines` | 音频管道暂时写满，等待后写完 |
+| `pcm_overrun_lines` | 解码输出因管道写满丢弃数据 |
+| `bluealsa_source_pcm_read_error_lines` | 播放进程读取管道失败 |
+| `alsa_playback_pcm_underrun_lines`、`alsa_playback_pcm_write_error_lines` | 播放缓冲耗尽或写入失败 |
+
+重试恢复和播放缓冲耗尽的警告按工作线程限频，约五秒最多一条。以上统计只包含日志尾部可见的行数，不能换算成卡顿次数或持续时间。零值字段省略。
+
+出现播放欠载时，先对照接收、解码和写满丢帧计数是否同步增加。若只有欠载增加，按重新起播和已持续播放两个阶段分别记录。音频队列偶尔为空时，ALSA 仍可能有余量。对于双声道 16 位 44.1 kHz 音频，管道可读字节数除以 176.4 即队列中已有的音频毫秒数。总容量只能给出上限。
+
+[s1rust.28](s1-rust/voice-28.md) 关闭 Wi-Fi 客户端省电并在蓝牙起播及欠载恢复时预缓冲。可通过 `iw dev wlan0 get power_save` 只读确认。[s1rust.29](s1-rust/voice-29.md) 针对 AAC 44.1 kHz 双声道 16 位增加队列容量和目标时长。现场诊断工具仅在授权的临时测试中运行，不常驻固件。
+
+[s1rust.30](s1-rust/voice-30.md) 对所有 A2DP 接收编码使用相同的缓冲策略。查看 `/run/cmcc-bt/aplay.log` 中的 `S1 playout start` 或 `S1 playout recover`。其中 `rate` 是解码后每秒字节数，`capacity` 是管道实际容量字节数，`gap_ms` 是近期观察到的 PCM 到达间隔峰值。重新打开播放设备时会清空峰值。`target_ms` 是目标储备时长，`waited_ms` 是此次实际等待时间。已有积压或发送停滞都可能让等待提前结束。
+
 ## 保存位置
 
 | 机型 | 主要原始分区容量（MiB） | 运行时持久设置源目录 |

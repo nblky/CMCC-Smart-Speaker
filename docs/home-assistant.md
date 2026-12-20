@@ -1,5 +1,17 @@
 # Home Assistant 与 Music Assistant
 
+## CMCC Speaker OS · S1 开发版
+
+[独立系统构建](../boards/cmcc-s1/speaker-os/README.md)在 `/remote/` 提供音箱遥控器，原有语音设置位于 `/sl1#voice`。`linux-voice-assistant-cpp` 继续提供 HA 卫星、音频和 Sendspin。`cmcc-sserverd` 只监听本机 Unix socket，不再单独向 HA 注册设备。从 `s1rust.9` 起，卫星直接发送[媒体数据报](s1-rust/interfaces.md#卫星媒体命令)。Go 核实进程，Rust 独占 ALSA 写入。Go 收到确认后提交状态，`CMCC_VOLUME_STATE` 只回报结果。最近的音量记录按 `esphome`、`sendspin` 和 `tr-volume` 区分协议与本地工具，详见[诊断说明](diagnostics.md#s1-音量与语音事件)。
+
+该构建使用 ESPHome 2026.12.1 两份正式版 proto 生成消息，Native API 1.20。构建时把与 C++ 数学函数重名的描述符选项 `log` 局部改名为 `esphome_log`，保留 1039 编号。自动检查还原该名称后逐字比对 proto 并校验 57 个使用中的消息编号。没有宣称实现所有 ESPHome 设备类型。
+
+从 `s1rust.10` 起，S1 开发版使用 Protobuf Lite，语音处理只走 HA Assist。原有 36 个实体的键保持不变。`speech_processing`（键 10）仅提供 `Home Assistant`，`speech_rate`（键 11）回报无可用状态。旧版选择 `3R Speaker` 或设置本地语速的命令不生效。历史偏好保留，不会触发下载英文识别模型。请在 HA 流水线里配置语音识别和合成服务。
+
+第九版已在[隔离环境](s1-rust/flows.md#异常调档回放)通过 ESPHome 和 Sendspin 的媒体控制联调。两种协议都验证了音量、静音恢复、板端拒绝写入和本地操作后的状态同步。Sendspin 静音时保留上次非零音量，判断静音应读取 `muted` 标志。实机的 HA 发现、原有卫星实体继承、Music Assistant 播放器映射和真实播放仍待验证。
+
+唤醒使用单路 AEC 后的 sherpa-onnx，HA 保留 `hemiaohemiao` 和“和苗和苗”。实测 [隔离回放](../services/cmcc-kws/README.md)覆盖 36 个实体、助理会话、播报打断、异常重启和 `wake_word_id`。真实 HA 的设备注册、同名实体继承、播放中的召回和声学表现需要上板确认。HA 流水线可以选择 RK3588S 上的 Qwen3-ASR 进行转写，对话代理和 TTS 由 HA 另选。
+
 ## 连接音箱
 
 1. 在手机上用 Improv via BLE 或热点完成[无线配网](../README.md)。手机与音箱连入同一局域网后，打开音箱管理页的 `#home`。
@@ -8,9 +20,56 @@
 
 CMCC-MINI S1I 的默认配置提供 Improv via BLE 配网和本地「小度小度」唤醒。MIPS32 下的 ESPHome 与 Sendspin 只做过单独的内存版握手实验。[CMCC-MINI S1I 验证记录](../boards/mini-s1/README.md)
 
+## S1 的音量控制和状态回报
+
+`2026.12.2-dev` 由 `linux-voice-assistant-cpp` 实现 ESPHome Native API、语音卫星和 Sendspin。HA 媒体播放器设置音量时，C++ 通过 `tr-volume set` 把百分比送到 `/run/cmcc-media-volume.sock`。`tr-volume` 是 `cmcc-web` 的命令行入口。板上的 [cmcc-web](../app/webui/speaker_audio.go) 还负责网页、[按键](../app/webui/speaker_keys.go)、混音器和音量保存。
+
+板端通过 `/tmp/lva-control.sock` 发送 `CMCC_VOLUME_STATE`。C++ 用它更新播放器状态并通知订阅端。回报一个音量值不会让板端再加一档。语音播报前后的音乐压低和恢复只调整播放流增益。
+
+`dev-rust` 的 [cmcc-sserverd](../services/cmcc-sserverd/README.md) 当前是可选的本地 API 客户端，默认固件没有安装。后续迁移时，Rust 接管板端控制，ESPHome 继续由 C++ 对接 HA。切换时只保留一个写混音器的服务，保留百分比命令和状态回报的方向。
+
+### 排查异常调档
+
+普通 Go 开发版的 S1 管理页下载实时诊断报告时，`[S1 audio events, UTC]` 列出内存中的最近 32 条事件。`key-115` 和 `key-114` 分别表示按键处理程序接受了加、减音量，`held_ms` 是本次被选中的接触时长。达到边界仍记录按键。`tr-volume` 根据本地套接字路径标记，可来自 ESPHome 或 Sendspin，不能据此认定具体客户端。`voice=` 来自现有的语音状态采样。记录随 `cmcc-web` 重启清空，不写入保存的诊断快照。
+
+## S1 语音卫星与家庭成员绑定
+
+S1 通过 Linux 上的 ESPHome Native API 接入 HA。启用 ESPHome 后，先在 HA 的同一台 S1 设备下确认能看到语音助手卫星 `assist_satellite.*` 和「当前说话人」传感器。卫星表示接收指令的音箱，`person.*` 表示说话的人，Music Assistant 的 `media_player.*` 指定音乐输出位置。三者可以分别配置。
+
+### 安装与核对
+
+1. 把 [cmcc-voice-member.yaml](../tools/home-assistant/cmcc-voice-member.yaml) 复制到 HA 配置目录下的 `blueprints/automation/cmcc/`，重载自动化，在「设置 → 自动化与场景 → 蓝图」中用「CMCC-S1 家庭成员与语音卫星绑定」创建自动化。无需自定义集成，也无需允许 ESPHome 设备在 HA 上执行动作。
+2. 添加各台音箱的「当前说话人」传感器。每台音箱选一个语音卫星，可另选 MA 播放器。蓝图按 HA 设备 ID 核对传感器与卫星，选择顺序和房间名称不影响配对。播放器由你指定，可与卫星分属不同设备。
+3. 将已录入的编号绑定到 HA 人员，例如「成员1」绑定 `person.dad`。共用这份配置的音箱应使用相同的成员编号。若不同音箱的「成员1」代表不同的人，请分别创建自动化。
+4. 在「开发者工具 → 事件」监听 `cmcc_voice_member_recognized`，分别唤醒客厅和卧室音箱。确认同一个人的 `person_entity_id` 一致，`satellite_id` 和可选的 `player_entity_id` 随音箱变化。事件还包含 `device_id`、`speaker_entity_id` 和 `member`。没有指定播放器时 `player_entity_id` 为空字符串。
+
+蓝图只在「未知」变为已绑定成员时发出事件。卫星离线、同一设备选了多个卫星、编号未绑定或重复绑定时跳过。这个事件用于个性化偏好，不能单独作为播放命令或授权依据。蓝图不处理声纹音频，不改变下文实验固件的本地模板存储方式。
+
+### 检查本次指令的来源
+
+在 HA 新建一条独立的自动化，切换到 YAML 编辑器并粘贴以下内容。用 HA 本地对话代理分别向两台 S1 说「检查音箱绑定」，把回复中的实体 ID 与上一步识别事件中的 `satellite_id` 对照。请通过语音触发，手动运行自动化没有语音来源。
+
+```yaml
+alias: 检查音箱绑定
+mode: parallel
+triggers:
+  - trigger: conversation
+    command: 检查音箱绑定
+actions:
+  - set_conversation_response: >-
+      {% set sat = trigger.satellite_id | default('', true) %}
+      {% if sat %}
+        {{ area_name(sat) or '未分配区域' }}，语音卫星 {{ sat }}。
+      {% else %}
+        本次指令没有语音卫星。
+      {% endif %}
+```
+
+`trigger.satellite_id` 标识语句来自哪台卫星。说话人事件尚未携带可与 Assist 指令核对的本轮会话编号，同一台设备连续唤醒时不能仅凭最近一次事件决定个人歌单。身份未确认时应保留普通语音控制，使用公共偏好。
+
 ## 协议与诊断
 
-固件在 Linux 上实现 ESPHome Native API。补丁 `0020` 至 `0026` 对照 ESPHome `2026.12.0b3`（`ab3a972e41`，API 1.20），保留旧客户端的认证应答与语音能力字段。新版能力查询返回语音功能和启动过的 Sendspin 客户端的公开 ID。播放器合并由 Music Assistant 处理。[公共补丁](../package/linux-voice-assistant-cpp/)
+固件在 Linux 上实现 ESPHome Native API。补丁 `0020` 至 `0026` 与 `0030` 对照 ESPHome `2026.12.1` 正式版（`6f9553c15a`，API 1.20），保留旧客户端的认证应答与语音能力字段。新版能力查询返回语音功能和启动过的 Sendspin 客户端的公开 ID。播放器合并由 Music Assistant 处理。[公共补丁](../package/linux-voice-assistant-cpp/)
 
 - 设备信息：API 和 mDNS 共用 `CMCC.<CMCC_MODEL>`。`CMCC_RELEASE_FILE` 指向 Web 管理页使用的已安装版本记录；缺失时依次回退到 `device.json` 的 `device.firmwareVersion` 和 `unknown`。括号内的 ESPHome 版本表示协议兼容目标。
 - 管理入口：`webserver_port` 取 `CMCC_WEB_ADDR` 的端口（默认 80），HA 使用集成的连接主机生成链接。
@@ -37,7 +96,7 @@ python3 tools/test-esphome-runtime.py cmcc-sl1 /path/to/cmcc-sl1/linux-voice-ass
 
 运行时测试从对应的 Buildroot 卷读取动态库，请在该板构建结束后逐板运行。测试进程提前退出时，容器会把语音日志末尾输出到标准错误。2026-12-16 的一次并行联测中，S1 的状态刷新超时，SL1 在播放播报时发生段错误；两板随后各自连续四次单独运行通过。原因尚未确定，发布前仍需在实机上反复验证播放、播报切换和状态推送。
 
-CMCC-S1 和 CMCC-SL1 只使用原厂「和苗 和苗」（`hemiaohemiao`）。公共补丁 `0027` 至 `0029` 清理旧模型选择，忽略 HA 的替换和清空请求，隐藏无效的三个灵敏度调节项。原厂 ARM32 检测程序不可用时不加载替代词。CMCC-MINI S1I 仍使用「小度小度」。
+普通固件的 CMCC-S1 和 CMCC-SL1 只使用原厂「和苗 和苗」（`hemiaohemiao`）。公共补丁 `0027` 至 `0029` 清理旧模型选择，忽略 HA 的替换和清空请求，隐藏无效的三个灵敏度调节项。原厂 ARM32 检测程序不可用时不加载替代词。CMCC-MINI S1I 仍使用「小度小度」。
 
 ## 家庭语音（S1、SL1，实验功能）
 

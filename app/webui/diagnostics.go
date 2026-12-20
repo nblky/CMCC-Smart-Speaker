@@ -82,6 +82,48 @@ func serviceSummary(text string) string {
 	return b.String()
 }
 
+// Count lines containing fixed hints, not inferred incidents. A line may
+// match multiple categories. Never retain the matched text or peer details.
+func audioLogHints(text string) string {
+	markers := [...]string{"a2dp", "avrcp", "codec", "d-bus", "dbus", "xrun", "broken pipe", "gstreamer", "buffering", "not-negotiated", "connection refused", "clock lost"}
+	// BlueALSA uses single-letter priorities (W/E). These fixed messages
+	// already describe the failure even without a severity word.
+	bt := [...]string{
+		"missing rtp packets", "bt poll and read error", "aac buffer fill error", "aac decode frame error",
+		"pcm fifo retry recovered", "pcm overrun", "bluealsa source pcm read error",
+		"alsa playback pcm underrun", "alsa playback pcm write error",
+	}
+	var counts [len(markers)]int
+	var btCounts [len(bt)]int
+	for _, line := range strings.Split(strings.ToLower(text), "\n") {
+		for i, key := range bt {
+			if strings.Contains(line, key) {
+				btCounts[i]++
+			}
+		}
+		if !strings.Contains(line, "error") && !strings.Contains(line, "fail") && !strings.Contains(line, "warn") && !strings.Contains(line, "xrun") {
+			continue
+		}
+		for i, key := range markers {
+			if strings.Contains(line, key) {
+				counts[i]++
+			}
+		}
+	}
+	var b strings.Builder
+	for i, n := range counts {
+		if n != 0 {
+			fmt.Fprintf(&b, " %s_lines=%d", strings.ReplaceAll(markers[i], " ", "_"), n)
+		}
+	}
+	for i, n := range btCounts {
+		if n != 0 {
+			fmt.Fprintf(&b, " %s_lines=%d", strings.ReplaceAll(bt[i], " ", "_"), n)
+		}
+	}
+	return b.String()
+}
+
 func currentReport(reason string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "CMCC Speaker OS %s (%s) | %s | %s\n%s\nUTC: %s\nUptime: %s\nSettings mounted: %t\n",
@@ -94,15 +136,24 @@ func currentReport(reason string) string {
 	}
 	for _, path := range serviceLogs {
 		if exists(path) {
-			fmt.Fprintf(&b, "\n[%s, last 64 KiB]%s\n", path, serviceSummary(readReportTail(path, 64<<10)))
+			text := readReportTail(path, 64<<10)
+			fmt.Fprintf(&b, "\n[%s, last 64 KiB]%s%s\n", path, serviceSummary(text), audioLogHints(text))
 		}
 	}
 	if model == "CMCC-S1" {
+		if reason == "live" {
+			b.WriteString("\n[S1 audio events, UTC]\n")
+			s1ReportAudio(&b)
+		}
 		if prev, _ := previousBootLog(); prev != "" {
 			fmt.Fprintf(&b, "\n[pstore]\n%s", tailText(cleanKernel(prev), 24<<10))
 		}
 	}
 	text, _ := diagnostics("log")
+	if model == "CMCC-S1" {
+		fmt.Fprintf(&b, "\n[Wi-Fi, current dmesg tail] h2c_recovered=%d h2c_failed=%d deauth=%d\n",
+			strings.Count(text, "H2C slot recovered"), strings.Count(text, "failed to send h2c command"), strings.Count(text, "deauthenticating"))
+	}
 	fmt.Fprintf(&b, "\n[dmesg]\n%s", tailText(text, 40<<10))
 	return b.String()[:min(b.Len(), reportLimit)]
 }

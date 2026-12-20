@@ -1,0 +1,286 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
+@@ -28,6 +28,8 @@
+     static constexpr const char* kFactoryModelId = "hemiaohemiao";
+     static constexpr const char* kFactoryWakeWord = "和苗和苗";
+ #ifdef CMCC_S1_SHERPA
++    void RequestCommand(std::uint32_t id) { command_request_.store(id); }
++    std::uint64_t CommandReply() const { return command_reply_.load(); }
+     // Set before Start(). ServerState outlives the engine and its worker.
+     void SetMicMuteSource(const std::atomic<bool>* muted) { mic_muted_ = muted; }
+ #endif
+@@ -73,6 +75,8 @@
+     void ThreadLoop();
+ 
+ #ifdef CMCC_S1_SHERPA
++    std::atomic<std::uint32_t> command_request_{0};
++    std::atomic<std::uint64_t> command_reply_{0};
+     const std::atomic<bool>* mic_muted_ = nullptr;
+     bool MicMuted() const { return mic_muted_ && mic_muted_->load(std::memory_order_relaxed); }
+ #endif
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -6,6 +6,7 @@
+ #include <cerrno>
+ #include <chrono>
+ #include <csignal>
++#include <cstring>
+ #include <optional>
+ #include <spawn.h>
+ #include <sys/socket.h>
+@@ -93,6 +94,20 @@
+ 
+ #ifdef CMCC_S1_SHERPA
+     std::string phrase;
++    std::atomic<std::uint64_t>* reply = nullptr;
++    void Command(std::uint32_t id) {
++        if (id == turn_) return;
++        buffered_ = 0;
++        if (!id) {
++            reset_pending_ = true;
++        } else {
++            char begin[5] = {'B'};
++            std::memcpy(begin + 1, &id, 4);
++            reset_pending_ = !Send(begin, sizeof(begin));
++        }
++        turn_ = id;
++    }
++    std::uint32_t turn_ = 0;
+ #endif
+     bool Connected() const { return fd_ >= 0; }
+ 
+@@ -116,6 +131,15 @@
+             if (length > static_cast<ssize_t>(sizeof(packet))) continue;
+             const char event = packet[0];
+             if (event == 'P' && counters_) counters_->confirmed.fetch_add(64, std::memory_order_relaxed);
++#ifdef CMCC_S1_SHERPA
++            if (event == 'C' && length == 6 && turn_ && reply && !reset_pending_) {
++                std::uint32_t id;
++                std::memcpy(&id, packet + 1, 4);
++                if (id == turn_) reply->store((static_cast<std::uint64_t>(id) << 8) |
++                                              static_cast<unsigned char>(packet[5]));
++            }
++            if (turn_) continue;
++#endif
+             if (event == 'W') {
+ #ifdef CMCC_S1_SHERPA
+                 // The original one-byte event still denotes the default phrase.
+@@ -390,6 +414,12 @@
+         constexpr auto no_detection = std::chrono::steady_clock::time_point{};
+         const auto now = std::chrono::steady_clock::now();
+         const std::size_t got = ring_.Read(chunk.data(), chunk.size());
++#ifdef CMCC_S1_SHERPA
++        if (factory && got) {
++            factory->reply = &command_reply_;
++            factory->Command(command_request_.load());
++        }
++#endif
+         if (factory && got && factory->Process(chunk.data(), got) && primary_detection == no_detection)
+             primary_detection = now;
+         // Give the directional detector time to finish the same utterance.
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -83,6 +83,15 @@
+     void StartPipeline(const std::string& wake_word_phrase, int beam = -1);
+     void OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played = false);
+     std::string WakeWordPhraseFor(const std::string& model_id) const;
++    void StartHaRequest(const std::string& wake_word_phrase);
++#ifdef CMCC_S1_SHERPA
++    void CancelS1Command();
++    bool PollS1Command();
++    std::uint32_t s1_seq_ = 0, s1_turn_ = 0;
++    std::chrono::steady_clock::time_point s1_until_{};
++    std::vector<std::int16_t> s1_audio_;
++    std::size_t s1_read_ = 0;
++#endif
+     void StopAudioStreaming();
+     // Open the mic and ask HA to start listening (continued conversation).
+     void BeginListening();
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -437,6 +437,88 @@
+     }
+ }
+ 
++#ifdef CMCC_S1_SHERPA
++// Local commands are enabled only for an acoustic wake, never a network
++// request, a follow-up or a playback event. The main loop owns all turn state.
++static bool S1CommandsEnabled() {
++    std::ifstream setting("/run/cmcc-config/s1-local-commands");
++    return !setting || setting.get() == '1';
++}
++
++static bool S1Submit(char action) {
++    if (!action || !std::strchr("PRSMUDAN", action)) return false;
++    const auto at = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count());
++    char frame[11] = {'V', '1', action};
++    std::memcpy(frame + 3, &at, sizeof(at));
++    sockaddr_un addr{};
++    addr.sun_family = AF_UNIX;
++    std::strcpy(addr.sun_path, "/run/cmcc-media-volume.sock");
++    int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (fd < 0) return false;
++    auto n = ::sendto(fd, frame, sizeof(frame), MSG_NOSIGNAL,
++                      reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
++    ::close(fd);
++    return n == sizeof(frame);
++}
++
++void Satellite::CancelS1Command() {
++    engine_.RequestCommand(0);
++    s1_turn_ = 0;
++    s1_read_ = 0;
++    std::vector<std::int16_t>().swap(s1_audio_);
++}
++
++bool Satellite::PollS1Command() {
++    if (!s1_turn_) return false;
++    if (!pipeline_active_ || state_.mic_muted || household_.Busy()) {
++        OnMicMuted();
++        return true;
++    }
++    // Retain at most four seconds of post-chime audio. Do not start an HA
++    // pipeline until local recognition declines. Never replay a consumed turn.
++    constexpr std::size_t limit = 4 * 16000;
++    std::int16_t buf[kAudioPumpSamples];
++    while (s1_audio_.size() < limit) {
++        const auto n = mic_ring_.Read(buf, std::min(kAudioPumpSamples, limit - s1_audio_.size()));
++        if (!n) break;
++        s1_audio_.insert(s1_audio_.end(), buf, buf + n);
++    }
++    const auto reply = engine_.CommandReply();
++    const bool matched = (reply >> 8) == s1_turn_;
++    if (!matched && std::chrono::steady_clock::now() < s1_until_ && s1_audio_.size() < limit)
++        return true;
++    s1_turn_ = 0;
++    engine_.RequestCommand(0);
++    const char action = matched ? static_cast<char>(reply & 255) : 0;
++    if (action && S1CommandsEnabled() && !state_.mic_muted) {
++        bool done = false;
++        using Player = lva::audio::PlayerState;
++        const auto state = music_player_->State();
++        if (state == Player::kPlaying || state == Player::kPaused || state == Player::kLoading) {
++            if (action == 'P') { music_player_->Pause(); done = true; }
++            if (action == 'S') { music_player_->Stop(); done = true; }
++            if (action == 'R' || action == 'M') { music_player_->Resume(); done = true; }
++        }
++        if (done || S1Submit(action)) {
++            StopAudioStreaming();
++            pipeline_active_ = false;
++            active_wake_phrase_.clear();
++            Unduck();
++            lva::tr::Show(lva::tr::LedState::Idle);
++            return true;
++        }
++    }
++    if (!state_.mic_muted && state_.has_voice_client && state_.has_voice_client()) {
++        is_streaming_audio_ = true;
++        StartHaRequest(active_wake_phrase_);
++    } else {
++        InterruptTurn();
++    }
++    return true;
++}
++#endif
++
+ void Satellite::OpenStreamToHa(const std::string& wake_word_phrase, bool chime_played) {
+     if (state_.mic_muted || household_.Busy()) { OnMicMuted(); return; }
+     if (!pipeline_active_) {
+@@ -447,7 +529,6 @@
+         BeginLocalListening(chime_played);
+         return;
+     }
+-    is_streaming_audio_ = true;
+ 
+     {
+         std::int16_t scratch[1024];
+@@ -466,6 +547,23 @@
+         }
+     }
+ 
++#ifdef CMCC_S1_SHERPA
++    if (state_.HemiaoOnly() && !wake_word_phrase.empty() &&
++        engine_.FactoryModelActive() && S1CommandsEnabled()) {
++        CancelS1Command();
++        if (!++s1_seq_) ++s1_seq_;
++        s1_turn_ = s1_seq_;
++        s1_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(3850);
++        s1_audio_.reserve(4 * 16000);
++        engine_.RequestCommand(s1_turn_);
++        return;
++    }
++#endif
++    is_streaming_audio_ = true;
++    StartHaRequest(wake_word_phrase);
++}
++
++void Satellite::StartHaRequest(const std::string& wake_word_phrase) {
+     if (!state_.broadcast || !state_.has_voice_client ||
+         !state_.has_voice_client()) {
+         LVA_LOGW(kTag, "no connected HA client; cannot start voice pipeline");
+@@ -495,6 +593,9 @@
+ }
+ 
+ void Satellite::PumpAudioToHa() {
++#ifdef CMCC_S1_SHERPA
++    if (PollS1Command()) return;
++#endif
+     std::vector<std::int16_t> chunk(kAudioPumpSamples);
+ 
+     // Drain while idle, so an overrun only means streaming fell behind.
+@@ -507,8 +608,16 @@
+     }
+ 
+     for (int i = 0; i < kMaxPumpsPerTick; ++i) {
+-        const std::size_t got =
+-            mic_ring_.Read(chunk.data(), chunk.size());
++        std::size_t got;
++#ifdef CMCC_S1_SHERPA
++        if (s1_read_ < s1_audio_.size()) {
++            got = std::min(chunk.size(), s1_audio_.size() - s1_read_);
++            std::copy_n(s1_audio_.data() + s1_read_, got, chunk.data());
++            s1_read_ += got;
++            if (s1_read_ == s1_audio_.size()) CancelS1Command();
++        } else
++#endif
++        got = mic_ring_.Read(chunk.data(), chunk.size());
+         if (got == 0) break;
+ 
+         household_.Add(chunk.data(), got);
+@@ -532,6 +641,9 @@
+ }
+ 
+ void Satellite::StopAudioStreaming() {
++#ifdef CMCC_S1_SHERPA
++    CancelS1Command();
++#endif
+     if (select_speech_beam_) select_speech_beam_(-1);
+     if (!is_streaming_audio_) return;
+     is_streaming_audio_ = false;
+@@ -1043,7 +1155,11 @@
+     if (wake && !state_.mic_muted) {
+         if (!state_.HemiaoOnly()) StartPipeline(WakeWordPhraseFor(wake->model_id), wake->beam);
+         else {
+-            const bool eligible = LocalVoiceEnabled() || (state_.has_voice_client && state_.has_voice_client());
++            const bool eligible =
++#ifdef CMCC_S1_SHERPA
++                (engine_.FactoryModelActive() && S1CommandsEnabled()) ||
++#endif
++                LocalVoiceEnabled() || (state_.has_voice_client && state_.has_voice_client());
+             if (eligible && !household_.Busy()) InterruptTurn();
+             household_phrase_ = lva::audio::WakeWordEngine::kFactoryWakeWord;
+ #ifdef CMCC_S1_SHERPA
+@@ -1185,7 +1301,11 @@
+     const bool was_streaming = is_streaming_audio_.load(std::memory_order_relaxed);
+     const bool was_waking = wake_sound_pending_.exchange(false, std::memory_order_acq_rel);
+     const bool was_settling = continue_listen_at_ns_.exchange(0, std::memory_order_acq_rel) != 0;
+-    const bool was_local_listening = local_phase_ == LocalPhase::kListening;
++    const bool was_local_listening =
++#ifdef CMCC_S1_SHERPA
++        s1_turn_ != 0 ||
++#endif
++        local_phase_ == LocalPhase::kListening;
+     {
+         std::lock_guard<std::mutex> lock(pending_wake_mutex_);
+         pending_wake_.reset();

@@ -1,0 +1,34 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# QEMU test initramfs only. Refuse to touch anything except simulated NAND.
+set -eu
+bb=/bin/busybox
+$bb mount -t proc proc /proc
+$bb mount -t sysfs sysfs /sys
+$bb grep -q ' /dev devtmpfs ' /proc/mounts || $bb mount -t devtmpfs devtmpfs /dev
+$bb grep -q 'cmcc-s1-virt' /proc/version
+if $bb grep -qw 'cmcc_test=nand' /proc/cmdline; then
+    $bb mkdir -p /run
+    . /s1-layout
+    test "$($bb cat /sys/block/vda/ro)" = 1
+    $bb dd if=/dev/vda of=/dev/mtd5 bs=131072
+    /ubiattach /dev/ubi_ctrl -m 5 -d 0 -O 2048
+    /ubiattach /dev/ubi_ctrl -m 6 -d 1 -O 2048
+    /ubimkvol /dev/ubi1 -n 0 -N data -m
+    if [ -f /recovery-header ]; then
+        $bb dd if=/recovery-header of=/dev/mtd3 bs=2048
+    fi
+    $bb mount -t ubifs -o ro ubi0:rootfs /mnt
+    $bb mount --bind /proc /mnt/proc
+    $bb mount -o rbind /sys /mnt/sys
+    $bb mount --bind /dev /mnt/dev
+    $bb mount -t tmpfs tmpfs /mnt/run
+    $bb mount -t tmpfs tmpfs /mnt/tmp
+    $bb cp /stage-space.sh /stage-size /probe /pace.so /put /mixer /volume.csv /mnt/run/
+    $bb chroot /mnt /bin/sh /run/probe
+else
+    $bb cp /probe /pace.so /put /mixer /volume.csv /run/
+    /bin/sh /run/probe
+fi
+echo CMCC_S1_OS_OK
+$bb poweroff -f

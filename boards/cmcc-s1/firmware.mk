@@ -116,10 +116,15 @@ $(S1_MIGRATION)/kernel/Image.gz: $(RTL_KERNEL_INPUTS) $(wildcard boards/cmcc-s1/
 		$(PROJECT_MOUNT) -v "$(CURDIR)/$(@D):/out" \
 		$(KBUILDER) /project/boards/cmcc-s1/linux/build.sh migration
 
-.PHONY: migration migration-from-release
+.PHONY: migration migration-from-release migration-bootfix
+migration-bootfix:
+	python3 boards/cmcc-s1/migration/build-bootfix.py "$(OUTPUT)"
+
 migration: release
 	$(MAKE) BOARD=cmcc-s1 migration-from-release
 
 migration-from-release: migration-kernel
 	cd "$(RELEASE_DIR)" && shasum -a 256 -c SHA256SUMS
 	python3 boards/cmcc-s1/migration/build.py "$(OUTPUT)" "$(FIRMWARE_VERSION)" "$(LEGACY_KEY_DIR)" "$(BUILD_VOLUME)" "$(BUILDER)"
+
+include boards/cmcc-s1/speaker-os/targets.mk

@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"os"
+	"slices"
 	"sync"
 	"time"
 
@@ -42,7 +44,10 @@ func arrayMicCount() int {
 	return 4
 }
 
+var measurementMu sync.Mutex
+
 type cmccAcousticProfile struct {
+	RoomRounds  int                    `json:"roomRounds,omitempty"`
 	Bearings    *[8][]float64          `json:"bearings,omitempty"`
 	Axes        [2][]float64           `json:"axes,omitempty"`
 	Orientation [4]int                 `json:"orientation"`
@@ -53,6 +58,7 @@ var cmccArray struct {
 	sync.Mutex
 	profile        cmccAcousticProfile
 	record         chan []int16
+	roomRound      int
 	last           time.Time
 	wakeMeter      *cmccWakeMeter
 	referenceReady bool
@@ -63,10 +69,11 @@ var cmccArray struct {
 }
 
 type cmccDirectionFrame struct {
-	at    time.Time
-	power float64
-	angle float64
-	valid bool
+	at         time.Time
+	power      float64
+	angle      float64
+	confidence float64
+	valid      bool
 }
 
 // Keep more than 1.1 seconds of 40 ms estimates without allocating on capture.
@@ -74,11 +81,34 @@ type cmccDirectionHistory struct {
 	frames       [32]cmccDirectionFrame
 	next         int
 	blockedUntil time.Time
+	beforeChime  cmccDirectionFrame
 }
 
 func (h *cmccDirectionHistory) clear() {
 	clear(h.frames[:])
 	h.next = 0
+	h.beforeChime = cmccDirectionFrame{}
+}
+
+// The S1 wake chime can reach the reference input before the 50 ms light
+// poll sees "listening". Keep only a consensus across that edge, never mix
+// raw and echo-cancelled frames or use the old bearing for the idle preview.
+func (h *cmccDirectionHistory) startS1Playback(now time.Time) {
+	angle, confidence, ok := h.estimate(now)
+	h.clear()
+	h.beforeChime = cmccDirectionFrame{at: now, angle: angle, confidence: confidence, valid: ok}
+}
+
+func (h *cmccDirectionHistory) listeningDirection(now time.Time) (float64, bool) {
+	angle, _, ok := h.listeningEstimate(now)
+	return angle, ok
+}
+
+func (h *cmccDirectionHistory) listeningEstimate(now time.Time) (float64, float64, bool) {
+	if frame := h.beforeChime; frame.valid && now.Sub(frame.at) < 120*time.Millisecond {
+		return frame.angle, frame.confidence, true
+	}
+	return h.estimate(now)
 }
 
 func (h *cmccDirectionHistory) suppressUntil(until time.Time) {
@@ -103,8 +133,13 @@ func (h *cmccDirectionHistory) add(frame cmccDirectionFrame) {
 }
 
 func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
+	angle, _, ok := h.estimate(now)
+	return angle, ok
+}
+
+func (h *cmccDirectionHistory) estimate(now time.Time) (float64, float64, bool) {
 	if now.Before(h.blockedUntil) {
-		return 0, false
+		return 0, 0, false
 	}
 	var peak float64
 	for _, frame := range h.frames {
@@ -126,26 +161,28 @@ func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
 	}
 
 	const radius = 30
-	var bestPower, bestAngle float64
+	var bestPower, bestAngle, bestConfidence float64
 	for _, center := range voiced[:count] {
-		var power, offset float64
+		var power, offset, confidence float64
 		var support int
 		for _, frame := range voiced[:count] {
 			delta := math.Remainder(frame.angle-center.angle, 360)
 			if math.Abs(delta) <= radius {
 				power += frame.power
+				confidence += frame.confidence * frame.power
 				offset += delta * frame.power
 				support++
 			}
 		}
 		if support >= 3 && power > bestPower {
 			bestPower, bestAngle = power, center.angle+offset/power
+			bestConfidence = confidence
 		}
 	}
 	if bestPower <= total/2 {
-		return 0, false
+		return 0, 0, false
 	}
-	return math.Mod(bestAngle+360, 360), true
+	return math.Mod(bestAngle+360, 360), min(1, bestConfidence/total), true
 }
 
 // Physical coordinates in the order used by S1's position calibration.
@@ -190,6 +227,7 @@ func listenCMCCArray() {
 		_ = json.Unmarshal(data, &cmccArray.profile)
 	}
 	publishArrayGeometry(cmccArray.profile)
+	publishS1Echo(cmccArray.profile)
 	cmccArray.Unlock()
 	stride, mics := arrayStride(), arrayMicCount()
 	ref := stride - 2
@@ -204,6 +242,7 @@ func listenCMCCArray() {
 	var playbackUntil time.Time
 	var wasPlaying bool
 	var echo acoustics.PlaybackEcho
+	var appliedRoom *acoustics.RoomProfile
 	var residual [cmccArrayPeriod * 4]int16
 	var playback [acoustics.PlaybackFrames][2]int16
 	var playbackCount int
@@ -271,10 +310,15 @@ func listenCMCCArray() {
 			axes, orientationReady = sl1Geometry(cmccArray.profile.Axes)
 			geometry = axes[:]
 		}
-		if gap || playing != wasPlaying || order != analysisOrder || axes != lastAxes {
+		reset := gap || order != analysisOrder || axes != lastAxes
+		if reset || playing != wasPlaying {
 			lastAxes = axes
 			analysisOrder = order
-			cmccArray.directions.clear()
+			if !reset && playing && model == "CMCC-S1" {
+				cmccArray.directions.startS1Playback(now)
+			} else {
+				cmccArray.directions.clear()
+			}
 			analysis = analysis[:0]
 			analysisPower = 0
 		}
@@ -282,7 +326,16 @@ func listenCMCCArray() {
 		if gap {
 			cmccArray.wakeMeter = nil
 			playbackCount = 0
-			echo = acoustics.PlaybackEcho{}
+		}
+		var room *acoustics.RoomProfile
+		if model == "CMCC-S1" && cmccArray.profile.RoomRounds == 3 {
+			room = cmccArray.profile.Room
+		}
+		if gap || appliedRoom != room {
+			appliedRoom = room
+			echo.Configure(room)
+			analysis = analysis[:0]
+			analysisPower = 0
 		}
 		for channel, sum := range framePower {
 			power := sum / cmccArrayPeriod
@@ -355,11 +408,21 @@ func listenCMCCArray() {
 				4*int(analysis[i+mics]) + int(analysis[i+2*mics])
 			filtered[i] = int16(sum / 16)
 		}
-		angle, ok := acoustics.Direction(filtered[2*mics:len(analysis)-2*mics], mics, geometry)
+		window := filtered[2*mics : len(analysis)-2*mics]
+		var angle, confidence float64
+		var ok bool
+		if model == "CMCC-S1" {
+			angle, confidence, ok = acoustics.S1Bearing(window, geometry)
+			if playing && !ok {
+				angle, confidence, ok = acoustics.S1PlaybackBearing(analysis, geometry)
+			}
+		} else {
+			angle, ok = acoustics.Direction(window, mics, geometry)
+		}
 		cmccArray.Lock()
 		currentAxes, _ := sl1Geometry(cmccArray.profile.Axes)
 		if order == cmccArray.profile.Orientation && axes == currentAxes {
-			cmccArray.directions.add(cmccDirectionFrame{at: now, power: analysisPower, angle: angle, valid: ok})
+			cmccArray.directions.add(cmccDirectionFrame{at: now, power: analysisPower, angle: angle, confidence: confidence, valid: ok})
 		}
 		cmccArray.Unlock()
 		analysis = analysis[:0]
@@ -491,10 +554,67 @@ func saveCMCCAcoustics(profile cmccAcousticProfile) error {
 	if err := saveSetting("acoustics.json", data); err != nil {
 		return err
 	}
+	if cmccArray.profile.Room != profile.Room {
+		publishS1Echo(profile)
+	}
+	s1Cover = s1CoverSession{}
 	cmccArray.profile = profile
 	publishArrayGeometry(profile)
 	cmccArray.directions.clear()
 	return nil
+}
+
+// Restore just the four-channel order and the two median sweep statistics.
+// Pointers distinguish a real zero from a missing or null measurement.
+func decodeS1Calibration(decoder *json.Decoder) (cmccAcousticProfile, bool, error) {
+	var in struct {
+		MicrophoneMap []*int
+		RoomRounds    int
+		Profile       struct {
+			DelayMs, DirectToReverbDb *float64
+			// A snapshot may include diagnostics. Do not authorize an AEC offset
+			// from uploaded measurements: only a fresh local sweep may do that.
+			Array json.RawMessage
+		}
+		Replace bool
+	}
+	decoder.DisallowUnknownFields()
+	bad := errors.New("invalid S1 calibration snapshot")
+	var profile cmccAcousticProfile
+	if decoder.Decode(&in) != nil || decoder.Decode(new(any)) != io.EOF ||
+		len(in.MicrophoneMap) != 4 || in.RoomRounds != 3 ||
+		in.Profile.DelayMs == nil || in.Profile.DirectToReverbDb == nil {
+		return profile, false, bad
+	}
+	for i, ch := range in.MicrophoneMap {
+		if ch == nil {
+			return cmccAcousticProfile{}, false, bad
+		}
+		profile.Orientation[i] = *ch
+	}
+	delay, ratio := *in.Profile.DelayMs, *in.Profile.DirectToReverbDb
+	if !validCMCCOrientation(profile.Orientation) || !(delay >= 0 && delay < 125 && ratio >= -100 && ratio <= 40) {
+		return cmccAcousticProfile{}, false, bad
+	}
+	profile.RoomRounds = in.RoomRounds
+	profile.Room = &acoustics.RoomProfile{DelayMs: delay, DirectToReverbDB: ratio}
+	return profile, in.Replace, nil
+}
+
+func restoreS1Calibration(profile cmccAcousticProfile, replace bool) error {
+	if configDir == runtimeDir || storageUnavailable {
+		return errors.New("persistent settings unavailable")
+	}
+	if !measurementMu.TryLock() {
+		return errors.New("measurement already running")
+	}
+	defer measurementMu.Unlock()
+	cmccArray.Lock()
+	defer cmccArray.Unlock()
+	if !replace && (cmccArray.profile.Room != nil || cmccArray.profile.Orientation != [4]int{-1, -1, -1, -1}) {
+		return errors.New("existing calibration requires explicit replacement")
+	}
+	return saveCMCCAcoustics(profile)
 }
 
 func calibrateCMCCRoom() error {
@@ -523,28 +643,85 @@ func calibrateCMCCRoom() error {
 		// Use the quiet, amplitude-limited sweep directly through the board's playback mixer.
 		device = "spk"
 	}
-	capture, err := cmccCaptureAcoustics(3, func() error {
-		_, err := command(5, "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "16000", "-D", device, f.Name())
-		return err
-	})
-	if err != nil {
-		return err
+	rounds := 1
+	if model == "CMCC-S1" {
+		rounds = 3
 	}
-	frames := len(capture) / arrayStride()
-	mic, ref := make([]int16, frames), make([]int16, frames)
-	for i := range mic {
-		row := i * arrayStride()
-		mic[i] = capture[row]
-		ref[i] = int16((int(capture[row+arrayStride()-2]) + int(capture[row+arrayStride()-1])) / 2)
+	defer func() {
+		cmccArray.Lock()
+		cmccArray.roomRound = 0
+		cmccArray.Unlock()
+	}()
+	results := make([]acoustics.RoomProfile, 0, rounds)
+	for round := 1; round <= rounds; round++ {
+		if model == "CMCC-S1" && (cmccReceiverPlaying.Load() || time.Now().UnixNano() < cmccHAMediaUntil.Load()) {
+			return errors.New("pause music before measuring room acoustics")
+		}
+		cmccArray.Lock()
+		cmccArray.roomRound = round
+		cmccArray.Unlock()
+		room, err := measureCMCCRoom(device, f.Name())
+		if err != nil {
+			return err
+		}
+		results = append(results, room)
 	}
-	room, err := acoustics.MeasureRoom(mic, ref)
-	if err != nil {
-		return err
+	var room acoustics.RoomProfile
+	if model == "CMCC-S1" {
+		room, err = combineS1Room(results)
+		if err != nil {
+			return err
+		}
+	} else {
+		room = medianRoom(results)
 	}
 	cmccArray.Lock()
 	defer cmccArray.Unlock()
 	profile := cmccArray.profile
 	profile.Room = &room
+	profile.RoomRounds = rounds
+	return saveCMCCAcoustics(profile)
+}
+
+// Only scalar summaries are persisted. No raw recording goes to flash.
+func medianRoom(results []acoustics.RoomProfile) acoustics.RoomProfile {
+	var delays, ratios []float64
+	for _, r := range results {
+		delays = append(delays, r.DelayMs)
+		ratios = append(ratios, r.DirectToReverbDB)
+	}
+	slices.Sort(delays)
+	slices.Sort(ratios)
+	return acoustics.RoomProfile{DelayMs: delays[len(delays)/2], DirectToReverbDB: ratios[len(ratios)/2]}
+}
+
+func measureCMCCRoom(device, path string) (acoustics.RoomProfile, error) {
+	capture, err := cmccCaptureAcoustics(3, func() error {
+		_, err := command(5, "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "16000", "-D", device, path)
+		return err
+	})
+	if err != nil {
+		return acoustics.RoomProfile{}, err
+	}
+	if model == "CMCC-S1" {
+		return acoustics.MeasureRoomArray(capture)
+	}
+	stride := arrayStride()
+	frames := len(capture) / stride
+	mic, ref := make([]int16, frames), make([]int16, frames)
+	for i := range mic {
+		row := i * stride
+		mic[i] = capture[row]
+		ref[i] = int16((int(capture[row+stride-2]) + int(capture[row+stride-1])) / 2)
+	}
+	return acoustics.MeasureRoom(mic, ref)
+}
+
+func resetS1Orientation() error {
+	cmccArray.Lock()
+	defer cmccArray.Unlock()
+	profile := cmccArray.profile
+	profile.Orientation = [4]int{-1, -1, -1, -1}
 	return saveCMCCAcoustics(profile)
 }
 

@@ -1,0 +1,29 @@
+[Unit]
+Description=Qwen3-ASR Chinese speech recognition for Home Assistant
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=wyoming-asr
+SupplementaryGroups=render video
+WorkingDirectory=/opt/wyoming-qwen3-asr
+EnvironmentFile=/etc/default/wyoming-qwen3-asr
+Environment=PYTHONPATH=/opt/wyoming-qwen3-asr/qwen/python
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=2 TOKENIZERS_PARALLELISM=false
+ExecStart=/opt/wyoming-qwen3-asr/venv/bin/python -B -u server.py --host ${ASR_HOST} --ha ${HA_HOST}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+KillSignal=SIGINT
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

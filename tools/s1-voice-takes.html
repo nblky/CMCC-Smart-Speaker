@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' data:; worker-src data:; style-src 'unsafe-inline'; media-src blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>S1 · 本地口令采样</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5ef;color:#163332;font:16px/1.6 system-ui,sans-serif}
+main{max-width:700px;margin:auto;padding:32px 18px}
+header,footer,.actions{display:flex;justify-content:space-between;gap:12px;align-items:center;flex-wrap:wrap}
+header{font-size:14px;font-weight:600;color:#375c54}
+h1{font-size:28px;margin:24px 0 4px}
+p{margin:0 0 18px;color:#45605c}
+section{border-radius:22px;background:white;box-shadow:0 4px 24px #10302d09;padding:22px;text-align:center}
+#phrase{display:block;font-size:clamp(30px,7vw,50px);margin:14px 0}
+#status{color:#396158;min-height:26px}
+#status.live{color:#b43f23}
+progress{display:block;width:100%;height:10px;accent-color:#008370;margin:12px 0 22px}
+button{font:inherit;cursor:pointer;padding:11px 16px;border-radius:12px;border:0;color:#113c36;background:#ebf2ef}
+button.primary{background:#006c5b;color:white;flex:auto;font-weight:600}
+button:disabled{opacity:.48;cursor:default}
+button:enabled:hover{filter:brightness(.94)}
+audio{display:block;width:100%;margin:12px auto 0;height:42px}
+[hidden]{display:none!important}
+nav{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:18px 0}
+nav button{font-size:15px;padding:11px;text-align:left;background:white;border:1px solid #dce2dc}
+nav button[aria-current=true]{border-color:#006c5b;color:#005347;background:#def0e8}
+nav span{display:inline-block;min-width:26px;font-size:13px;color:#56746f}
+small{display:block;margin-top:18px;color:#526965}
+@media(max-width:420px){main{padding:18px 12px}section{padding:16px}nav button{font-size:14px;padding:10px 6px}nav span{min-width:21px}}
+</style>
+<main>
+<header><span>CMCC S1 &nbsp; / &nbsp; 口令采样</span><span id="count"></span></header>
+<h1>用平时的声音说一遍</h1>
+<p>暂停音乐，不喊唤醒词。点击录制后，看提示逐句读，每句 4 秒。三次「继续播放」都按平时的习惯说。</p>
+<section>
+<div id="status" role="status">麦克风未开启</div>
+<strong id="phrase"></strong>
+<progress value="0" max="64000" aria-label="当前句录制进度"></progress>
+<div class="actions"><button id="start" class="primary">开始录制 8 句</button><button id="one">只录这句</button><button id="stop" hidden>停止录制</button></div>
+<audio controls hidden></audio>
+</section>
+<nav aria-label="选择要试听或重录的口令"></nav>
+<footer><button id="save" class="primary" disabled>保存 8 句 WAV</button><button id="clear" disabled>清空</button></footer>
+<small>只在此页使用电脑麦克风，无网络请求。退出页面会清空未保存的录音。选中已录的句子可试听或重录。保存后可将 WAV 文件发给我排查。</small>
+</main>
+<script>
+'use strict'
+const phrases=['继续播放','暂停播放','继续播放','停止播放','继续播放','播放','别继续播放','我没说继续播放']
+const rate=16000, lengthPerTake=4*rate, takes=phrases.map(()=>null)
+const el=s=>document.querySelector(s), audio=el('audio'), bar=el('progress')
+let current=0, session=null, preview=''
+const choices=phrases.map((text,i)=>{
+  const b=document.createElement('button')
+  b.onclick=()=>{current=i;show(takes[i]?'可试听或重录':'准备录制')}
+  el('nav').append(b)
+  return b
+})
+function wav(parts){
+  const size=2*lengthPerTake*parts.length
+  const head=new ArrayBuffer(44), view=new DataView(head)
+  const label=(i,s)=>[...s].forEach((c,j)=>view.setUint8(i+j,c.charCodeAt(0)))
+  label(0,'RIFF');label(8,'WAVEfmt ');label(36,'data')
+  for (const [i,n] of [[4,36+size],[16,16],[24,rate],[28,2*rate],[40,size]]) view.setUint32(i,n,true)
+  for (const [i,n] of [[20,1],[22,1],[32,2],[34,16]]) view.setUint16(i,n,true)
+  return new Blob([head,...parts],{type:'audio/wav'})
+}
+function show(message){
+  const count=takes.filter(Boolean).length
+  el('#count').textContent='已录 '+count+' / 8'
+  el('#phrase').textContent=phrases[current]
+  el('#status').textContent=message
+  el('#status').className=session?'live':''
+  el('#start').hidden=el('#one').hidden=!!session
+  el('#start').disabled=count===8
+  el('#start').textContent=count===8?'已录完':count?'继续录制剩余 '+(8-count)+' 句':'开始录制 8 句'
+  el('#one').textContent=takes[current]?'重录这句':'只录这句'
+  el('#stop').hidden=!session
+  el('#clear').disabled=!count||!!session
+  el('#save').disabled=count!==8||!!session
+  bar.value=0
+  choices.forEach((b,i)=>{
+    b.disabled=!!session
+    b.setAttribute('aria-current',String(current===i))
+    const id=document.createElement('span')
+    id.textContent=takes[i]?'✓':String(i+1).padStart(2,'0')
+    b.replaceChildren(id,phrases[i])
+  })
+  audio.pause()
+  if(preview) URL.revokeObjectURL(preview)
+  preview=''
+  audio.removeAttribute('src')
+  audio.hidden=!!session||!takes[current]
+  if(!audio.hidden) audio.src=preview=URL.createObjectURL(wav([takes[current]]))
+}
+function finish(message){
+  const s=session
+  session=null
+  if(s){
+    clearTimeout(s.timer)
+    s.stream?.getTracks().forEach(t=>t.stop())
+    s.ctx?.close()
+  }
+  show(message)
+}
+async function record(queue){
+  if(session||!queue.length)return
+  const s=session={}
+  current=queue.shift()
+  show('等待麦克风权限')
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:false,noiseSuppression:false,autoGainControl:false}})
+    if(s!==session){stream.getTracks().forEach(t=>t.stop());return}
+    s.stream=stream
+    const ctx=s.ctx=new AudioContext({sampleRate:rate})
+    await ctx.resume()
+    if(s!==session)return
+    const code="registerProcessor('take',class extends AudioWorkletProcessor{process(inputs){const pcm=inputs[0][0];if(pcm)this.port.postMessage(pcm);return true}})"
+    const url='data:text/javascript;charset=utf-8,'+encodeURIComponent(code)
+    await ctx.audioWorklet.addModule(url)
+    if(s!==session)return
+    const node=new AudioWorkletNode(ctx,'take')
+    let chunk=new DataView(new ArrayBuffer(2*lengthPerTake)), pos=0, peak=0
+    const prompt=()=>show('正在录制第 '+(current+1)+' 句 · 请读下方文字')
+    prompt()
+    node.port.onmessage=({data})=>{
+      if(s!==session)return
+      for(const x of data){
+        chunk.setInt16(2*pos,Math.max(-32768,Math.min(32767,Math.round(x*32768))),true)
+        peak=Math.max(peak,Math.abs(x))
+        if(++pos===lengthPerTake){
+          if(peak<.001)return finish('未检测到声音，请检查麦克风后重录')
+          takes[current]=chunk.buffer
+          if(!queue.length)return finish(takes.every(Boolean)?'已录完，可以保存 WAV':'本句已录好')
+          current=queue.shift()
+          chunk=new DataView(new ArrayBuffer(2*lengthPerTake))
+          pos=peak=0
+          prompt()
+        }
+      }
+      bar.value=pos
+    }
+    s.timer=setTimeout(()=>finish('录音已超时，已保留完整的句子'),(queue.length+1)*4000+3500)
+    ctx.createMediaStreamSource(stream).connect(node).connect(ctx.destination)
+  }catch(e){console.error(e.name,e.message);if(s===session)finish('无法使用麦克风，请在 Chrome 中打开并允许录音')}
+}
+el('#start').onclick=()=>record(phrases.map((_,i)=>i).filter(i=>!takes[i]))
+el('#one').onclick=()=>record([current])
+el('#stop').onclick=()=>finish('录制已停止，已保留完整的句子')
+el('#clear').onclick=()=>{if(confirm('清空本页录音？')){takes.fill(null);current=0;show('已清空')}}
+el('#save').onclick=()=>{
+  if(!takes.every(Boolean)||session)return
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(wav(takes))
+  link.download='S1-口令-8句.wav'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),10000)
+}
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&session)finish('离开页面，录制已停止')})
+window.addEventListener('pagehide',()=>{if(session)finish('录制已停止')})
+show('麦克风未开启')
+</script>
+</html>

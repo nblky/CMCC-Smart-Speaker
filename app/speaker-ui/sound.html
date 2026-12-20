@@ -1,0 +1,42 @@
+<div class="columns">
+  <section class="panel">
+    <h3>提示音</h3>
+    <label v-for="[key,id,title] in sounds" class="row">{{title}}
+      <input type="checkbox" role="switch" :checked="data.chimes[key]" @change="chime(id,$event.target.checked)">
+    </label>
+  </section>
+  <section class="panel" v-if="eq">
+    <div class="row"><h3>音色</h3><button @click="tune('reset-tone')">重置音色</button></div>
+    <label class="slide" v-for="(text,key,i) in tones">{{text}}
+      <input type="range" min="-6" max="6" :value="eq.tone[i]" @change="tune(key,$event.target.valueAsNumber)"><b>{{eq.tone[i]}} dB</b>
+    </label>
+    <label class="row">响度增强<input type="checkbox" role="switch" :checked="eq.boost" @change="tune('boost',+!eq.boost)"></label>
+  </section>
+</div>
+<section v-if="eq" class="panel">
+  <label class="row"><h3>十段均衡器</h3><input type="checkbox" role="switch" :checked="eq.enabled" @change="tune('enabled',+!eq.enabled)"></label>
+  <div class="bar">
+    <button v-for="(text,key) in profiles" :aria-pressed="key===eq.profile" @click="tune('profile',undefined,key)">{{text}}</button>
+  </div>
+  <div class="bands">
+    <label v-for="(hz,i) in eq.hz">{{eq.halfDB[i]/2}}
+      <input type="range" :aria-label="hz+' Hz'" min="-30" max="30" :value="eq.halfDB[i]" @change="tune('band',$event.target.valueAsNumber,String(hz))">
+      {{hz>=1000?hz/1000+'k':hz}}
+    </label>
+  </div>
+  <div class="row"><small>频率 Hz · 增益 ±15 dB</small><button @click="tune('reset')">重置均衡器</button></div>
+  <details>
+    <summary>高级播放设置</summary>
+    <label class="slide">开机音量<input type="range" :value="eq.initial" @change="tune('initial',$event.target.valueAsNumber)"><b>{{eq.initial?eq.initial+'%':'记忆'}}</b></label>
+    <label class="slide">衰减<input type="range" max="30" :value="eq.attenuation" @change="tune('attenuation',$event.target.valueAsNumber)"><b>{{eq.attenuation}} dB</b></label>
+    <label class="row">保持播放设备开启<input type="checkbox" role="switch" :checked="eq.keepAlive" @change="tune('keepAlive',+!eq.keepAlive)"></label>
+  </details>
+</section>
+<section v-else-if="dsp" class="panel">
+  <label class="row">硬件均衡器<input type="checkbox" role="switch" :checked="!!(dsp.eqMode&1)" @change="hardware('enabled',+!(dsp.eqMode&1))"></label>
+  <label class="slide" v-for="(band,i) in dsp.bands">{{band.hz}} Hz
+    <input type="range" min="-150" max="150" :value="Math.round(band.db*10)" @change="hardware('gain'+(i+1),$event.target.valueAsNumber)"><b>{{band.db}} dB</b>
+  </label>
+  <button @click="hardware('factory',0)">恢复原厂调音</button>
+</section>
+<p v-else>均衡器暂不可用</p>

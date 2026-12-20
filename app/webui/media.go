@@ -27,28 +27,41 @@ var cmccReceiverPlaying atomic.Bool
 func followCMCCReceiverPlayback() {
 	ticker := time.NewTicker(500 * time.Millisecond)
 	defer ticker.Stop()
+	var nextPublish time.Time
 	for range ticker.C {
 		sampled := time.Now()
-		dlna := make(chan bool, 1)
+		dlna := make(chan string, 1)
 		go func() {
 			state, err := transportCall("GetTransportInfo")
-			dlna <- err == nil && (state.State == "PLAYING" || state.State == "TRANSITIONING")
+			value := ""
+			if err == nil {
+				switch state.State {
+				case "PLAYING", "TRANSITIONING":
+					value = "playing"
+				case "PAUSED_PLAYBACK":
+					value = "paused"
+				}
+			}
+			dlna <- value
 		}()
-		var airplay, bluetooth bool
+		var airplay, bluetooth string
 		if bus, err := dbus.SystemBus(); err == nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
-			playing := make(chan bool, 1)
-			go func() { playing <- airplayStatus(ctx, bus).State == "playing" }()
+			playing := make(chan string, 1)
+			go func() { playing <- airplayStatus(ctx, bus).State }()
 			player, _ := bluetoothPlayer(ctx, bus)
-			bluetooth = player.State == "playing"
+			bluetooth = player.State
 			if player.State == "ready" {
 				pcm, _ := cmccBluetoothPlayback(ctx, bus, "")
-				bluetooth = pcm.running
+				if pcm.running {
+					bluetooth = "playing"
+				}
 			}
 			airplay = <-playing
 			cancel()
 		}
-		active := <-dlna || airplay || bluetooth
+		renderer := <-dlna
+		active := renderer == "playing" || airplay == "playing" || bluetooth == "playing"
 		active = followMusicFocus(sampled, active) || active
 		if !active && model == "CMCC-SL1" {
 			raw, err := panel("state")
@@ -59,11 +72,22 @@ func followCMCCReceiverPlayback() {
 			active = err == nil && json.Unmarshal(raw, &local) == nil && local.Track != "" && !local.Paused
 		}
 		cmccReceiverPlaying.Store(active)
+		if rustMixer {
+			previous := int(s1Target.Load())
+			target := s1Focus(previous, [5]string{"", airplay, renderer, bluetooth, currentMusic().State})
+			if target != previous || sampled.After(nextPublish) {
+				s1Target.Store(uint32(target))
+				s1PublishTransport(target)
+				nextPublish = sampled.Add(3 * time.Second)
+			}
+		}
 	}
 }
 
 type receiver struct {
 	State       string `json:"state"`
+	Codec       string `json:"codec,omitempty"`
+	SampleRate  uint32 `json:"sampleRate,omitempty"`
 	Title       string `json:"title,omitempty"`
 	Mode        string `json:"mode,omitempty"`
 	Artist      string `json:"artist,omitempty"`
@@ -287,7 +311,8 @@ func mediaStatus() map[string]receiver {
 		defer cancel()
 		airplay := make(chan receiver, 1)
 		go func() { airplay <- airplayStatus(ctx, bus) }()
-		media["bluetooth"], _ = bluetoothPlayer(ctx, bus)
+		player, path := bluetoothPlayer(ctx, bus)
+		media["bluetooth"] = withBluetoothFormat(player, path)
 		media["airplay"] = <-airplay
 	}
 	media["dlna"] = <-dlna
@@ -334,11 +359,26 @@ func remotePlayback(name, action string) error {
 	return errors.New("no active receiver")
 }
 
+// S1 Speaker OS omits CONFIG_SND_VERBOSE_PROCFS. Use the same 10 ms
+// array frames as /api/voice, even when no ALSA status file exists.
+func s1MicrophoneStatus(fresh, present bool) string {
+	if fresh {
+		return "capturing"
+	}
+	if present {
+		return "ready"
+	}
+	return "absent"
+}
+
 func microphoneStatus() string {
 	capture := "/proc/asound/card0/pcm0c/sub0/status"
 	switch model {
 	case "CMCC-S1":
-		capture = "/proc/asound/CMCCS1/pcm1c/sub0/status"
+		cmccArray.Lock()
+		fresh := time.Since(cmccArray.last) < time.Second
+		cmccArray.Unlock()
+		return s1MicrophoneStatus(fresh, exists("/dev/snd/pcmC0D1c") || exists("/proc/asound/CMCCS1/pcm1c/sub0/status"))
 	case miniModel:
 		capture = "/proc/asound/card0/pcm1c/sub0/status"
 	default:

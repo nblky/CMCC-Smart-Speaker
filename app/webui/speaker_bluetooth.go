@@ -5,6 +5,7 @@ import (
 	"context"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -20,6 +21,34 @@ type cmccBluetoothPCM struct {
 	path    dbus.ObjectPath
 	props   map[string]dbus.Variant
 	running bool
+}
+
+// Reuse the volume follower's PCM snapshot. Never launch a CLI or add a
+// second polling loop just to show an optional negotiated codec.
+var bluetoothFormat struct {
+	sync.Mutex
+	device dbus.ObjectPath
+	codec  string
+	rate   uint32
+}
+
+func rememberBluetoothFormat(pcm cmccBluetoothPCM) {
+	bluetoothFormat.Lock()
+	defer bluetoothFormat.Unlock()
+	bluetoothFormat.device, _ = pcm.props["Device"].Value().(dbus.ObjectPath)
+	bluetoothFormat.codec, _ = pcm.props["Codec"].Value().(string)
+	bluetoothFormat.rate, _ = pcm.props["Sampling"].Value().(uint32)
+}
+
+func withBluetoothFormat(player receiver, path dbus.ObjectPath) receiver {
+	bluetoothFormat.Lock()
+	defer bluetoothFormat.Unlock()
+	device := bluetoothFormat.device
+	if device != "" && bluetoothFormat.codec != "" && player.State != "offline" &&
+		(path == "" || path == device || strings.HasPrefix(string(path), string(device)+"/")) {
+		player.Codec, player.SampleRate = bluetoothFormat.codec, bluetoothFormat.rate
+	}
+	return player
 }
 
 func cmccBluetoothPlayback(ctx context.Context, bus *dbus.Conn, current dbus.ObjectPath) (cmccBluetoothPCM, error) {
@@ -62,11 +91,13 @@ func followCMCCBluetoothVolume() {
 	for range ticker.C {
 		bus, err := dbus.SystemBus()
 		if err != nil {
+			rememberBluetoothFormat(cmccBluetoothPCM{})
 			continue
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 450*time.Millisecond)
 		pcm, err := cmccBluetoothPlayback(ctx, bus, path)
 		cancel()
+		rememberBluetoothFormat(pcm)
 		if err != nil {
 			// Keep the last selection through a transient bus timeout.
 			continue
@@ -123,7 +154,7 @@ func followCMCCBluetoothVolume() {
 		}
 		percent := (volume*100 + 63) / 127
 		if percent != local.audiblePercent() {
-			if err := changeCMCCAudio("volume-percent", percent, &currentRevision); err != nil {
+			if err := changeCMCCAudio("volume-percent", percent, &currentRevision, volumeOrigin{name: "bluetooth"}); err != nil {
 				continue
 			}
 			log.Printf("CMCC Bluetooth volume: AVRCP %d, %d%%", volume, percent)

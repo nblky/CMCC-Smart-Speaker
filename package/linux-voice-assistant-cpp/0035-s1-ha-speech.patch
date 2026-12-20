@@ -1,0 +1,240 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
+@@ -140,6 +140,8 @@
+     -Wno-sign-compare
+ )
+ 
++option(CMCC_S1_HA_ONLY "Run STT and TTS through Home Assistant" OFF)
++if(NOT CMCC_S1_HA_ONLY)
+ # lva_speech: on-device STT (whisper.cpp) + TTS (eSpeak-NG) from prebuilt
+ # archives (third_party/*/README.md). --exclude-libs keeps their symbols private.
+ set(WHISPER_CPP_DIR "${CMAKE_SOURCE_DIR}/third_party/whisper.cpp")
+@@ -192,6 +194,7 @@
+     -Wl,-Bsymbolic
+ )
+ install(TARGETS lva_speech LIBRARY DESTINATION lib)
++endif()
+ 
+ add_executable(linux-voice-assistant-cpp
+     src/main.cpp
+@@ -305,12 +308,15 @@
+         PkgConfig::AVAHI_CLIENT
+         PkgConfig::PULSE
+         PkgConfig::SENDSPIN
+-        lva_speech
++        $<$<NOT:$<BOOL:${CMCC_S1_HA_ONLY}>>:lva_speech>
+         Threads::Threads
+         ${CMAKE_DL_LIBS}
+ )
+ 
+-if(CMCC_S1_PROTO_LITE)
++if(CMCC_S1_HA_ONLY)
++    target_compile_definitions(linux-voice-assistant-cpp PRIVATE CMCC_S1_HA_ONLY)
++endif()
++if(CMCC_S1_PROTO_LITE OR CMCC_S1_HA_ONLY)
+     target_compile_options(linux-voice-assistant-cpp PRIVATE -ffunction-sections -fdata-sections)
+     target_link_options(linux-voice-assistant-cpp PRIVATE -Wl,--gc-sections,--as-needed)
+ endif()
+@@ -399,6 +405,7 @@
+     nlohmann_json::nlohmann_json
+ )
+ 
++if(NOT CMCC_S1_HA_ONLY)
+ # Dev tool: run WAV files through WhisperStt.
+ add_executable(stt_wav_test
+     src/tools/stt_wav_test.cpp
+@@ -417,3 +424,4 @@
+ target_include_directories(tts_wav_test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+ target_link_libraries(tts_wav_test PRIVATE lva_speech Threads::Threads)
+ install(TARGETS tts_wav_test RUNTIME DESTINATION bin)
++endif()
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/AudioSetup.cpp
+@@ -22,6 +22,11 @@
+ }
+ 
+ void Application::PrepareSpeechModel() {
++#ifdef CMCC_S1_HA_ONLY
++    // Ignore a saved local backend without overwriting it on the data volume.
++    // Do not start a model download or register a second capture tap on S1.
++    use_local_voice = false;
++#else
+     // The backend is fixed for the life of the process; switching it from
+     // HA restarts LVA. The STT tap must be registered before capture starts.
+     const std::string wanted_backend = state.preferences.voice_backend.value_or(cli.voice_backend);
+@@ -51,6 +56,7 @@
+     }
+     local_stt_ring =
+         use_local_voice ? std::make_unique<lva::audio::PcmRingBuffer>(16'000 * 4) : nullptr;
++#endif
+ }
+ 
+ bool Application::SttModelReady() const {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/VoiceSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/VoiceSetup.cpp
+@@ -39,6 +39,7 @@
+         return satellite->HandleMessage(id, message);
+     };
+ 
++#ifndef CMCC_S1_HA_ONLY
+     if (use_local_voice) {
+         lva::audio::WhisperStt::Config wcfg;
+         wcfg.model_path = cli.stt_model;
+@@ -68,6 +69,7 @@
+         voice_cfg.conversation_agent = cli.conversation_agent;
+         satellite->EnableLocalVoice(std::move(voice_cfg));
+     }
++#endif
+     LVA_LOGI(kTag, "voice backend=%s", use_local_voice ? "local" : "ha");
+ 
+     // Independent shadow engine; deliberately not in wakeword_engine,
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -48,6 +48,7 @@
+         (update_entity_ptr && update_entity_ptr->AutomaticBusy()) ||
+         satellite->WakeConfigurationBusy());
+ 
++#ifndef CMCC_S1_HA_ONLY
+     const bool want_local = state.preferences.voice_backend.value_or(cli.voice_backend) == "local";
+     if (stt_model_downloader && want_local && !use_local_voice && !restart_for_backend) {
+         using Phase = lva::tr::ModelDownloader::Phase;
+@@ -93,6 +94,7 @@
+         restart_for_backend = false;
+         server->Stop();
+     }
++#endif
+ }
+ 
+ namespace {
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/EntitySetup.cpp
+@@ -187,6 +187,7 @@
+ 
+     ++next_key;  // Retired mic_volume key.
+ 
++#ifndef CMCC_S1_HA_ONLY
+     // Created later if the local backend is in use; the rate entity below
+     // applies changes to it.
+ 
+@@ -196,12 +197,19 @@
+                    ? kVoiceBackendLocal
+                    : kVoiceBackendHa;
+     };
++#endif
+     auto backend_select = std::make_unique<lva::entities::SelectEntity>(
+         next_key++,
+         lva::entities::SelectEntity::Config{
+             .object_id = "speech_processing",
+             .display_name = "Speech Processing",
+             .icon = "mdi:account-voice",
++#ifdef CMCC_S1_HA_ONLY
++            // Retain the published keys for existing HA installations.
++            .options = {kVoiceBackendHa},
++            .getter = [] { return std::string(kVoiceBackendHa); },
++            .setter = {},
++#else
+             .options = {kVoiceBackendHa, kVoiceBackendLocal},
+             .getter = backend_label,
+             .setter =
+@@ -233,6 +241,7 @@
+                         LVA_LOGI(kTag, "voice backend -> %s; restart pending", backend.c_str());
+                     }
+                 },
++#endif
+         });
+     backend_select_ptr = RegisterEntity(state, std::move(backend_select));
+ 
+@@ -245,6 +254,11 @@
+                         .max_value = 250.0,
+                         .step = 5.0,
+                         .mode_enum = 2,  // SLIDER
++#ifdef CMCC_S1_HA_ONLY
++                        // Local synthesis is unavailable. Never acknowledge a fictitious rate.
++                        .getter = [] { return std::nullopt; },
++                        .setter = {},
++#else
+                         .getter =
+                             [this] {
+                                 return static_cast<double>(
+@@ -256,6 +270,7 @@
+                                 state.PersistTtsRate(rate);
+                                 if (local_tts) local_tts->SetSpeed(TtsSpeed(rate));
+                             },
++#endif
+                     }));
+ 
+     state.entities.push_back(std::make_unique<lva::entities::SendspinSwitchEntity>(
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.h
+@@ -30,8 +30,13 @@
+     double continue_conversation_delay = 0.5;  // seconds
+ 
+     std::string voice_backend = "ha";
++#ifdef CMCC_S1_HA_ONLY
++    std::string stt_model;
++    std::string stt_model_url;
++#else
+     std::string stt_model = kSttModelPath;
+     std::string stt_model_url = kSttModelUrl;
++#endif
+     int stt_threads = 4;
+     int tts_threads = 2;
+     std::string tts_data_dir = "/usr/share/thirdreality/tts/espeak-ng-data";
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/CliOptions.cpp
+@@ -41,6 +41,9 @@
+         "                           Seconds to wait after TTS finishes before\n"
+         "                           opening the mic for a continued\n"
+         "                           conversation (default: 0.5)\n"
++#ifdef CMCC_S1_HA_ONLY
++        "  --voice-backend ha       Stream speech to the HA Assist pipeline (HA STT/TTS)\n"
++#else
+         "  --voice-backend <b>      ha|local. ha = stream audio to the HA\n"
+         "                           Assist pipeline (STT/TTS in HA); local =\n"
+         "                           on-device STT + TTS, HA only resolves\n"
+@@ -64,6 +67,7 @@
+         "                           backend (default: HA's default agent)\n"
+         "  --stt-dump-wav <path>    Save the latest local-STT utterance to a WAV file\n"
+         "  --stt-dump-dir <new-dir> Save each local-STT utterance as a separate WAV and log row\n"
++#endif
+         "  --debug                  Enable debug logging and write it to\n"
+         "                           /usr/share/thirdreality/log/lva.log\n"
+         "  --help                   Show this help and exit\n",
+@@ -93,6 +97,7 @@
+         {"afe-test-capture-seconds", required_argument, nullptr, kAfeTestCaptureSeconds},
+         {"continue-conversation-delay", required_argument, nullptr, 'C'},
+         {"voice-backend", required_argument, nullptr, 'V'},
++#ifndef CMCC_S1_HA_ONLY
+         {"stt-model", required_argument, nullptr, 'S'},
+         {"stt-model-url", required_argument, nullptr, 'U'},
+         {"stt-threads", required_argument, nullptr, 'J'},
+@@ -101,6 +106,7 @@
+         {"conversation-agent", required_argument, nullptr, 'G'},
+         {"stt-dump-wav", required_argument, nullptr, 'D'},
+         {"stt-dump-dir", required_argument, nullptr, kSttDumpDir},
++#endif
+         {"debug", no_argument, nullptr, 'd'},
+         {"help", no_argument, nullptr, 'h'},
+         {nullptr, 0, nullptr, 0},
+@@ -185,6 +191,13 @@
+             }
+             case 'V':
+                 out.voice_backend = optarg;
++#ifdef CMCC_S1_HA_ONLY
++                if (out.voice_backend != "ha") {
++                    std::fputs("S1 Speaker OS requires --voice-backend ha\n", stderr);
++                    return false;
++                }
++                break;
++#else
+                 if (out.voice_backend != "local" && out.voice_backend != "ha") {
+                     std::fprintf(stderr, "Invalid --voice-backend: %s\n", optarg);
+                     return false;
+@@ -228,6 +241,7 @@
+             case kSttDumpDir:
+                 out.stt_dump_dir = optarg;
+                 break;
++#endif
+             case 'C': {
+                 char* end = nullptr;
+                 const double v = std::strtod(optarg, &end);

@@ -1,0 +1,166 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/SendspinService.cpp
+@@ -1,4 +1,5 @@
+ #include "app/Application.h"
++#include "tr/SystemVolume.h"
+ #include "entities/MediaPlayerEntity.h"
+ #include "sendspin/SendspinHub.h"
+ #include "util/Log.h"
+@@ -32,12 +33,22 @@
+             .on_volume_request =
+                 [this](int percent) {
+                     if (!sendspin_active) return;
++#ifdef CMCC_S1_SHERPA
++                    lva::tr::RequestMedia(lva::tr::VolumeSource::Sendspin,
++                                          lva::tr::VolumeAction::Set, percent);
++#else
+                     state.PersistVolume(static_cast<double>(percent) / 100.0);
++#endif
+                 },
+             .on_mute_request =
+                 [this](bool muted) {
+                     if (!sendspin_active) return;
++#ifdef CMCC_S1_SHERPA
++                    lva::tr::RequestMedia(lva::tr::VolumeSource::Sendspin,
++                                          lva::tr::VolumeAction::Mute, muted);
++#else
+                     media_player_entity->OnSendspinMuteRequest(muted);
++#endif
+                 },
+         });
+ }
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MediaPlayerEntity.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MediaPlayerEntity.cpp
+@@ -1,6 +1,8 @@
+ #include "entities/MediaPlayerEntity.h"
+ 
+ #include <algorithm>
++#include <cmath>
++#include "tr/SystemVolume.h"
+ #include <cstring>
+ 
+ #include "audio/MicroWakeWord.h"
+@@ -351,15 +353,20 @@
+ 
+     bool state_changed = false;
+ 
+-    if (cmd.has_volume()) {
++    if (cmd.has_volume() && std::isfinite(cmd.volume())) {
+         const double v = std::clamp(static_cast<double>(cmd.volume()),
+                                     0.0, 1.0);
+         LVA_LOGI(kTag, "command: volume -> %.3f", v);
++#ifdef CMCC_S1_SHERPA
++        lva::tr::RequestMedia(lva::tr::VolumeSource::EspHome, lva::tr::VolumeAction::Set,
++                              static_cast<int>(v * 100.0 + 0.5));
++#else
+         state_.PersistVolume(v);
+         if (!muted_) {
+             pre_mute_volume_ = v;
+         }
+         state_changed = true;
++#endif
+     }
+ 
+     if (cmd.has_command()) {
+@@ -420,17 +427,25 @@
+                 break;
+             }
+             case ::MEDIA_PLAYER_COMMAND_MUTE:
++#ifdef CMCC_S1_SHERPA
++                lva::tr::RequestMedia(lva::tr::VolumeSource::EspHome, lva::tr::VolumeAction::Mute, true);
++#else
+                 if (!muted_) {
+                     ApplyMute(true);
+                     state_changed = true;
+                 }
++#endif
+                 LVA_LOGI(kTag, "command: MUTE");
+                 break;
+             case ::MEDIA_PLAYER_COMMAND_UNMUTE:
++#ifdef CMCC_S1_SHERPA
++                lva::tr::RequestMedia(lva::tr::VolumeSource::EspHome, lva::tr::VolumeAction::Mute, false);
++#else
+                 if (muted_) {
+                     ApplyMute(false);
+                     state_changed = true;
+                 }
++#endif
+                 LVA_LOGI(kTag, "command: UNMUTE -> %.3f", pre_mute_volume_);
+                 break;
+             default:
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SoundConfWatcher.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SoundConfWatcher.cpp
+@@ -68,6 +68,7 @@
+     }
+     invalid_reads_ = 0;
+ 
++#ifndef CMCC_S1_SHERPA
+     // A delayed save may not have reached disk yet. Do not apply stale disk
+     // values over newer HA/button/Sendspin changes still being persisted.
+     const bool volume_ready = state_.CanApplyExternalPreference("volume", revision);
+@@ -83,6 +84,10 @@
+         }
+     }
+ 
++#else
++    // A preference reload must not restore stale volume over the board.
++    constexpr bool volume_ready = true;
++#endif
+     const bool on_disk_muted  = fresh.is_mic_muted();
+     const bool current_muted  = state_.mic_muted.load(std::memory_order_relaxed);
+     const bool mute_ready = state_.CanApplyExternalPreference("mic_mute", revision);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.cpp
+@@ -1,8 +1,36 @@
+ #include "tr/SystemVolume.h"
+ 
+ #include "tr/DeviceEffects.h"
++#ifdef CMCC_S1_SHERPA
++#include <cstring>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <unistd.h>
++#include "util/Log.h"
++#endif
+ 
+ namespace lva::tr {
++
++#ifdef CMCC_S1_SHERPA
++void RequestMedia(VolumeSource source, VolumeAction action, int value) {
++    if (value < 0 || value > (action == VolumeAction::Set ? 100 : 1)) return;
++    // The receiving socket checks SCM_CREDENTIALS. Send one bounded datagram
++    // without waiting on the API thread, forking a helper or retrying stale data.
++    const unsigned char frame[] = {'L', '1', static_cast<unsigned char>(source),
++                                   static_cast<unsigned char>(action), static_cast<unsigned char>(value)};
++    sockaddr_un addr{};
++    addr.sun_family = AF_UNIX;
++    constexpr char path[] = "/run/cmcc-media-volume.sock";
++    static_assert(sizeof(path) <= sizeof(addr.sun_path));
++    std::memcpy(addr.sun_path, path, sizeof(path));
++    const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
++    if (fd < 0 || ::sendto(fd, frame, sizeof(frame), MSG_NOSIGNAL,
++                           reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != sizeof(frame)) {
++        LVA_LOGW("volume", "S1 board request unavailable");
++    }
++    if (fd >= 0) ::close(fd);
++}
++#endif
+ 
+ void SetSystemVolume(int percent) {
+     QueueSystemVolume(percent);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.h
+@@ -2,6 +2,13 @@
+ #pragma once
+ 
+ namespace lva::tr {
++
++#ifdef CMCC_S1_SHERPA
++enum class VolumeSource : unsigned char { EspHome = 'E', Sendspin = 'S' };
++enum class VolumeAction : unsigned char { Set = 'V', Mute = 'M' };
++// The board replies with CMCC_VOLUME_STATE after committing the ALSA readback.
++void RequestMedia(VolumeSource source, VolumeAction action, int value);
++#endif
+ 
+ // Queue the latest logical percent for the background hardware worker.
+ void SetSystemVolume(int percent);

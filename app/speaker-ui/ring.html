@@ -1,0 +1,19 @@
+<div class="columns">
+  <section class="panel led">
+    <div class="halo">
+      <i v-for="(rgb,i) in data.lights" :style="{transform:'rotate('+i*30+'deg) translateY(-89px)',background:'rgb('+rgb.join(',')+')'}"></i>
+      <strong>{{prefs.enabled ? prefs.brightness+'%' : '已关闭'}}</strong>
+    </div>
+    <small>灯环实时状态</small>
+    <label class="slide">亮度<input type="range" :value="prefs.brightness" @change="change('ring.brightness',$event.target.value)"><b>{{prefs.brightness}}%</b></label>
+    <label class="row">待机颜色<input type="color" :value="color" @change="change('rgb',$event.target.value)"></label>
+  </section>
+  <section class="panel">
+    <h3>灯光效果</h3>
+    <label v-for="[key,id,text] in lights" class="row">{{text}}
+      <input type="checkbox" role="switch" :checked="prefs[key]" @change="change(id,prefs[key]?'off':'on')">
+    </label>
+    <div class="bar" v-if="prefs.visualizer"><button v-for="(text,key) in {level:'电平',spectrum:'频谱'}"
+      :aria-pressed="prefs.style===key" @click="change('visualizer.style',key)">{{text}}</button></div>
+  </section>
+</div>

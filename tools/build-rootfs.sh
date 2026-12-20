@@ -13,17 +13,20 @@ mkdir -p "$out" "$images"
 if [ ! -d "$src" ]; then
     tar -xJf "/project/.cache/sources/$buildroot.tar.xz" -C /build
 fi
-if [ "$board" != mini-s1 ] && [ ! -x /build/toolchain/bin/aarch64-none-linux-gnu-gcc ]; then
-    archive=/project/.cache/sources/$(awk '$2 ~ /^arm-gnu-toolchain-/ {print $2}' /project/tools/sources.lock)
-    unpack=$(mktemp -d /build/toolchain.XXXXXX)
-    trap 'rm -rf "$unpack"' EXIT
-    tar -xJf "$archive" --strip-components=1 -C "$unpack"
-    mv "$unpack" /build/toolchain
-    trap - EXIT
-fi
+if [ "$board" != mini-s1 ]; then sh /project/tools/prepare-arm64-toolchain.sh; fi
 sh /project/tools/defconfig.sh "$board" > "$out/cmcc_defconfig"
 make -C "$src" O="$out" BR2_EXTERNAL=/project BR2_DEFCONFIG="$out/cmcc_defconfig" defconfig
 cp "$out/cmcc_defconfig" "$images/defconfig"
+if [ "${CMCC_SPEAKER_OS:-0}" = 1 ]; then
+    test "$board" = cmcc-s1
+    grep -qx BR2_PACKAGE_LINUX_VOICE_ASSISTANT_CPP_S1_SHERPA=y "$out/.config"
+    grep -qx BR2_PACKAGE_FDK_AAC=y "$out/.config"
+    if grep -Eq '^BR2_PACKAGE_(LIBFREEAPTX|LIBOPENAPTX)=y$' "$out/.config"; then
+        echo 'S1 Bluetooth accepts only SBC and AAC' >&2
+        exit 1
+    fi
+    ! grep -qx BR2_PACKAGE_CMCC_FACTORY_WAKE=y "$out/.config" || exit 1
+fi
 for option in CMCC_WEB CMCC_DLNA LIBUPNP CMCC_AIRPLAY CMCC_NQPTP BLUEZ5_UTILS_PLUGINS_AUDIO BLUEZ_ALSA FFMPEG_FFMPEG; do
     grep -qx "BR2_PACKAGE_$option=y" "$out/.config" || { echo "Missing required package $option" >&2; exit 1; }
 done
@@ -44,7 +47,12 @@ if [ "$soup_input" != "$(cat "$out/gst1-plugins-good.input" 2>/dev/null || :)" ]
     make -C "$out" gst1-plugins-good-dirclean
     printf '%s\n' "$soup_input" > "$out/gst1-plugins-good.input"
 fi
-aplay_input=$(cat /project/boards/common/patches/bluez-alsa/*.patch | sha256sum)
+aplay_input=$({ cat /project/boards/common/patches/bluez-alsa/*.patch
+    grep -E '^BR2_PACKAGE_(BLUEZ_ALSA|FDK_AAC|LIBFREEAPTX|LIBOPENAPTX|LAME|MPG123|OPUS)=' "$out/.config"
+    if grep -qx BR2_PACKAGE_LIBFREEAPTX=y "$out/.config"; then
+        cat /project/package/libfreeaptx/libfreeaptx.mk
+    fi
+} | sha256sum)
 if [ "$aplay_input" != "$(cat "$out/bluez-alsa.input" 2>/dev/null || :)" ]; then
     make -C "$out" bluez-alsa-dirclean
     printf '%s\n' "$aplay_input" > "$out/bluez-alsa.input"
@@ -55,6 +63,10 @@ for pkg in cmcc-dlna cmcc-airplay cmcc-nqptp linux-voice-assistant-cpp sendspin-
     # Include ordered series, local headers, package rules and patch filenames.
     digest=$(cd "/project/package/$pkg" && {
         find . -type f ! -name '.*' -print0 | sort -z | xargs -0 sha256sum
+        if [ "$pkg" = linux-voice-assistant-cpp ]; then
+            echo "speaker-os=${CMCC_SPEAKER_OS:-0}"
+            if [ "${CMCC_SPEAKER_OS:-0}" = 1 ]; then sha256sum /project/.cache/sources/esphome-2026.12.1-*.proto; fi
+        fi
         if [ "$pkg" = cmcc-airplay ]; then sha256sum ../cmcc-dlna/cmcc-*.h; fi
     } | sha256sum)
     if [ "$digest" != "$(cat "$out/$pkg.input" 2>/dev/null || :)" ]; then
@@ -62,7 +74,7 @@ for pkg in cmcc-dlna cmcc-airplay cmcc-nqptp linux-voice-assistant-cpp sendspin-
         printf '%s\n' "$digest" > "$out/$pkg.input"
     fi
 done
-if [ -d "$out/build/cmcc-factory-wake-1" ] && ! cmp -s /project/app/factory-wake/listen.c "$out/build/cmcc-factory-wake-1/listen.c"; then
+if [ "${CMCC_SPEAKER_OS:-0}" != 1 ] && [ -d "$out/build/cmcc-factory-wake-1" ] && ! cmp -s /project/app/factory-wake/listen.c "$out/build/cmcc-factory-wake-1/listen.c"; then
     make -C "$out" cmcc-factory-wake-dirclean
 fi
 # Buildroot keeps the previous FFmpeg configuration across defconfig changes.

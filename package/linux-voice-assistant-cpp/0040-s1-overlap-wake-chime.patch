@@ -1,0 +1,95 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -280,6 +280,9 @@
+     if (wake_sound_pending_.exchange(false, std::memory_order_acq_rel)) {
+         if (announce_player_ != nullptr) announce_player_->Stop();
+         CancelLocalTurn();
++#ifdef CMCC_S1_SHERPA
++        CancelS1Command();
++#endif
+         pipeline_active_ = false;
+         Unduck();
+         lva::tr::Show(lva::tr::LedState::Idle);
+@@ -337,6 +340,10 @@
+         lva::tr::Show(lva::tr::LedState::Idle);
+     }
+ }
++
++#ifdef CMCC_S1_SHERPA
++static bool S1CommandsEnabled();
++#endif
+ 
+ void Satellite::StartPipeline(const std::string& wake_word_phrase, int beam) {
+     if (state_.mic_muted.load(std::memory_order_relaxed)) return;
+@@ -411,6 +418,19 @@
+     lva::tr::Show(lva::tr::LedState::Listening, beam);
+     Duck();
+ 
++#ifdef CMCC_S1_SHERPA
++    // The post-AEC detector is independent of the HA microphone ring.
++    // Start it at acoustic wake so the chime cannot swallow "zan ting".
++    if (!LocalVoiceEnabled() && state_.HemiaoOnly() && !wake_word_phrase.empty() &&
++        engine_.FactoryModelActive() && S1CommandsEnabled()) {
++        CancelS1Command();
++        if (!++s1_seq_) ++s1_seq_;
++        s1_turn_ = s1_seq_;
++        s1_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(3850);
++        s1_audio_.reserve(4 * 16000);
++        engine_.RequestCommand(s1_turn_);
++    }
++#endif
+     std::error_code sound_marker_error;
+     if (announce_player_ != nullptr &&
+         !std::filesystem::exists("/run/cmcc-ha-wake-chime-off", sound_marker_error)) {
+@@ -473,6 +493,14 @@
+     if (!s1_turn_) return false;
+     if (!pipeline_active_ || state_.mic_muted || household_.Busy()) {
+         OnMicMuted();
++        return true;
++    }
++    // The chime completion callback drains the HA ring. Do not consume
++    // its samples, publish a result or delegate while it is still playing.
++    if (wake_sound_pending_ && std::chrono::steady_clock::now() < s1_until_) return true;
++    if (wake_sound_pending_) {
++        S1Submit('T', true);
++        InterruptTurn();
+         return true;
+     }
+     // Retain at most four seconds of post-chime audio. Do not start an HA
+@@ -550,16 +578,9 @@
+     }
+ 
+ #ifdef CMCC_S1_SHERPA
+-    if (state_.HemiaoOnly() && !wake_word_phrase.empty() &&
+-        engine_.FactoryModelActive() && S1CommandsEnabled()) {
+-        CancelS1Command();
+-        if (!++s1_seq_) ++s1_seq_;
+-        s1_turn_ = s1_seq_;
+-        s1_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(3850);
+-        s1_audio_.reserve(4 * 16000);
+-        engine_.RequestCommand(s1_turn_);
+-        return;
+-    }
++    // The command detector already owns the turn. Keep the HA pre-roll
++    // boundary after the chime, even when the chime failed to play.
++    if (s1_turn_) return;
+ #endif
+     is_streaming_audio_ = true;
+     StartHaRequest(wake_word_phrase);
+@@ -1267,6 +1288,16 @@
+ }
+ 
+ void Satellite::OnDisconnected() {
++#ifdef CMCC_S1_SHERPA
++    // A subscriber can disconnect during the chime or the local command.
++    // Only a subsequent fallback requires a live Assist subscription.
++    if (s1_turn_ && pipeline_active_ && !state_.mic_muted && ha_run_ == HaRun::Idle) {
++        wake_configuration_cancel_ = true;
++        next_wake_configuration_.reset();
++        deferred_configuration_request_.reset();
++        return;
++    }
++#endif
+     household_.Cancel();
+     ha_run_ = HaRun::Idle;
+     RestoreReplyGain();

@@ -1,0 +1,8 @@
+{
+  "name": "cmcc-speaker-ui",
+  "private": true,
+  "type": "module",
+  "scripts": {"build": "node build.mjs"},
+  "dependencies": {"vue": "3.5.48"},
+  "devDependencies": {"@vue/compiler-dom": "3.5.48", "esbuild": "0.28.2"}
+}

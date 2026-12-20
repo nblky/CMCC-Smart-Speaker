@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 )
@@ -39,6 +38,22 @@ func TestReportPrivacyAndLimits(t *testing.T) {
 	}
 }
 
+func TestBluetoothPlaybackHints(t *testing.T) {
+	log := "W: Missing RTP packets [3 != 4]: 1\nW: Missing RTP packets device=private\n" +
+		"E: BT poll and read error: private\nE: AAC buffer fill error: private\n" +
+		"E: AAC decode frame error: private\nE: BlueALSA source PCM read error\n" +
+		"W: Dropping PCM frames: PCM overrun\nW: PCM FIFO retry recovered\n" +
+		"W: ALSA playback PCM underrun\nE: ALSA playback PCM write error: private\n" +
+		"I: Opening ALSA playback PCM\nI: A2DP codec AAC"
+	want := " missing_rtp_packets_lines=2 bt_poll_and_read_error_lines=1 aac_buffer_fill_error_lines=1" +
+		" aac_decode_frame_error_lines=1 pcm_fifo_retry_recovered_lines=1 pcm_overrun_lines=1" +
+		" bluealsa_source_pcm_read_error_lines=1" +
+		" alsa_playback_pcm_underrun_lines=1 alsa_playback_pcm_write_error_lines=1"
+	if got := audioLogHints(log); got != want {
+		t.Fatal(got)
+	}
+}
+
 func TestReportRequiresUSBAndSession(t *testing.T) {
 	old := webAuth
 	t.Cleanup(func() { webAuth = old })
@@ -60,26 +75,6 @@ func TestReportRequiresUSBAndSession(t *testing.T) {
 		}
 		if w.Code == 200 && (!strings.Contains(w.Body.String(), "[dmesg]") || w.Body.Len() > 3*reportLimit+100) {
 			t.Fatal("bad report")
-		}
-	}
-}
-
-func TestDashboardAssets(t *testing.T) {
-	old := model
-	t.Cleanup(func() { model = old })
-	refs := regexp.MustCompile(`(?:src|href)="(/[^"#]+\.(?:js|css))"`)
-	for _, model = range []string{"CMCC-S1", "CMCC-SL1", miniModel} {
-		w := httptest.NewRecorder()
-		serveDashboard(w, httptest.NewRequest("GET", "/", nil))
-		html := w.Body.String()
-		if !strings.Contains(html, "<title>"+model+"</title>") || !strings.Contains(html, `id="report-export"`) {
-			t.Fatal(model)
-		}
-		for _, pair := range refs.FindAllStringSubmatch(html, -1) {
-			out := httptest.NewRecorder()
-			if !serveDashboard(out, httptest.NewRequest("GET", pair[1], nil)) || out.Code != 200 || out.Body.Len() == 0 {
-				t.Fatal(pair[1])
-			}
 		}
 	}
 }

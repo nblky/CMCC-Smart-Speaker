@@ -1,0 +1,79 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Disposable guest-only block disk. Never run on a production device.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+grep -q -- '-cmcc-s1-virt' /proc/version
+grep -qw cmcc_test=service-cold /proc/cmdline
+mount -t sysfs sysfs /sys
+grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
+ip link set lo up
+bb=/bin/busybox
+. /s1-layout
+test "$(cat /sys/block/vda/size)" = 219136
+test "$(cat /sys/block/vda/ro)" = 0
+test "$(cat /sys/block/vda/serial)" = s1-cold-test
+phase=$(cat /phase)
+if [ "$phase" != initial ]; then
+    dd if=/dev/vda iflag=direct bs=131072 | nandwrite -k -q /dev/mtd6 -
+fi
+ubiattach /dev/ubi_ctrl -m 6 -d 1 -O 2048
+if [ "$phase" = initial ]; then ubimkvol /dev/ubi1 -n 0 -N data -m; fi
+mkdir -p /run/cmcc-ha-data/conf /run/cmcc-ha /run/cmcc-config /run/cmcc-s1-data
+mount -t ubifs -o rw,noatime,nodev,nosuid,noexec ubi1:data /run/cmcc-s1-data
+touch /run/cmcc-settings-ready
+sed 's/^export CMCC_USB_\(IP\|PEER\)=.*/export CMCC_USB_\1=127.0.0.1/' /etc/default/cmcc-web >/run/board.env
+mount --bind /run/board.env /etc/default/cmcc-web
+. /etc/default/cmcc-web
+store=/run/cmcc-s1-data/services
+ram=/run/cmcc-service
+[ ! -e "$ram" ] && [ ! -e /run/cmcc-sserverd ] || exit 1
+grep -qx CMCCS1 /proc/asound/card0/id
+sed 's/slave.pcm "cmcc_mix"/slave.pcm "null"/; s/slave.pcm "hw:CMCCS1,1"/slave.pcm "null"/' /etc/asound.conf >/run/asound.conf
+mount --bind /run/asound.conf /etc/asound.conf
+sed '/amixer .* SEL/d' /etc/init.d/S40cmcc-s1-audio >/run/S40
+/bin/sh /run/S40 start
+sha256sum /usr/bin/cmcc-web /usr/bin/cmcc-sserverd
+/etc/init.d/S48cmcc-sserverd start
+/etc/init.d/S49cmcc-web start
+/etc/init.d/S51cmcc-services start
+if [ "$phase" = initial ]; then
+    for i in $(seq 1 50); do [ -S /run/cmcc-media-volume.sock ] && break; sleep .1; done
+    for item in /candidate.pkg /next.pkg; do
+        /usr/bin/cmcc-web service install "$(sha256sum "$item" | cut -d' ' -f1)" < "$item"
+    done
+    head -c 300 /candidate.pkg > "$store/c.pkg"
+else
+    test ! -e /candidate.pkg && test ! -e /next.pkg || exit 1
+fi
+for i in $(seq 1 50); do [ -S /run/cmcc-media-volume.sock ] && break; sleep .1; done
+test "$(wc -c < "$store/c.pkg")" = 300
+grep -q '"highestSequence":3' "$store/state.json"
+case "$phase" in
+    initial|latest) slot=b ;;
+    rollback) slot=a ;;
+    embedded|repeat) slot=embedded ;;
+    *) exit 1 ;;
+esac
+wget -qO- http://127.0.0.1/api/v1/audio | grep -q '"level":33'
+wget -qO- http://127.0.0.1/api/v1/health | grep -q '"service":"cmcc-sserverd"'
+wget -qO /run/ui http://127.0.0.1/remote/
+if [ "$slot" = embedded ]; then
+    [ ! -e "$ram/active" ] && [ ! -L "$ram/active" ] || exit 1
+    if grep -q CMCC-SERVICE-TRIAL /run/ui; then exit 1; fi
+    test "$(readlink /proc/$(cat /run/cmcc-sserverd/pid)/exe)" = /usr/bin/cmcc-sserverd
+else
+    test "$(readlink "$ram/active")" = "$slot"
+    grep -q CMCC-SERVICE-TRIAL /run/ui
+    test "$(readlink /proc/$(cat /run/cmcc-sserverd/pid)/exe)" = "$ram/$slot/cmcc-sserverd"
+fi
+if [ "$phase" = latest ] || [ "$phase" = rollback ]; then echo damage >> "$store/$slot.pkg"; fi
+echo "S1 cold phase=$phase slot=$slot floor=3 volume=33"
+sync
+umount /run/cmcc-s1-data
+ubidetach /dev/ubi_ctrl -d 1
+dd if=/dev/mtd6 of=/dev/vda oflag=direct conv=fsync bs=131072
+sync
+echo S1_COLD_OK
+poweroff -f

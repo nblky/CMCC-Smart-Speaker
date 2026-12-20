@@ -31,6 +31,9 @@ var cmccRing struct {
 	bootUntil     time.Time
 	voicePhase    string
 	direction     *float64
+	confidence    float64
+	lastWake      *s1WakeBearing
+	fading        bool
 	display       [cmccRingLEDs][3]int
 	initialized   bool
 	resetFlashing bool
@@ -288,6 +291,55 @@ func cmccVoiceLights(rgb [3]int, direction *float64) [cmccRingLEDs][3]int {
 	return lights
 }
 
+// The four axis microphones sit between LEDs, 15 degrees from each neighbour.
+// Interpolate a symmetric pair of cores and two dim shoulders. The outer
+// weight reaches zero before it can jump across the 0/360 degree boundary.
+func s1VoiceLights(rgb [3]int, direction *float64) [cmccRingLEDs][3]int {
+	if direction == nil {
+		return [cmccRingLEDs][3]int{0: rgb, 4: rgb, 8: rgb}
+	}
+	var lights [cmccRingLEDs][3]int
+	for i := range lights {
+		d := math.Abs(math.Remainder(15+30*float64(i)-(*direction+180), 360))
+		if d >= 60 {
+			continue
+		}
+		weight := math.Exp2(-max(0, d-15)/15) * min(1, (60-d)/15)
+		for c, v := range rgb {
+			lights[i][c] = int(math.Round(float64(v) * weight))
+		}
+	}
+	return lights
+}
+
+type s1WakeBearing struct {
+	Angle      *float64 `json:"angle"`
+	Confidence float64  `json:"confidence"`
+	At         int64    `json:"at"`
+}
+
+const s1FadeDuration = 800 * time.Millisecond
+
+type s1VoiceTail struct {
+	frame [cmccRingLEDs][3]int
+	until time.Time
+}
+
+func (t *s1VoiceTail) fade(now time.Time) (frame [cmccRingLEDs][3]int, active bool) {
+	remaining := t.until.Sub(now)
+	if remaining <= 0 {
+		return frame, false
+	}
+	f := min(1, float64(remaining)/float64(s1FadeDuration))
+	f = f * f * (3 - 2*f)
+	for i, rgb := range t.frame {
+		for c, v := range rgb {
+			frame[i][c] = int(math.Round(float64(v) * f))
+		}
+	}
+	return frame, true
+}
+
 func s1RingLightsByPWM(frame [cmccRingLEDs][3]int) (pwmFrame [cmccRingLEDs][3]int) {
 	for position, group := range s1RingPWMByPosition {
 		pwmFrame[group] = frame[position]
@@ -355,9 +407,16 @@ func followSpeakerLights() {
 		thinkRGB, speakRGB = [3]int{51, 153, 204}, [3]int{51, 153, 204}
 	}
 	var lastError time.Time
+	var lastVoicePhase string
+	var tail s1VoiceTail
 	lastPercent := -1
 	for now := range ticker.C {
 		phase := cmccVoicePhase()
+		if model == "CMCC-S1" && phase != lastVoicePhase {
+			// cmccVoicePhase returns only known states, including offline.
+			s1RecordVoice(phase)
+			lastVoicePhase = phase
+		}
 		audio, _ := cmccSnapshot()
 		if model == "CMCC-SL1" {
 			value, _, _ := strings.Cut(read("/run/cmcc-speaker.state"), " ")
@@ -374,8 +433,9 @@ func followSpeakerLights() {
 			phase = ""
 		}
 		var direction *float64
+		var confidence float64
 		if phase == "listening" && !singleZoneSpeakerLights() {
-			direction = cmccRecentVoiceDirection(now)
+			direction, confidence = cmccRecentVoiceDirection(now)
 		}
 		var rgb [3]int
 		switch phase {
@@ -397,12 +457,30 @@ func followSpeakerLights() {
 			continue
 		}
 		phaseChanged := phase != cmccRing.voicePhase
+		cmccRing.fading = false
+		if model == "CMCC-S1" {
+			if !cmccRing.settings.Enabled || audio.MicMuted || now.Before(cmccRing.volumeUntil) {
+				tail = s1VoiceTail{}
+			} else if phaseChanged && phase == "" && cmccRing.voicePhase != "" && lastVoicePhase == "idle" {
+				tail.until = now.Add(s1FadeDuration)
+			} else if phase != "" || lastVoicePhase != "idle" {
+				tail.until = time.Time{}
+			}
+			if phaseChanged && phase == "listening" {
+				cmccRing.lastWake = &s1WakeBearing{At: now.Unix()}
+			}
+		}
 		if phase == "" || (phaseChanged && phase == "listening") {
 			cmccRing.direction = nil
+			cmccRing.confidence = 0
 		}
 		directionFound := phase == "listening" && cmccRing.direction == nil && direction != nil
 		if directionFound {
 			cmccRing.direction = direction
+			cmccRing.confidence = confidence
+			if model == "CMCC-S1" {
+				cmccRing.lastWake = &s1WakeBearing{Angle: direction, Confidence: confidence, At: now.Unix()}
+			}
 		}
 		if phaseChanged && phase != "" {
 			cmccRing.volumeUntil = time.Time{}
@@ -428,7 +506,12 @@ func followSpeakerLights() {
 				lights = cmccVoiceLights(prefs.Idle, nil)
 			}
 		case phase != "":
-			lights = s1RingLightsByPWM(cmccVoiceLights(rgb, cmccRing.direction))
+			if model == "CMCC-S1" {
+				lights = s1RingLightsByPWM(s1VoiceLights(rgb, cmccRing.direction))
+				tail.frame = lights
+			} else {
+				lights = s1RingLightsByPWM(cmccVoiceLights(rgb, cmccRing.direction))
+			}
 		case now.Before(cmccRing.volumeUntil):
 			if model == miniModel {
 				// Keep the common orange hue, using the full single-zone PWM range.
@@ -441,6 +524,8 @@ func followSpeakerLights() {
 			}
 		case audio.MicMuted:
 			lights = cmccVoiceLights(muteRGB, nil)
+		case model == "CMCC-S1" && now.Before(tail.until):
+			lights, cmccRing.fading = tail.fade(now)
 		case !playing && sharedVoiceBoard() && exists("/run/cmcc-ha/night"):
 			lights = cmccVoiceLights([3]int{32, 12, 3}, nil)
 		default:
@@ -465,6 +550,32 @@ func followSpeakerLights() {
 
 func toggleReceiverPlayback() {
 	local := currentMusic()
+	if rustMixer {
+		var states map[string]receiver
+		if local.State != "playing" && local.State != "loading" {
+			states = mediaStatus()
+		}
+		target := s1PlaybackTarget(local, states)
+		if target == 0 {
+			return
+		}
+		action := byte('P')
+		if target > 4 {
+			action = 'R'
+		}
+		name, cmd := voicePlayback(action, local, states)
+		if cmd == "" {
+			return
+		}
+		var err error
+		if name == "queue" {
+			err = controlMusic(cmd, 0)
+		} else {
+			err = remotePlayback(name, cmd)
+		}
+		s1TracePlayback("key-164", name, action, err)
+		return
+	}
 	if local.State == "playing" || local.State == "loading" {
 		_ = controlMusic("pause", 0)
 		return

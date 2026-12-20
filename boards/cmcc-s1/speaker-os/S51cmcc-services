@@ -1,0 +1,13 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# S48 and S49 always bring up the embedded service and gateway first.
+case "${1:-}" in
+    start)
+        [ -s /etc/cmcc-s1-service.pub ] && [ -f /run/cmcc-settings-ready ] &&
+            [ -s /run/cmcc-s1-data/services/state.json ] || exit 0
+        . /etc/default/cmcc-web
+        /usr/bin/cmcc-web service restore || logger -t cmcc-service 'Check S1 service recovery and selected release'
+        ;;
+    stop) : ;;
+    *) exit 2 ;;
+esac

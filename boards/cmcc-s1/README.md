@@ -2,6 +2,10 @@
 
 Amlogic A113X（Meson AXG），256 MiB RAM、256 MiB NAND。板上有 RTL8723DS、NTP8810 功放、四路 PDM 麦克风和 12 颗 RGB 灯。正常系统从 `boot` 加载 Linux，挂载 `system` 分区上的 UBIFS 根卷。USB NCM 管理地址为 [192.168.78.1](http://192.168.78.1/)。[返回项目首页](../../README.md)
 
+## CMCC Speaker OS 开发镜像
+
+`make BOARD=cmcc-s1 speaker-os-upgrade` 提供独立的 ARM64 精简系统与 v3 网页包，采用 Rust 混音器、Go 内嵌管理页和 sherpa-onnx。此路径不要求导入原厂唤醒资源。构建方式、内存测量、镜像区别和待测项见 [Speaker OS 说明](speaker-os/README.md)。本页后续命令用于原有固件。
+
 ## 构建带 Recovery 的安装包
 
 从仓库根目录执行。先准备[通用构建环境](../../README.md)、主机上的 `fdtput`、解包后的 S1 原厂根目录，以及与该板匹配的三个原厂引导文件。`STOCK_DIR` 下应有 `u-boot.bin.usb.bl2`、`u-boot.bin.usb.tpl` 和 `boot-multidtb.img`。`AML_PACKER` 指向可执行的 Linux x86_64 版 `aml_image_v2_packer_new`。
@@ -49,7 +53,7 @@ make -j2 BOARD=cmcc-s1 JOBS=8 recovery-upgrade \
 ## 音频、按键与灯环
 
 - 扬声器以 48 kHz 播放。NTP8810 驱动在准备播放时写入原厂 50 条 EQ 系数，十段用户 EQ 在 PCM 层处理。选择「原厂」会让用户层直通。蓝牙串口配置为 2 Mbaud、RTS/CTS。[内核构建脚本](linux/build.sh)
-- `#sound` 的主音量为 0–100，触摸音量键按 12 档调节，橘色灯珠数量对应档位。短按电话键唤醒，长按 6 秒配网。长按播放／暂停键 3.5 秒切换蓝牙。短按麦克风键静音，长按 8 秒恢复出厂设置。[按键定义](../../app/webui/speaker_keys.go) · [提示音来源](rootfs-overlay/usr/share/cmcc-s1/sounds/sources.json)
+- `#sound` 的主音量为 0–100，触摸音量键按 12 档调节，橘色灯珠数量对应档位。短按电话键唤醒，长按 6 秒配网。长按播放／暂停键 3.5 秒切换蓝牙。短按麦克风键切换静音。S1 单键不允许恢复出厂设置。约定仅播放／暂停与麦克风静音两键同时持续按住至少 8 秒才可清空。当前单路 ADC 尚未验证能区分组合键，[.25](../../docs/s1-rust/voice-25.md) 暂停按键恢复出厂。[按键定义](../../app/webui/speaker_keys.go) · [提示音来源](rootfs-overlay/usr/share/cmcc-s1/sounds/sources.json)
 - 麦克风以 16 kHz 采集，播放参考来自 TDM-C 回采。`#voice` 的房间扫频用于测量声学响应，方向校准用于绑定四个拾音孔。按上、右、下、左逐一测量，播放／暂停一侧为 0°。结果存入 `acoustics.json`。[声学处理](../../app/webui/internal/acoustics/)
 
 ### 支持 1488 MHz 引导的首刷包
@@ -72,6 +76,8 @@ make BOARD=cmcc-s1 migration
 make BOARD=cmcc-s1 migration-from-release
 ```
 
-产物在 `out/cmcc-s1/transition/<版本>/migration/`。旧密钥仅由主机侧 `cmcc-transition` 读取。打包程序检查原有 release、内核和 Buildroot 卷的 UBIFS 摘要，在独立临时目录重建过渡根文件系统，不将升级工具或内置 Recovery 写回常规 Buildroot 目标目录。`migration-from-release` 不覆盖常规包或原有 USB 过渡包。
+产物在 `out/cmcc-s1/transition/<版本>/migration-r2/`。旧密钥仅由主机侧 `cmcc-transition` 读取。打包程序检查原有 release、内核和 Buildroot 卷的 UBIFS 摘要，在独立临时目录重建过渡根文件系统，不将升级工具或内置 Recovery 写回常规 Buildroot 目标目录。`migration-from-release` 不覆盖常规包、首版机内迁移包或原有 USB 过渡包。
+
+仅针对已安装 `2026.12.2-dev-migration` 的设备，`make BOARD=cmcc-s1 migration-bootfix` 从 `out/cmcc-s1/transition/2026.12.2-dev/migration/` 读取并校验首版成品，按原包的启动镜像和 Recovery 参数生成独立 SSH 修复脚本，输出到同级 `migration-bootfix/`。此目标不需要签名密钥。操作见[迁移指南](../../docs/s1-migration.md)。
 
 有些 U-Boot 会使用独立设备树。仅过渡内核编入 [S1 分区检查](migration/recovery-window.h)，在注册分区时检查机型、NAND 几何、启动参数、旧标签或可恢复的中断状态。内核只读取闪存。新 Recovery 全分区匹配时按设备树保持只读。[机内工具](../../app/webui/cmd/cmcc-s1-migrate/)负责备份、再次核对、擦写和回读。详见[操作指南](../../docs/s1-migration.md)。

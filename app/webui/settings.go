@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 const runtimeDir = "/run/cmcc-web"
@@ -18,6 +20,7 @@ var webAuth loginConfig
 type loginConfig struct {
 	Scope    string
 	Password string
+	PINHash  string `json:",omitempty"`
 }
 
 // Replace the previous setting only after the new contents have reached storage.
@@ -84,7 +87,15 @@ func loadLogin(dir string) (loginConfig, error) {
 	return cfg, nil
 }
 
+func validPIN(s string) bool {
+	return len(s) >= 6 && len(s) <= 12 && strings.Trim(s, "0123456789") == ""
+}
+
 func (cfg loginConfig) valid() bool {
+	if cfg.PINHash != "" {
+		cost, err := bcrypt.Cost([]byte(cfg.PINHash))
+		return cfg.Scope == "wifi" && cfg.Password == "" && err == nil && cost == bcrypt.DefaultCost
+	}
 	if cfg.Scope == "off" {
 		return cfg.Password == ""
 	}

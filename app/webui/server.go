@@ -6,13 +6,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
-	"embed"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html/template"
 	"io"
 	"log"
 	"net"
@@ -21,46 +19,15 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"golang.org/x/crypto/bcrypt"
 )
-
-//go:embed assets/*
-var assets embed.FS
-
-var dashboard = template.Must(template.ParseFS(assets, "assets/index.html"))
-
-func serveDashboard(w http.ResponseWriter, r *http.Request) bool {
-	if r.Method != http.MethodGet {
-		return false
-	}
-	switch r.URL.Path {
-	case "/favicon.ico":
-		w.WriteHeader(http.StatusNoContent)
-		return true
-	case "/", "/sl1":
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := dashboard.Execute(w, map[string]string{"Model": model, "USB": usbAddress}); err != nil {
-			log.Print(err)
-		}
-		return true
-	case "/style.css", "/speaker-eq.css", "/overview-player.css", "/music.css":
-		w.Header().Set("Content-Type", "text/css; charset=utf-8")
-	case "/app.js", "/theme.js", "/speaker.js", "/music.js", "/wifi-result.js":
-		w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-	default:
-		return false
-	}
-	b, err := assets.ReadFile("assets" + r.URL.Path)
-	if err != nil {
-		http.NotFound(w, r)
-		return true
-	}
-	_, _ = w.Write(b)
-	return true
-}
 
 const musicDir = "/run/cmcc-music"
 const quota = 16 << 20
@@ -255,13 +222,13 @@ func state() map[string]any {
 	}
 	aec := exists("/opt/sl1-voice/bin/sl1-aec")
 	calibrated := exists("/run/sl1-cal/front") && exists("/run/sl1-cal/right")
-	if model == miniModel {
+	if model == miniModel || model == "CMCC-S1" {
 		cmccArray.Lock()
 		aec = cmccArray.referenceReady && time.Since(cmccArray.last) < time.Second
 		calibrated = validCMCCOrientation(cmccArray.profile.Orientation)
 		cmccArray.Unlock()
 	}
-	return map[string]any{"model": model, "alarms": speakerClock.view(time.Now()), "version": firmwareVersion(), "release": "CMCC Speaker OS " + firmwareVersion(), "profile": read("/etc/cmcc-profile"), "kernel": kernel, "usbIP": usbIP, "usbAuto": loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
+	return map[string]any{"model": model, "alarms": speakerClock.view(time.Now()), "version": firmwareVersion(), "release": "CMCC Speaker OS " + firmwareVersion(), "profile": read("/etc/cmcc-profile"), "kernel": kernel, "usbIP": usbIP, "usbAuto": rustMixer || loginSettings().Scope == "wifi", "uptime": int(up), "freeKiB": free,
 		"setupAP": read(setupReady), "setupBLE": cmccImprov.advertising.Load(), "music": currentMusic(),
 		"panel": p, "mic": microphoneStatus(), "media": mediaStatus(), "led": led, "ssid": wifi["ssid"], "wifi": wifi["wpa_state"], "ip": wifi["ip_address"], "bt": exists("/sys/class/bluetooth/hci0"), "btUp": strings.Contains(bt, "UP RUNNING"), "btControl": bt != "", "btPair": pairStatus(), "btSink": exists("/run/cmcc-bt/ready"),
 		"ivw": exists("/opt/sl1-voice/ivw/mini2.jet"), "aec": aec, "calibrated": calibrated,
@@ -320,6 +287,7 @@ func upload(r *http.Request) error {
 }
 
 type input struct {
+	Words              []s1WakeWord
 	Value              *int
 	RGB                []int
 	ID, Password, Name string
@@ -339,23 +307,21 @@ func usbClient(r *http.Request) bool {
 	return err == nil && addr.IP.Equal(net.ParseIP(usbAddress)) && peer == usbPeer
 }
 
-// Reports can include network and device identifiers. A password-free Web
-// session only grants report access over the dedicated USB management link.
+// Speaker OS has one management session for all pages and API routes.
 func reportAccess(r *http.Request) bool {
-	return session(r) && (usbClient(r) || loginSettings().Scope != "off")
+	return session(r) && (rustMixer || usbClient(r) || loginSettings().Scope != "off")
 }
 func session(r *http.Request) bool {
-	cfg := loginSettings()
-	if cfg.Scope == "off" || (usbClient(r) && cfg.Scope == "wifi") {
+	authMu.Lock()
+	defer authMu.Unlock()
+	return sessionLocked(r)
+}
+func sessionLocked(r *http.Request) bool {
+	if webAuth.Scope == "off" || (webAuth.Scope == "wifi" || rustMixer) && usbClient(r) {
 		return true
 	}
 	c, err := r.Cookie("cmcc")
-	if err != nil {
-		return false
-	}
-	authMu.Lock()
-	defer authMu.Unlock()
-	return time.Now().Before(sessions[c.Value])
+	return err == nil && time.Now().Before(sessions[c.Value])
 }
 func login(w http.ResponseWriter, password string) {
 	authMu.Lock()
@@ -365,7 +331,11 @@ func login(w http.ResponseWriter, password string) {
 		return
 	}
 	expected := []byte(webAuth.Password)
-	if len(expected) == 0 || subtle.ConstantTimeCompare([]byte(password), expected) != 1 {
+	ok := len(expected) > 0 && subtle.ConstantTimeCompare([]byte(password), expected) == 1
+	if webAuth.PINHash != "" {
+		ok = validPIN(password) && bcrypt.CompareHashAndPassword([]byte(webAuth.PINHash), []byte(password)) == nil
+	}
+	if !ok {
 		failures++
 		if failures >= 6 {
 			retryAfter = time.Now().Add(30 * time.Second)
@@ -484,6 +454,9 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		serveSetupResult(w, r)
 		return
 	}
+	if rustMixer && serveRemote(w, r) {
+		return
+	}
 	if serveDashboard(w, r) {
 		return
 	}
@@ -495,9 +468,12 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	if action == "session" && r.Method == "GET" {
 		cfg := loginSettings()
 		scope := cfg.Scope
+		if rustMixer && scope == "all" {
+			scope = "wifi"
+		}
 		bypass := scope == "off" || (scope == "wifi" && usbClient(r))
 		kind := "password"
-		if _, e := strconv.ParseUint(cfg.Password, 10, 64); e == nil {
+		if _, e := strconv.ParseUint(cfg.Password, 10, 64); e == nil || cfg.PINHash != "" {
 			kind = "pin"
 		}
 		listen := "all"
@@ -676,13 +652,37 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		fail(w, 415, "JSON required")
 		return
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024)).Decode(&in); err != nil {
+	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+	if action == "voice-restore-calibration" {
+		if model != "CMCC-S1" || !rustMixer {
+			fail(w, 404, "calibration restore unavailable")
+			return
+		}
+		profile, replace, err := decodeS1Calibration(decoder)
+		if err != nil {
+			fail(w, 400, err.Error())
+			return
+		}
+		if err := restoreS1Calibration(profile, replace); err != nil {
+			fail(w, 409, err.Error())
+			return
+		}
+		reply(w, 200, true)
+		return
+	}
+	if err := decoder.Decode(&in); err != nil {
 		fail(w, 400, "invalid JSON")
 		return
 	}
 	var result any = true
 	var err error
 	switch action {
+	case "key-sample":
+		if model != "CMCC-S1" || !rustMixer || !reportAccess(r) {
+			fail(w, 404, "key ADC unavailable")
+			return
+		}
+		result, err = sampleS1Keys(r.Context())
 	case "login":
 		login(w, in.Password)
 		return
@@ -700,6 +700,33 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		}
 		authMu.Lock()
 		defer authMu.Unlock()
+		if rustMixer {
+			// Check the session again under the commit lock: another client
+			// may have enabled a PIN while this request was being decoded.
+			if !sessionLocked(r) {
+				fail(w, 401, "login required")
+				return
+			}
+			if action != "set-auth" || (in.Name != "off" && in.Name != "wifi") || (in.Name == "off" && in.Password != "") || (in.Name == "wifi" && !validPIN(in.Password)) {
+				fail(w, 400, "use a 6-12 digit Wi-Fi PIN or disable login")
+				return
+			}
+			cfg := loginConfig{Scope: in.Name}
+			if cfg.Scope == "wifi" {
+				hash, e := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+				if e != nil {
+					fail(w, 500, "cannot protect PIN")
+					return
+				}
+				cfg.PINHash = string(hash)
+			}
+			err = setLogin(cfg)
+			if err == nil {
+				failures = 0
+				retryAfter = time.Time{}
+			}
+			break
+		}
 		cfg := webAuth
 		switch action {
 		case "set-auth":
@@ -729,12 +756,41 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = setLogin(cfg)
-	case "voice-calibrate", "voice-orient":
+	case "voice-local":
+		if model != "CMCC-S1" || !rustMixer {
+			fail(w, 404, "local commands unavailable")
+			return
+		}
+		err = setS1Local(in.Value)
+	case "voice-wake":
+		if model != "CMCC-S1" || !exists(s1ModelDir+"base.txt") || !exists("/usr/bin/cmcc-kws") {
+			fail(w, 404, "wake settings unavailable")
+			return
+		}
+		err = setS1Wake(in.Words)
+	case "voice-calibrate", "voice-orient", "voice-orient-reset", "voice-cover":
 		if !sharedVoiceBoard() && model != miniModel {
 			fail(w, 404, "microphone array is unavailable")
 			return
 		}
-		if action == "voice-calibrate" {
+		if !measurementMu.TryLock() {
+			fail(w, 409, "measurement already running")
+			return
+		}
+		defer measurementMu.Unlock()
+		if action == "voice-cover" {
+			if model != "CMCC-S1" || !rustMixer || in.Value == nil {
+				fail(w, 400, "invalid S1 cover step")
+				return
+			}
+			result, err = s1CoverStep(r.Context(), in.ID, *in.Value)
+		} else if action == "voice-orient-reset" {
+			if model != "CMCC-S1" {
+				fail(w, 404, "unsupported board")
+				return
+			}
+			err = resetS1Orientation()
+		} else if action == "voice-calibrate" {
 			err = calibrateCMCCRoom()
 		} else if in.Value != nil {
 			err = calibrateCMCCOrientation(*in.Value)
@@ -781,7 +837,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "expected 0 or 1")
 				return
 			}
-			err = changeCMCCAudio(action, *in.Value, nil)
+			err = changeCMCCAudio(action, *in.Value, nil, volumeOrigin{name: "web"})
 		} else if action == "volume-percent" {
 			result, err = panel(fmt.Sprintf("volume-percent %d", *in.Value))
 		} else {
@@ -870,6 +926,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		switch method {
 		case "Play", "Pause", "Next", "Previous", "Stop":
 			err = remotePlayback(in.Name, method)
+			switch in.Name {
+			case "airplay", "dlna", "bluetooth":
+				s1TracePlayback("web", in.Name, map[string]byte{"Pause": 'P', "Play": 'R', "Stop": 'S', "Next": 'N', "Previous": 'A'}[method], err)
+			}
 		default:
 			fail(w, 400, "invalid playback command")
 			return
@@ -1060,6 +1120,12 @@ func usesSharedVolume() bool {
 }
 
 func main() {
+	if len(os.Args) >= 2 && os.Args[1] == "service" {
+		if err := serviceCommand(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 3 && os.Args[1] == "diagnostics" {
 		if err := diagnosticCommand(os.Args[2]); err != nil {
 			log.Fatal(err)
@@ -1088,6 +1154,12 @@ func main() {
 	if len(os.Args) == 2 && os.Args[1] == "load-sounds" {
 		loadCMCCSoundSettings()
 		return
+	}
+	if rustMixer {
+		// Speaker OS on the 256 MiB S1 only. The Go heap target is soft.
+		// Keep these limits local to this process, including on gateway restart.
+		runtime.GOMAXPROCS(2)
+		debug.SetMemoryLimit(10 << 20)
 	}
 	if !storageUnavailable {
 		if err := os.Symlink(configDir, receiverDir); err != nil && !os.IsExist(err) {

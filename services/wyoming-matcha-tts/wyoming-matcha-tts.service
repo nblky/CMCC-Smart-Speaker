@@ -1,0 +1,28 @@
+[Unit]
+Description=Matcha and Vocos RKNN speech synthesis for Home Assistant
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+User=wyoming-tts
+SupplementaryGroups=render video
+WorkingDirectory=/opt/wyoming-matcha-tts
+EnvironmentFile=/etc/default/wyoming-matcha-tts
+Environment=OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
+ExecStart=/opt/wyoming-matcha-tts/venv/bin/python -B -u server.py --host ${TTS_HOST} --ha ${HA_HOST}
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=15
+KillSignal=SIGINT
+LimitCORE=0
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

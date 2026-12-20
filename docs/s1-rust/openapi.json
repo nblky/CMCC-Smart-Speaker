@@ -1,0 +1,897 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "CMCC-S1 本地设备 API",
+    "version": "1.2.0",
+    "description": "当前开发版通过私有 Unix socket 提供 HTTP。无 TCP 监听。每连接一个请求，GET 无正文，PUT 使用 Content-Length，禁止 Transfer-Encoding。请求头最多 2048 字节和 16 个字段，正文最多 128 字节。未知路径返回 404 unknown_route。示例使用默认构建。"
+  },
+  "x-unix-socket": "/run/cmcc-sserverd/api.sock",
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "operationId": "getHealth",
+        "summary": "检查 Rust 进程，独立于音频后端",
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                },
+                "example": {
+                  "service": "cmcc-sserverd",
+                  "version": "0.1.8",
+                  "api_version": 1,
+                  "model": "CMCC-S1"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          }
+        }
+      }
+    },
+    "/api/v1/device/capabilities": {
+      "get": {
+        "operationId": "getCapabilities",
+        "summary": "读取 S1 硬件和构建能力",
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                },
+                "example": {
+                  "model": "CMCC-S1",
+                  "api_version": 1,
+                  "hardware": {
+                    "microphones": 4,
+                    "led_count": 12,
+                    "playback_rate_hz": 48000,
+                    "capture_rate_hz": 16000
+                  },
+                  "features": {
+                    "volume": true,
+                    "media_mute": true,
+                    "mcp_stdio": false,
+                    "microphone_mute": true,
+                    "key_input": false
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          }
+        }
+      }
+    },
+    "/api/v1/audio": {
+      "get": {
+        "operationId": "getAudio",
+        "summary": "读取主音量与静音状态",
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioState"
+                },
+                "example": {
+                  "level": 40,
+                  "percent": 40,
+                  "step": 5,
+                  "mediaMuted": false,
+                  "micMuted": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          },
+          "503": {
+            "$ref": "#/components/responses/audio_unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/audio/volume": {
+      "put": {
+        "operationId": "setVolume",
+        "summary": "设置绝对音量",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Volume"
+              },
+              "example": {
+                "percent": 40
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioState"
+                },
+                "example": {
+                  "level": 40,
+                  "percent": 40,
+                  "step": 5,
+                  "mediaMuted": false,
+                  "micMuted": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          },
+          "415": {
+            "$ref": "#/components/responses/expected_json"
+          },
+          "503": {
+            "$ref": "#/components/responses/audio_unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/audio/mute": {
+      "put": {
+        "operationId": "setMediaMute",
+        "summary": "设置媒体静音，保留麦克风状态",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Mute"
+              },
+              "example": {
+                "muted": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioState"
+                },
+                "example": {
+                  "level": 0,
+                  "percent": 40,
+                  "step": 5,
+                  "mediaMuted": true,
+                  "micMuted": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          },
+          "415": {
+            "$ref": "#/components/responses/expected_json"
+          },
+          "503": {
+            "$ref": "#/components/responses/audio_unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/device/runtime": {
+      "get": {
+        "operationId": "getDeviceRuntime",
+        "summary": "读取当前语音状态和内存快照，不存历史",
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Runtime"
+                },
+                "example": {
+                  "version": "0.1.8",
+                  "firmware": "2026.12.2-dev-s1rust.13",
+                  "kernel": "7.3.10-cmcc-s1",
+                  "totalKiB": 224000,
+                  "availableKiB": 70000,
+                  "kwsAnonKiB": 24576,
+                  "voicePhase": "listening"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          },
+          "503": {
+            "$ref": "#/components/responses/runtime_unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/audio/events": {
+      "get": {
+        "operationId": "getAudioEvents",
+        "summary": "读取内存中最近 32 条音量和语音事件，按记录顺序从旧到新。网页网关另需 USB 或已登录管理会话。",
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioEvents"
+                },
+                "example": {
+                  "events": [
+                    {
+                      "atMs": 1000,
+                      "phase": "speaking"
+                    },
+                    {
+                      "atMs": 1800,
+                      "source": "sserverd",
+                      "before": 24,
+                      "after": 24,
+                      "failed": true
+                    },
+                    {
+                      "atMs": 2010,
+                      "source": "tr-volume",
+                      "before": 24,
+                      "after": 33,
+                      "failed": false
+                    },
+                    {
+                      "atMs": 2500,
+                      "source": "key-115",
+                      "heldMs": 125,
+                      "before": 33,
+                      "after": 42,
+                      "failed": false
+                    },
+                    {
+                      "atMs": 6500,
+                      "source": "local-voice",
+                      "before": 42,
+                      "after": 33,
+                      "failed": false
+                    }
+                  ],
+                  "truncated": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          },
+          "503": {
+            "$ref": "#/components/responses/events_unavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/audio/microphone": {
+      "put": {
+        "operationId": "setMicrophoneMute",
+        "summary": "设置麦克风静音，保留媒体音量和静音状态。失败后读取音频状态，禁止自动重试。",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Mute"
+              },
+              "example": {
+                "muted": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AudioState"
+                },
+                "example": {
+                  "level": 0,
+                  "percent": 40,
+                  "step": 5,
+                  "mediaMuted": true,
+                  "micMuted": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/invalid_request"
+          },
+          "405": {
+            "$ref": "#/components/responses/method_not_allowed"
+          },
+          "413": {
+            "$ref": "#/components/responses/request_too_large"
+          },
+          "415": {
+            "$ref": "#/components/responses/expected_json"
+          },
+          "503": {
+            "$ref": "#/components/responses/audio_unavailable"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "service",
+          "version",
+          "api_version",
+          "model"
+        ],
+        "properties": {
+          "service": {
+            "type": "string",
+            "const": "cmcc-sserverd"
+          },
+          "version": {
+            "type": "string"
+          },
+          "api_version": {
+            "type": "integer",
+            "const": 1
+          },
+          "model": {
+            "type": "string",
+            "const": "CMCC-S1"
+          }
+        }
+      },
+      "Capabilities": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "api_version",
+          "hardware",
+          "features"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "const": "CMCC-S1"
+          },
+          "api_version": {
+            "type": "integer",
+            "const": 1
+          },
+          "hardware": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "microphones",
+              "led_count",
+              "playback_rate_hz",
+              "capture_rate_hz"
+            ],
+            "properties": {
+              "microphones": {
+                "type": "integer",
+                "const": 4
+              },
+              "led_count": {
+                "type": "integer",
+                "const": 12
+              },
+              "playback_rate_hz": {
+                "type": "integer",
+                "const": 48000
+              },
+              "capture_rate_hz": {
+                "type": "integer",
+                "const": 16000
+              }
+            }
+          },
+          "features": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "volume",
+              "media_mute",
+              "mcp_stdio",
+              "microphone_mute",
+              "key_input"
+            ],
+            "properties": {
+              "volume": {
+                "type": "boolean",
+                "const": true
+              },
+              "media_mute": {
+                "type": "boolean",
+                "const": true
+              },
+              "mcp_stdio": {
+                "type": "boolean",
+                "description": "构建是否包含 MCP stdio"
+              },
+              "key_input": {
+                "type": "boolean",
+                "description": "Rust 已打开 CMCC-S1 的 ADC 按键设备"
+              },
+              "microphone_mute": {
+                "type": "boolean",
+                "const": true
+              }
+            }
+          }
+        }
+      },
+      "AudioState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "level",
+          "percent",
+          "step",
+          "mediaMuted",
+          "micMuted"
+        ],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "可听百分比，媒体静音时为 0"
+          },
+          "percent": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "解除媒体静音时的恢复百分比"
+          },
+          "step": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12,
+            "description": "按键档位。媒体静音时保留原档位"
+          },
+          "mediaMuted": {
+            "type": "boolean"
+          },
+          "micMuted": {
+            "type": "boolean"
+          },
+          "micPending": {
+            "type": "boolean",
+            "const": true,
+            "description": "仅在采集门已关闭但硬件静音尚未确认时出现。此时 micMuted 为 true。"
+          }
+        }
+      },
+      "Volume": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "percent"
+        ],
+        "properties": {
+          "percent": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100,
+            "description": "使用整数字面量。0 表示媒体静音并保留恢复音量"
+          }
+        }
+      },
+      "Mute": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "muted"
+        ],
+        "properties": {
+          "muted": {
+            "type": "boolean"
+          }
+        }
+      },
+      "Error": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "enum": [
+              "invalid_request",
+              "unknown_route",
+              "method_not_allowed",
+              "request_too_large",
+              "expected_json",
+              "audio_unavailable",
+              "runtime_unavailable",
+              "events_unavailable"
+            ]
+          }
+        }
+      },
+      "Runtime": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "firmware",
+          "kernel",
+          "totalKiB",
+          "availableKiB",
+          "kwsAnonKiB",
+          "voicePhase"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1
+          },
+          "firmware": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1
+          },
+          "kernel": {
+            "type": "string",
+            "maxLength": 96,
+            "minLength": 1
+          },
+          "totalKiB": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 262144
+          },
+          "availableKiB": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 262144
+          },
+          "kwsAnonKiB": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "已就绪唤醒进程的匿名驻留内存。无已确认的进程或无有效读数时为 null。",
+            "minimum": 0,
+            "maximum": 262144
+          },
+          "voicePhase": {
+            "type": "string",
+            "enum": [
+              "offline",
+              "muted",
+              "idle",
+              "listening",
+              "thinking",
+              "speaking",
+              "error"
+            ]
+          }
+        }
+      },
+      "AudioEvents": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "events",
+          "truncated"
+        ],
+        "properties": {
+          "events": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "atMs",
+                    "phase"
+                  ],
+                  "properties": {
+                    "atMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 253402300799999
+                    },
+                    "phase": {
+                      "type": "string",
+                      "enum": [
+                        "offline",
+                        "idle",
+                        "listening",
+                        "thinking",
+                        "speaking",
+                        "error"
+                      ]
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "atMs",
+                    "source",
+                    "before",
+                    "after",
+                    "failed"
+                  ],
+                  "properties": {
+                    "atMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 253402300799999
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "web",
+                        "sserverd",
+                        "tr-volume",
+                        "socket",
+                        "airplay",
+                        "bluetooth",
+                        "esphome",
+                        "sendspin",
+                        "local-voice"
+                      ]
+                    },
+                    "before": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "after": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "failed": {
+                      "type": "boolean"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "atMs",
+                    "source",
+                    "heldMs",
+                    "before",
+                    "after",
+                    "failed"
+                  ],
+                  "properties": {
+                    "atMs": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 253402300799999
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "key-114",
+                        "key-115"
+                      ]
+                    },
+                    "heldMs": {
+                      "type": "integer",
+                      "minimum": 55,
+                      "maximum": 4294967295
+                    },
+                    "before": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "after": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 100
+                    },
+                    "failed": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "responses": {
+      "invalid_request": {
+        "description": "请求格式、参数或范围错误",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "invalid_request"
+            }
+          }
+        }
+      },
+      "unknown_route": {
+        "description": "路径不存在",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "unknown_route"
+            }
+          }
+        }
+      },
+      "method_not_allowed": {
+        "description": "已知路径不支持此方法",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "method_not_allowed"
+            }
+          }
+        }
+      },
+      "request_too_large": {
+        "description": "消息头或请求体超限",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "request_too_large"
+            }
+          }
+        }
+      },
+      "expected_json": {
+        "description": "PUT 需要 application/json",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "expected_json"
+            }
+          }
+        }
+      },
+      "audio_unavailable": {
+        "description": "音频后端不可用或响应无效。写入结果可能未知，先重读状态",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "audio_unavailable"
+            }
+          }
+        }
+      },
+      "runtime_unavailable": {
+        "description": "S1 系统信息暂不可用",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "runtime_unavailable"
+            }
+          }
+        }
+      },
+      "events_unavailable": {
+        "description": "混音器未运行或事件记录正在更新",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "events_unavailable"
+            }
+          }
+        }
+      }
+    }
+  }
+}

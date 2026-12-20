@@ -4,7 +4,7 @@
 
 ## CMCC-S1 专用过渡包
 
-S1 旧签名版可以选择[机内更新 Recovery 的专用过渡包](s1-migration.md)。本开发版需要真机验证。旧网页接收 `CMCC-S1-<版本>-migration.tar.gz` 后，在过渡系统通过网页或 SSH 明确确认更新。使用该包时跳过下文的 USB 步骤。原有 `*-from-legacy.tar.gz` 方案继续保留。
+S1 旧签名版可以选择[机内更新 Recovery 的专用过渡包](s1-migration.md)。本开发版需要真机验证。旧网页接收 `CMCC-S1-<版本>-migration-r2.tar.gz` 后，在过渡系统通过网页或 SSH 明确确认更新。使用该包时跳过下文的 USB 步骤。原有 `*-from-legacy.tar.gz` 方案继续保留。
 
 ## 先判断需要哪个文件
 

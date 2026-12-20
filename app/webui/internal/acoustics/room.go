@@ -11,8 +11,11 @@ import (
 const SweepFrames = Rate + Rate/2
 
 type RoomProfile struct {
-	DelayMs          float64 `json:"delayMs"`
-	DirectToReverbDB float64 `json:"directToReverbDb"`
+	Array *ArrayHealth `json:"array,omitempty"`
+	// Early impulse responses live only in RAM until restart.
+	EarlyIR          *[4][]float32 `json:"-"`
+	DelayMs          float64       `json:"delayMs"`
+	DirectToReverbDB float64       `json:"directToReverbDb"`
 }
 
 func Sweep() []int16 {

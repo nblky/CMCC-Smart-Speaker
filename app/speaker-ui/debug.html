@@ -1,0 +1,42 @@
+<div class="columns">
+  <section class="panel">
+    <div class="row"><h3>运行状态</h3><button @click="refresh">刷新</button></div>
+    <div class="row">可用内存<b>{{bytes(data.mem.available_kb*1024)}}</b></div>
+    <div class="row">处理器频率<small>{{data.cpu.freq_khz.map(n=>n?n/1000:'—').join(' / ')}} MHz</small></div>
+    <div class="row">调频策略<small>{{data.cpu.governor}} · {{data.cpu.max_khz/1000}} MHz</small></div>
+    <div class="row">负载<small>{{data.load.join(' / ')}}</small></div>
+    <div class="row" v-for="item in data.temps">{{item.name}}<b>{{item.c}} °C</b></div>
+    <div class="row" v-for="item in data.rails">{{item.name}}<small>{{item.mv}} mV</small></div>
+    <div class="row">USB 收 / 发<small>{{bytes(data.net.rx_bytes)}} / {{bytes(data.net.tx_bytes)}}</small></div>
+  </section>
+  <section class="panel">
+    <h3>诊断报告</h3>
+    <p>报告可能包含设备和网络标识，请检查后再分享。</p>
+    <div class="bar"><button class="primary" @click="report(false)">下载报告</button><button @click="report(true)">保存到音箱</button></div>
+    <details><summary>详细指标</summary><pre>{{JSON.stringify(data,null,2)}}</pre></details>
+  </section>
+</div>
+<section class="panel">
+  <h3>系统日志与文件</h3>
+  <div class="bar">
+    <select v-model="selected" @change="log=''" aria-label="日志来源">
+      <option v-for="(text,key) in {log:'内核日志',previous:'上次启动',procs:'进程',sysinfo:'分区和模块'}" :value="key">{{text}}</option>
+      <option v-for="path in files" :value="path">{{path}}</option>
+    </select>
+    <button @click="list">列出诊断文件</button><button class="primary" @click="read">读取</button>
+  </div>
+  <pre v-if="log">{{log}}</pre>
+</section>
+<section class="panel">
+  <details>
+    <summary>远程维护 · SSH</summary>
+    <button v-if="!secure" @click="loadSSH">读取 SSH 配置</button>
+    <form v-else-if="secure.sshAvailable && secure.editable" @submit.prevent="ssh">
+      <small>仅接受公钥。{{secure.sshRunning?'服务运行中':'服务未运行'}}</small>
+      <label>SSH 访问范围<select v-model="secure.ssh"><option value="off">关闭</option><option value="usb">USB</option><option value="any">USB 和局域网</option></select></label>
+      <label>OpenSSH 公钥<textarea rows="4" v-model="secure.keys" spellcheck="false"></textarea></label>
+      <button>应用 SSH 设置</button>
+    </form>
+    <small v-else>SSH 设置不可用</small>
+  </details>
+</section>

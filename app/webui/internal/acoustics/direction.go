@@ -11,9 +11,38 @@ const Rate = 16000
 // Direction estimates the azimuth clockwise from the positive Y axis.
 // The coordinates are in metres and are in the same order as the PCM.
 func Direction(pcm []int16, stride int, positions [][2]float64) (float64, bool) {
+	angle, _, ok := direction(pcm, stride, positions, 16)
+	return angle, ok
+}
+
+// S1Direction takes the four smoothed microphone channels. Speech at the S1's
+// capture gain can have a first-difference RMS well below 16 PCM counts.
+// Reject quiet windows before doing the more expensive pair correlations.
+func S1Direction(pcm []int16, positions [][2]float64) (float64, bool) {
+	angle, _, ok := S1Bearing(pcm, positions)
+	return angle, ok
+}
+
+// S1Bearing also exposes a normalized peak score for diagnostics.
+func S1Bearing(pcm []int16, positions [][2]float64) (float64, float64, bool) {
+	const mics = 4
+	if len(positions) != mics || len(pcm)%mics != 0 {
+		return 0, 0, false
+	}
+	var energy int64
+	for _, sample := range pcm {
+		energy += int64(sample) * int64(sample)
+	}
+	if energy <= int64(len(pcm))*16*16 {
+		return 0, 0, false
+	}
+	return direction(pcm, mics, positions, 4)
+}
+
+func direction(pcm []int16, stride int, positions [][2]float64, minDeltaRMS float64) (float64, float64, bool) {
 	frames := len(pcm) / stride
 	if frames < 128 || len(positions) < 3 || len(positions) > stride {
-		return 0, false
+		return 0, 0, false
 	}
 	const sectors = 72
 	var scores [sectors]float64
@@ -38,7 +67,7 @@ func Direction(pcm []int16, stride int, positions [][2]float64) (float64, bool) 
 					energyA += a * a
 					energyB += b * b
 				}
-				if min(energyA, energyB) > float64(frames)*16*16 {
+				if min(energyA, energyB) > float64(frames)*minDeltaRMS*minDeltaRMS {
 					value := cross / math.Sqrt(energyA*energyB)
 					correlation[lag+maxLag] = value
 					best = max(best, value)
@@ -58,7 +87,7 @@ func Direction(pcm []int16, stride int, positions [][2]float64) (float64, bool) 
 		}
 	}
 	if pairs < 3 {
-		return 0, false
+		return 0, 0, false
 	}
 	best := 0
 	for sector, score := range scores {
@@ -69,10 +98,11 @@ func Direction(pcm []int16, stride int, positions [][2]float64) (float64, bool) 
 	for sector, score := range scores {
 		distance := max(sector, best) - min(sector, best)
 		if min(distance, sectors-distance) >= sectors/8 && scores[best]-score < .08*float64(pairs) {
-			return 0, false
+			return 0, 0, false
 		}
 	}
-	return float64(best) * (360.0 / sectors), scores[best] >= .32*float64(pairs)
+	score := scores[best] / float64(pairs)
+	return float64(best) * (360.0 / sectors), min(1, score), score >= .32
 }
 
 // NearMicrophone identifies the channel dominating the clearest voiced

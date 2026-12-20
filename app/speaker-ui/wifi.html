@@ -1,0 +1,31 @@
+<div class="columns">
+  <section class="panel">
+    <label class="row"><h3>Wi-Fi</h3>
+      <input type="checkbox" role="switch" :disabled="!data.station.controllable" :checked="data.station.enabled" @change="radio('wifi-radio',{value:+!data.station.enabled})">
+    </label>
+    <div class="row">{{data.s.ssid || data.station.saved || '无已保存网络'}}<b>{{data.s.wifi==='COMPLETED'?'已连接':'未连接'}}</b></div>
+    <div class="row">IP 地址<b>{{data.s.ip || '—'}}</b></div>
+    <div v-if="data.station.link.signal" class="row">信号<b>{{data.station.link.signal}}</b></div>
+    <details><summary>网络详情</summary>
+      <div class="row" v-for="(v,k) in {MAC:data.station.mac,IPv4:data.station.ipv4?.join(' '),IPv6:data.station.ipv6?.join(' '),USB:data.s.usbIP}">{{k}}<small>{{v||'—'}}</small></div>
+      <div class="row" v-for="(v,k) in data.station.link">{{k}}<small>{{v}}</small></div>
+      <button class="danger" v-if="data.station.saved" @click="radio('wifi-forget',{name:data.station.saved})">忘记 {{data.station.saved}}</button>
+    </details>
+    <label class="row">配网热点<input type="checkbox" role="switch" :checked="!!data.s.setupAP" @change="radio('wifi-provision',{value:+!data.s.setupAP})"></label>
+    <small v-if="data.s.setupAP">{{data.s.setupAP}}</small>
+    <small v-if="data.s.setupBLE">蓝牙配网广播中</small>
+    <p v-if="result" role="status">{{result}} <a v-if="address" :href="'http://'+address+'/#wifi'">{{address}}</a></p>
+  </section>
+  <section class="panel">
+    <div class="row"><h3>加入网络</h3><button @click="scan" :disabled="!data.station.enabled">扫描</button></div>
+    <small v-if="networks && !networks.length">未发现网络</small>
+    <div class="results">
+      <button class="row" v-for="n in networks" @click="ssid=n.ssid;password=''">{{n.ssid}}<small>{{n.security}} · {{n.signal}} dBm</small></button>
+    </div>
+    <form @submit.prevent="join">
+      <label>网络名称<input v-model="ssid" required maxlength="32"></label>
+      <label>WPA2 密码<input v-model="password" type="password" required minlength="8" maxlength="64" autocomplete="off"></label>
+      <button class="primary" :disabled="!data.station.enabled">连接并保存</button>
+    </form>
+  </section>
+</div>

@@ -17,7 +17,7 @@ import (
 )
 
 func s1InstallState() map[string]any {
-	persistent := s1UpgradeDataAvailable()
+	free, persistent := upgradeDataSpace(fwupgrade.StagedPath)
 	nand := persistent && fwupgrade.KernelOption("root=ubi0:rootfs")
 	state, reason := migrationState()
 	ready := nand && (state == "" || state == "ready") && fwupgrade.CheckRecovery() == nil
@@ -25,6 +25,11 @@ func s1InstallState() map[string]any {
 		"recoveryRequired": nand && !ready,
 		"installReady":     ready,
 		"installedVersion": firmwareVersion(),
+	}
+	if nand {
+		// Snapshot only. Stage still checks available space after cleaning up
+		// a previous unconfirmed upload and before accepting new data.
+		result["stageFreeBytes"] = free
 	}
 	if state != "" {
 		result["recoveryMigration"] = state
@@ -38,9 +43,16 @@ func s1UpgradeDataAvailable() bool {
 }
 
 func upgradeDataAvailable(staged string) bool {
+	_, ok := upgradeDataSpace(staged)
+	return ok
+}
+
+func upgradeDataSpace(staged string) (uint64, bool) {
 	var stat syscall.Statfs_t
-	return configDir != runtimeDir && syscall.Statfs(filepath.Dir(staged), &stat) == nil &&
-		stat.Type == 0x24051905 // UBIFS_SUPER_MAGIC
+	if configDir == runtimeDir || syscall.Statfs(filepath.Dir(staged), &stat) != nil || stat.Type != 0x24051905 {
+		return 0, false // Require UBIFS, never report RAM as firmware staging space.
+	}
+	return uint64(stat.Bavail) * uint64(stat.Bsize), true
 }
 
 func s1StageUpgrade(w http.ResponseWriter, r *http.Request) {
@@ -57,6 +69,12 @@ func s1StageUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer cmccFirmwareCheckMu.Unlock()
+	unlock, err := lockServiceUpdate()
+	if err != nil {
+		fail(w, 409, err.Error())
+		return
+	}
+	defer unlock()
 	if !s1UpgradeDataAvailable() || !fwupgrade.KernelOption("root=ubi0:rootfs") || !migrationComplete() || fwupgrade.CheckRecovery() != nil {
 		fail(w, 409, "installation requires persistent data and matching CMCC-S1 recovery")
 		return
@@ -216,19 +234,21 @@ func queueCMCCReboot() {
 }
 
 func requestSpeakerFactoryReset() error {
+	if model == fwupgrade.Model {
+		return errors.New("S1 cannot verify simultaneous play and mute keys")
+	}
 	if migrationBusy() {
 		return errors.New("Recovery operation busy")
 	}
 	if configDir != "/run/cmcc-config" {
 		return errors.New("persistent settings unavailable")
 	}
-	dir := "/run/cmcc-s1-data"
+	var dir string
 	switch model {
 	case "CMCC-SL1":
 		dir = "/mnt/sl1-userdata"
 	case miniModel:
 		dir = fwupgrade.MiniS1Data
-	case fwupgrade.Model:
 	default:
 		return errors.New("unknown speaker model")
 	}
@@ -250,6 +270,11 @@ func requestSpeakerFactoryReset() error {
 }
 
 func s1ArmUpgrade(id string) error {
+	unlock, err := lockServiceUpdate()
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	if !migrationComplete() {
 		return errors.New("finish Recovery migration and reboot first")
 	}

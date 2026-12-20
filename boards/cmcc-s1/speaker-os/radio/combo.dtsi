@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-2.0-only OR MIT
+/ {
+	aliases { serial1 = &uart_A; };
+};
+
+&sd_emmc_b {
+	no-1-8-v;
+	no-sd;
+	no-mmc;
+	cmcc,combo-uart = <&uart_A>;
+};
+
+/* One UART and one enable pin. Keep them unclaimed until SDIO function 1
+ * identifies the soldered module. The RTL child and XTAL stay unchanged. */
+&uart_A {
+	status = "disabled";
+	cmcc,aic-clocks = <&xtal>, <&clkc CLKID_UART0>, <&clkc CLKID_UART0>;
+};

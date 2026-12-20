@@ -39,6 +39,43 @@ func TestDirectionUsesClockwiseMicrophoneGeometry(t *testing.T) {
 	}
 }
 
+func TestS1DirectionAtLowCaptureGain(t *testing.T) {
+	const frames = 636
+	positions := [][2]float64{{0, .035}, {.035, 0}, {0, -.035}, {-.035, 0}}
+	pcm := make([]int16, frames*4)
+	for deg := 0; deg < 360; deg += 15 {
+		sin, cos := math.Sincos(float64(deg) * math.Pi / 180)
+		for i := range frames {
+			for mic, pos := range positions {
+				at := (float64(i)/Rate + (pos[0]*sin+pos[1]*cos)/343) * 2 * math.Pi
+				pcm[i*4+mic] = int16(math.Round(48*math.Sin(310*at) + 18*math.Sin(940*at) + 12*math.Sin(1810*at)))
+			}
+		}
+		if _, ok := Direction(pcm, 4, positions); ok {
+			t.Fatal("fixture should be below the original differential energy threshold")
+		}
+		got, ok := S1Direction(pcm, positions)
+		if !ok || math.Abs(math.Remainder(got-float64(deg), 360)) > 15 {
+			t.Fatalf("from %d°, direction = %.0f°, valid %v", deg, got, ok)
+		}
+	}
+	for i := range pcm {
+		pcm[i] /= 4
+	}
+	if _, ok := S1Direction(pcm, positions); ok {
+		t.Fatal("accepted a coherent signal below the noise floor")
+	}
+	random := rand.New(rand.NewSource(71))
+	for range 100 {
+		for i := range pcm {
+			pcm[i] = int16(random.Intn(128) - 64)
+		}
+		if _, ok := S1Direction(pcm, positions); ok {
+			t.Fatal("independent microphone noise returned a direction")
+		}
+	}
+}
+
 func TestRoomUsesRecordedReference(t *testing.T) {
 	input := append(make([]int16, Rate/4), Sweep()...)
 	mic := make([]int16, len(input))

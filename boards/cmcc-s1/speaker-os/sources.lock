@@ -1,0 +1,16 @@
+68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6 sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2
+563d33660614cef507161d1417db61672b93b6e461e65f1a8d978f6b27557ede esphome-2026.12.1-api.proto https://raw.githubusercontent.com/esphome/esphome/6f9553c15a904ddc3f38182893304f6f2be6ad61/esphome/components/api/api.proto
+f33fc87a39bdf7066f750d0ed38b25c6c62ca288f1689523985bf915b2c94c3d esphome-2026.12.1-api_options.proto https://raw.githubusercontent.com/esphome/esphome/6f9553c15a904ddc3f38182893304f6f2be6ad61/esphome/components/api/api_options.proto
+c0bf26fb6bee71201992fed8b331d5788041f95c5a38697f10d4926787502916 sherpa-onnx-v2.0.4-linux-aarch64-static-lib.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-linux-aarch64-static-lib.tar.bz2
+f3688e5c97c6f2bf8cfd2bcfb4740005373a281054663162c52b026eebca2de1 sherpa-onnx-2.0.4.tar.gz https://codeload.github.com/k2-fsa/sherpa-onnx/tar.gz/refs/tags/v2.0.4
+28083273643f40fa6477ef9d53986fe216304710c4b1c743b217a4effd016339 sherpa-onnxruntime-linux-aarch64-glibc2_17-Release-1.28.2.zip https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.28.2/onnxruntime-linux-aarch64-glibc2_17-Release-1.28.2.zip
+05ff4b0350eb6e18f670d0c78903b3c5dab436e4321dffd90ef14f26ea6d7c85 sherpa-kaldi-decoder-v0.6.5.tar.gz https://github.com/k2-fsa/kaldi-decoder/archive/refs/tags/v0.6.5.tar.gz
+1f14b426da8701b6e14acf6c72e7517f42710d7239dc2868e6610b8fc46ae4b0 sherpa-kaldi-native-fbank-v1.23.3.tar.gz https://github.com/csukuangfj/kaldi-native-fbank/archive/refs/tags/v1.23.3.tar.gz
+8007cfde794f6c5e287d0e5e22753c1cf3503c9b02512fbcd6dc5d75e5b41fa2 sherpa-kaldifst-v1.9.2.tar.gz https://github.com/k2-fsa/kaldifst/archive/refs/tags/v1.9.2.tar.gz
+9ea090fd9b17cf4edfbc47ab49f0645d1b70eb48cd21047c1897509c379a9ef1 sherpa-openfst-v1.8.5-2026-11-21.tar.gz https://github.com/csukuangfj/openfst/archive/refs/tags/v1.8.5-2026-11-21.tar.gz
+e9c326dc8c05cd1e044c71f30f1b2e34a6161a3b6ecf445d56b53ff1669e3dec sherpa-eigen-5.0.1.tar.gz https://gitlab.com/libeigen/eigen/-/archive/5.0.1/eigen-5.0.1.tar.gz
+4b92eb0c06d10683f7447ce9406cb97cd4b453be18d7279320f7b2f025c10187 sherpa-json-v3.12.0.tar.gz https://github.com/nlohmann/json/archive/refs/tags/v3.12.0.tar.gz
+a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6 sherpa-kissfft-LICENSE https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/COPYING
+4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed sherpa-kissfft-BSD https://raw.githubusercontent.com/mborgerding/kissfft/febd4caeed32e33ad8b2e0bb5ea77542c40f18ec/LICENSES/BSD-3-Clause
+3b510150d34f248a221bb88e1d811238d6c6c18b51231822c42974c39bb07256 sherpa-utf8proc-LICENSE https://raw.githubusercontent.com/JuliaStrings/utf8proc/v2.12.0/LICENSE.md
+c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 sherpa-simple-sentencepiece-LICENSE https://raw.githubusercontent.com/pkufool/simple-sentencepiece/v0.7/LICENSE

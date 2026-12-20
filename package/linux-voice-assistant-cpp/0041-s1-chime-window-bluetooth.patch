@@ -1,0 +1,126 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
+@@ -28,7 +28,9 @@
+     static constexpr const char* kFactoryModelId = "hemiaohemiao";
+     static constexpr const char* kFactoryWakeWord = "和苗和苗";
+ #ifdef CMCC_S1_SHERPA
+-    void RequestCommand(std::uint32_t id) { command_request_.store(id); }
++    void RequestCommand(std::uint32_t id, bool chime = false) {
++        command_request_.store((static_cast<std::uint64_t>(id) << 1) | chime);
++    }
+     std::uint64_t CommandReply() const { return command_reply_.load(); }
+     // Set before Start(). ServerState outlives the engine and its worker.
+     void SetMicMuteSource(const std::atomic<bool>* muted) { mic_muted_ = muted; }
+@@ -75,7 +77,7 @@
+     void ThreadLoop();
+ 
+ #ifdef CMCC_S1_SHERPA
+-    std::atomic<std::uint32_t> command_request_{0};
++    std::atomic<std::uint64_t> command_request_{0};
+     std::atomic<std::uint64_t> command_reply_{0};
+     const std::atomic<bool>* mic_muted_ = nullptr;
+     bool MicMuted() const { return mic_muted_ && mic_muted_->load(std::memory_order_relaxed); }
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -95,18 +95,30 @@
+ #ifdef CMCC_S1_SHERPA
+     std::string phrase;
+     std::atomic<std::uint64_t>* reply = nullptr;
+-    void Command(std::uint32_t id) {
+-        if (id == turn_) return;
++    void Command(std::uint64_t request) {
++        const std::uint32_t id = request >> 1;
++        const bool chime = request & 1;
++        if (id == turn_) {
++            if (id && awaiting_chime_ && !chime) {
++                char end[5] = {'E'};
++                std::memcpy(end + 1, &id, 4);
++                if (!Send(end, sizeof(end))) reset_pending_ = true;
++                awaiting_chime_ = false;
++            }
++            return;
++        }
++        awaiting_chime_ = chime;
+         buffered_ = 0;
+         if (!id) {
+             reset_pending_ = true;
+         } else {
+-            char begin[5] = {'B'};
++            char begin[5] = {chime ? 'H' : 'B'};
+             std::memcpy(begin + 1, &id, 4);
+             reset_pending_ = !Send(begin, sizeof(begin));
+         }
+         turn_ = id;
+     }
++    bool awaiting_chime_ = false;
+     std::uint32_t turn_ = 0;
+ #endif
+     bool Connected() const { return fd_ >= 0; }
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -418,6 +418,9 @@
+     lva::tr::Show(lva::tr::LedState::Listening, beam);
+     Duck();
+ 
++    std::error_code sound_marker_error;
++    const bool play_chime = announce_player_ != nullptr &&
++        !std::filesystem::exists("/run/cmcc-ha-wake-chime-off", sound_marker_error);
+ #ifdef CMCC_S1_SHERPA
+     // The post-AEC detector is independent of the HA microphone ring.
+     // Start it at acoustic wake so the chime cannot swallow "zan ting".
+@@ -426,14 +429,12 @@
+         CancelS1Command();
+         if (!++s1_seq_) ++s1_seq_;
+         s1_turn_ = s1_seq_;
+-        s1_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(3850);
++        s1_until_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(play_chime ? 5050 : 3850);
+         s1_audio_.reserve(4 * 16000);
+-        engine_.RequestCommand(s1_turn_);
++        engine_.RequestCommand(s1_turn_, play_chime);
+     }
+ #endif
+-    std::error_code sound_marker_error;
+-    if (announce_player_ != nullptr &&
+-        !std::filesystem::exists("/run/cmcc-ha-wake-chime-off", sound_marker_error)) {
++    if (play_chime) {
+         if (LocalVoiceEnabled() && local_.stt->Ready()) {
+             local_.stt->PrepareUtterance();
+         }
+@@ -466,7 +467,7 @@
+ }
+ 
+ static bool S1Submit(char action, bool fallback = false) {
+-    if (!action || !std::strchr(fallback ? "NT" : "PRSMUDAN", action)) return false;
++    if (!action || !std::strchr(fallback ? "NTqemlr" : "PRSMUDANBC", action)) return false;
+     const auto at = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+         std::chrono::steady_clock::now().time_since_epoch()).count());
+     char frame[11] = {fallback ? 'F' : 'V', '1', action};
+@@ -518,8 +519,12 @@
+         return true;
+     s1_turn_ = 0;
+     engine_.RequestCommand(0);
+-    const char action = matched ? static_cast<char>(reply & 255) : 0;
+-    if (!action) S1Submit(matched ? 'N' : 'T', true);
++    const char code = matched ? static_cast<char>(reply & 255) : 0;
++    const char action = code && std::strchr("PRSMUDANBC", code) ? code : 0;
++    if (!action) {
++        const char reason = code && std::strchr("qemlr", code) ? code : 'N';
++        S1Submit(matched ? reason : 'T', true);
++    }
+     if (action && S1CommandsEnabled() && !state_.mic_muted) {
+         bool done = false;
+         using Player = lva::audio::PlayerState;
+@@ -580,7 +585,12 @@
+ #ifdef CMCC_S1_SHERPA
+     // The command detector already owns the turn. Keep the HA pre-roll
+     // boundary after the chime, even when the chime failed to play.
+-    if (s1_turn_) return;
++    if (s1_turn_) {
++        // Signal actual playback completion on the PCM worker, including
++        // failed starts. Cancelling the turn also cancels this marker.
++        engine_.RequestCommand(s1_turn_);
++        return;
++    }
+ #endif
+     is_streaming_audio_ = true;
+     StartHaRequest(wake_word_phrase);

@@ -1,0 +1,634 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+export PATH=/run:/usr/sbin:/usr/bin:/sbin:/bin
+. /etc/default/cmcc-web
+ip link set lo up
+mkdir -p /run/cmcc-ha-data/conf /run/cmcc-ha
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    test ! -e /run/cmcc-settings-ready
+    test -x /usr/bin/cmcc-s1-check
+    /bin/sh -n /usr/bin/cmcc-s1-check
+    /etc/init.d/S47cmcc-trial start
+    # S48 must be the only program reading the ADC ladder.
+    start_keys() {
+        rm -f /run/key-events
+        /run/key-test "$@" &
+        key_test=$!
+        for n in $(seq 1 50); do [ -p /run/key-events ] && break; sleep .1; done
+        test -p /run/key-events
+        grep -qx keys /sys/class/input/event*/device/name
+    }
+    stop_keys() {
+        printf q >/run/key-events
+        wait "$key_test"
+    }
+    start_keys
+elif grep -qw cmcc_test=nand /proc/cmdline; then
+    test ! -e /usr/bin/cmcc-s1-check
+    /etc/init.d/S38cmcc-s1-data start
+    test -e /run/cmcc-settings-ready
+    grep -q ' /run/cmcc-s1-data ubifs .*noexec' /proc/mounts
+    echo 'S1-OS S38 UBIFS settings and noexec staging OK'
+else
+    test ! -e /etc/init.d/S47cmcc-trial
+    test ! -e /usr/bin/cmcc-s1-check
+    mkdir -p /run/cmcc-config
+    touch /run/cmcc-settings-ready
+fi
+# Use the installed softvol configuration, plugins and S40 initialization.
+# Only the board-specific routing controls and PCM endpoints are absent here.
+grep -qx CMCCS1 /proc/asound/card0/id || { cat /proc/asound/cards; exit 1; }
+sed 's/slave.pcm "cmcc_mix"/slave.pcm "null"/; s/slave.pcm "hw:CMCCS1,1"/slave.pcm "null"/' \
+    /etc/asound.conf >/run/asound.conf
+mount --bind /run/asound.conf /etc/asound.conf
+sed '/amixer .* SEL/d' /etc/init.d/S40cmcc-s1-audio >/run/S40
+/bin/sh /run/S40 start
+mixer check 0 0
+test -e /run/cmcc-mic-muted
+/etc/init.d/S48cmcc-sserverd start
+if flock -n /run/cmcc-s1-mixer.lock true; then echo 'Rust mixer lock missing'; exit 1; fi
+if grep -qw cmcc_test=mixer-bench /proc/cmdline; then exec /bin/sh /run/mixer-bench; fi
+# No gateway/voice process yet. These commands only reach the dummy card.
+printf TestCard >/sys/class/sound/card0/id
+mixer reject
+printf CMCCS1 >/sys/class/sound/card0/id
+mixer check 0 0
+mixer faults
+aplay -q -D cmcc_speaker -t raw -f S16_LE -c 2 -r 48000 -d 1 /dev/zero
+mixer sweep
+mixer check 0 0
+if grep -qw cmcc_test=web-bench /proc/cmdline; then exec /bin/sh /run/web-bench; fi
+# No guest NIC. Map the board's USB-only management pair to loopback.
+sed 's/^export CMCC_USB_\(IP\|PEER\)=.*/export CMCC_USB_\1=127.0.0.1/' /etc/default/cmcc-web >/run/board.env
+mount --bind /run/board.env /etc/default/cmcc-web
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    # Give the trial its own S48 lifetime. The synthetic ALSA sweep above
+    # would otherwise fill the event ring before the gateway even starts.
+    for attempt in 1 2 3; do
+        previous_pid=$(cat /run/cmcc-sserverd/pid)
+        /etc/init.d/S48cmcc-sserverd restart
+        test "$(cat /run/cmcc-sserverd/pid)" != "$previous_pid"
+        mixer barrier
+        mixer check 0 0
+    done
+    echo 'S1-OS three immediate Rust restarts retained the mixer and muted state'
+    test -e /run/cmcc-mic-muted
+fi
+/etc/init.d/S49cmcc-web start
+for n in $(seq 1 50); do [ -S /run/cmcc-media-volume.sock ] && break; sleep .1; done
+check_page() { wget -T 6 -qO- "http://127.0.0.1/$1" | grep -Fq "$2"; }
+if [ -f /usr/share/cmcc-speaker-ui/index.html ]; then
+    check_page remote/ '/remote/app.js'
+else
+    check_page '' 'src="/speaker.js"'
+    check_page sl1 'data-speaker-os'
+    check_page remote/ 'src="/speaker.js"'
+    check_page speaker.js 'cmcc-firmware-check'
+    echo 'S1-OS embedded Go dashboard and bookmarks OK'
+fi
+check_page api/v1/health cmcc-sserverd
+# The previous RAM comparison image predates the microphone endpoint.
+mic_api=0
+if check_page api/v1/device/capabilities '"microphone_mute":true'; then mic_api=1; fi
+# Test startup with the real saved boot state, before any control is changed.
+check_initial() {
+    if grep -qw cmcc_test=trial /proc/cmdline; then mixer check 0 0; else mixer check 33 1; fi
+}
+check_initial
+# Exercise the production S96 startup script and PulseAudio, using the null
+# sink and a silent, paced ALSA capture device in this QEMU guest only.
+mount /var/lib/pulse
+grep -q ' /var/lib/pulse tmpfs ' /proc/mounts
+echo 'pcm.cmcc_array { type null }' >/run/null.conf
+sed 's/^load-module module-alsa-sink .*/load-module module-null-sink sink_name=cmcc_speaker rate=48000 channels=2 format=s16le/' \
+    /etc/cmcc-ha-pulse.pa >/run/pulse-test.pa
+mount --bind /run/pulse-test.pa /etc/cmcc-ha-pulse.pa
+if ! LD_PRELOAD=/run/pace.so ALSA_CONFIG_PATH=/run/null.conf /etc/init.d/S96cmcc-ha start; then
+    tail -25 /run/cmcc-ha/pulse.log /run/cmcc-ha/voice.log
+    exit 1
+fi
+test -S /run/cmcc-ha/pulse-native
+voice=$(cat /run/cmcc-ha/voice.pid)
+pulse=$(cat /run/cmcc-ha/pulse.pid)
+kill -0 "$voice" "$pulse"
+echo 'S1-OS S96 PulseAudio and voice startup OK'
+ready_count() { grep -c 'CMCC KWS sherpa-onnx .* ready' /run/cmcc-ha/voice.log || :; }
+wait_kws() {
+    wanted=$1
+    for attempt in $(seq 1 180); do
+        kill -0 "$voice" "$pulse"
+        set -- $(pidof cmcc-kws || :)
+        if [ "$#" = 1 ] && [ "$(ready_count)" = "$wanted" ]; then return 0; fi
+        sleep .2
+    done
+    tail -25 /run/cmcc-ha/voice.log
+    exit 1
+}
+wait_muted() {
+    for attempt in $(seq 1 60); do
+        kill -0 "$voice" "$pulse"
+        if ! pidof cmcc-kws >/dev/null && [ ! -d "/proc/$1" ]; then return 0; fi
+        sleep .1
+    done
+    echo 'KWS still resident after mute'
+    exit 1
+}
+for n in $(seq 1 80); do [ -S /tmp/lva-control.sock ] && break; sleep .1; done
+test -S /tmp/lva-control.sock
+sleep 2
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    test "$(ready_count)" = 0
+    if pidof cmcc-kws; then echo 'Unexpected KWS at muted boot'; exit 1; fi
+    echo 'S1-OS muted boot skipped KWS model loading'
+else
+    wait_kws 1
+fi
+check_initial
+# Export only these service responses from the NIC-less synthetic guest. The
+# host runs the same checks as the USB client, without simulating an S1 kernel.
+paths='v1/health v1/device/capabilities v1/device/runtime v1/audio voice integrations firmware-status'
+if grep -qw cmcc_test=trial /proc/cmdline; then paths="$paths session sound-settings v1/audio/events"; fi
+for path in $paths; do
+    body=$(wget -T 6 -qO- "http://127.0.0.1/api/$path")
+    printf 'S1-GUEST-API %s %s\n' "$path" "$body"
+done
+if grep -qw cmcc_test=nand /proc/cmdline; then
+    # Simulate the board ID and boot arguments. Use the guest's real S38
+    # mount, UBI/MTD attributes and BusyBox df to check the old-firmware path.
+    fixture=/run/space-check
+    mkdir -p "$fixture/sys/firmware/devicetree/base" "$fixture/proc"
+    printf 'cmcc,cmcc-s1\000' >"$fixture/sys/firmware/devicetree/base/compatible"
+    echo 'root=ubi0:rootfs' >"$fixture/proc/cmdline"
+    ln -s /run "$fixture/run"
+    ln -s /proc/mounts "$fixture/proc/mounts"
+    ln -s /sys/class "$fixture/sys/class"
+    /bin/sh /run/stage-space.sh --fixture "$fixture" "$(cat /run/stage-size)"
+fi
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    check_page api/v1/audio '"level":0'
+    check_page api/v1/audio '"percent":8'
+    check_page api/v1/audio '"micMuted":true'
+    check_page api/sound-settings '"startup":false'
+    check_page api/session '"listen":"usb"'
+    test -e /run/cmcc-mic-muted
+    test -e /run/cmcc-ha-wake-chime-off
+    echo 'S1-OS trial: USB-only Web, mic and media muted, prompts off'
+    if [ -f /peer-test ]; then
+        cp /peer /run/peer
+        exec /bin/sh /peer-test
+    fi
+    /run/put microphone '{"muted":false}' 200 '"micMuted":false'
+    wait_kws 1
+    if grep -qw cmcc_mic_probe=1 /proc/cmdline; then
+        # Separate, silent trial. Keep media at zero throughout the mic cycle.
+        for stage in open closed; do
+            if [ "$stage" = open ]; then
+                mixer check 0 1
+                for attempt in $(seq 1 40); do
+                    if check_page api/voice '"capture":{'; then break; fi
+                    sleep .1
+                done
+            else
+                child=$(pidof cmcc-kws)
+                /run/put microphone '{"muted":true}' 200 '"micMuted":true'
+                wait_muted "$child"
+                mixer check 0 0
+            fi
+            for path in $paths; do
+                body=$(wget -T 6 -qO- "http://127.0.0.1/api/$path")
+                printf 'S1-MIC-API %s %s %s\n' "$stage" "$path" "$body"
+            done
+            if [ "$stage" = open ] && grep -qw cmcc_watch=1 /proc/cmdline; then
+                sha256sum /usr/bin/linux-voice-assistant-cpp /usr/bin/cmcc-kws
+                for tick in $(seq 0 8); do
+                    [ "$tick" = 0 ] || sleep 1
+                    mixer check 0 1
+                    for path in v1/audio integrations v1/device/runtime voice; do
+                        body=$(wget -T 3 -qO- "http://127.0.0.1/api/$path")
+                        printf 'S1-WATCH %s %s %s\n' "$tick" "$path" "$body"
+                    done
+                done
+            fi
+        done
+        echo 'S1-OS trial mic open and closed, media remained muted'
+        exit 0
+    fi
+    /usr/bin/tr-volume set 33
+fi
+grep -m 1 'CMCC KWS sherpa-onnx .* ready' /run/cmcc-ha/voice.log
+check_page api/v1/audio '"level":33'
+mixer check 33 1
+satellite_frame() {
+    printf '%b' "$1" >/run/test-media-new
+    mv /run/test-media-new /run/pace-media
+    for n in $(seq 1 40); do
+        if [ ! -e /run/pace-media ]; then break; fi
+        sleep .05
+    done
+    test ! -e /run/pace-media
+    # V1 dispatch runs on a separate goroutine.
+    for poll in $(seq 1 20); do
+        if check_page api/v1/audio "\"level\":$2"; then break; fi
+        sleep .05
+    done
+    /usr/bin/tr-volume sync
+    check_page api/v1/audio "\"level\":$2"
+    mixer check "$2" 1
+}
+if grep -qw cmcc_test=nand /proc/cmdline; then
+    # The test-only PCM driver sends from inside the real C++ process.
+    # All credentials, timestamps, mixer frames and both readbacks are real.
+    satellite_frame 'V1D' 25
+    check_page api/voice '"action":"D","result":"ok"'
+    check_page api/v1/audio/events '"source":"local-voice"'
+    sleep 2
+    satellite_frame 'V1U' 33
+    check_page api/voice '"action":"U","result":"ok"'
+    satellite_frame 'T1\0000D' 25
+    sleep .4
+    satellite_frame 'T1\0000U' 33
+    check_page api/v1/audio/events '"source":"esphome"'
+    echo 'S1-OS V1 and T1 steps, satellite PID, Go gateway and Rust stereo readback OK'
+fi
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    # No external HA or player. The test capture driver supplies L1 frames
+    # from the actual satellite process. Check both hardware channels and API.
+    mixer foreign-media
+    /usr/bin/tr-volume sync
+    sleep .2
+    mixer check 33 1
+    check_page api/v1/audio '"level":33'
+    kwspid=$(pidof cmcc-kws)
+    test "$(grep -c '\.ort$' /proc/"$kwspid"/maps)" = 3
+    satellite_frame 'L1EV\0035' 29
+    satellite_frame 'L1SM\0001' 0
+    satellite_frame 'L1SM\0000' 29
+    satellite_frame 'L1EV\0041' 33
+    check_page api/v1/audio/events '"source":"esphome"'
+    check_page api/v1/audio/events '"source":"sendspin"'
+    if wget -T 6 -qO- http://127.0.0.1/api/v1/audio/events | grep -q '"after":75'; then exit 1; fi
+    echo 'S1-OS satellite source PID, ESPHome level, Sendspin mute/restore and 3 ORT mappings OK'
+fi
+/run/put volume '{"percent":27}' 200 '"level":27'
+mixer check 27 1
+mixer locked /run/put volume '{"percent":27}' 200 '"level":27'
+/run/put mute '{"muted":true}' 200 '"level":0'
+check_page api/v1/audio '"percent":27'
+mixer check 0 1
+/run/put mute '{"muted":false}' 200 '"level":27'
+mixer check 27 1
+mixer locked /run/put volume '{"percent":90}' 503 'audio_unavailable'
+check_page api/v1/audio '"level":27'
+mixer check 27 1
+sleep 1
+active_kws=$(pidof cmcc-kws)
+check_kws_snapshot() {
+    current=$(pidof cmcc-kws)
+    test "$(cat /run/cmcc-kws.pid)" = "$current" || { echo "KWS pid file mismatch, running=$current"; exit 1; }
+    sample=$(wget -T 6 -qO- http://127.0.0.1/api/v1/device/runtime)
+    anon=$(printf '%s' "$sample" | sed -n 's/^.*"kwsAnonKiB":\([0-9][0-9]*\).*$/\1/p')
+    actual=$(awk '/^RssAnon:/ {print $2}' "/proc/$current/status")
+    echo "S1-OS KWS sample pid=$current runtime=$anon proc=$actual KiB"
+    test "$anon" -gt 0 && test "$anon" -ge $((actual - 256)) && test "$anon" -le $((actual + 256)) || exit 1
+}
+check_kws_snapshot
+active_mem=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+if [ "$mic_api" = 1 ]; then
+    mixer locked /run/put microphone '{"muted":true}' 503 'audio_unavailable'
+    check_page api/v1/audio '"micPending":true'
+    test -e /run/cmcc-mic-muted
+fi
+mixer locked /bin/sh -ec '
+    if /usr/bin/tr-volume mic 1; then echo "False mute acknowledgement"; exit 1; fi
+    test -e /run/cmcc-mic-muted
+    if /usr/bin/tr-volume mic 0; then echo "False unmute acknowledgement"; exit 1; fi
+    test -e /run/cmcc-mic-muted
+'
+check_page api/v1/audio '"micMuted":true'
+mixer check 27 1
+# ALSA is still on after the locked write. The independent gate must stop KWS.
+wait_muted "$active_kws"
+sleep .5
+check_page api/v1/device/runtime '"kwsAnonKiB":null'
+check_page api/v1/device/runtime '"voicePhase":"muted"'
+muted_mem=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+echo "S1-OS KWS release: active=$active_mem muted=$muted_mem KiB"
+if [ "$mic_api" = 1 ]; then
+    /run/put microphone '{"muted":true}' 200 '"micMuted":true'
+    if wget -T 6 -qO- http://127.0.0.1/api/v1/audio | grep -q micPending; then exit 1; fi
+    mixer locked /run/put microphone '{"muted":false}' 503 'audio_unavailable'
+    check_page api/v1/audio '"micPending":true'
+fi
+/usr/bin/tr-volume mic 1
+mixer check 27 0
+mixer locked /bin/sh -ec 'if /usr/bin/tr-volume mic 0; then exit 1; fi'
+test -e /run/cmcc-mic-muted
+check_page api/v1/audio '"micMuted":true'
+mixer check 27 0
+test "$(ready_count)" = 1
+if pidof cmcc-kws; then exit 1; fi
+if [ "$mic_api" = 1 ]; then
+    /run/put microphone '{"muted":false}' 200 '"micMuted":false'
+    check_page api/v1/audio '"level":27'
+    echo 'S1-OS microphone API locked mute and unmute, pending gate and recovery OK'
+else
+    /usr/bin/tr-volume mic 0
+fi
+wait_kws 2
+check_page api/v1/audio '"micMuted":false'
+mixer check 27 1
+echo 'S1-OS ALSA wrong card, missing and invalid controls, locks, same value and mic interlock OK'
+/usr/bin/tr-volume set 24
+check_page api/v1/audio '"level":24'
+mixer check 24 1
+active_kws=$(pidof cmcc-kws)
+mixer satellite-mic 0
+wait_muted "$active_kws"
+test -e /run/cmcc-mic-muted
+mixer check 24 0
+mixer locked mixer satellite-mic 1
+sleep .6
+test -e /run/cmcc-mic-muted
+mixer check 24 0
+check_page api/v1/audio '"micMuted":true'
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    # Pause the writer long enough for the Go caller to close its sockets.
+    writer=$(cat /run/cmcc-sserverd/pid)
+    kill -STOP "$writer"
+    if /usr/bin/tr-volume set 90; then echo 'Unexpected volume success'; exit 1; fi
+    if /usr/bin/tr-volume mic 0; then echo 'Unexpected mic success'; exit 1; fi
+    kill -CONT "$writer"
+    mixer barrier
+    mixer check 24 0
+    test -e /run/cmcc-mic-muted
+    check_page api/v1/audio '"micMuted":true'
+    check_page api/v1/audio '"level":24'
+    echo 'S1-OS expired volume and microphone commands discarded before ALSA write'
+fi
+test "$(ready_count)" = 2
+if pidof cmcc-kws; then exit 1; fi
+mixer satellite-mic 1
+wait_kws 3
+sleep 1
+check_kws_snapshot
+echo 'S1-OS KWS released twice on mute and resumed once per successful unmute'
+test ! -e /run/cmcc-mic-muted
+mixer check 24 1
+check_page api/v1/audio '"micMuted":false'
+echo 'S1-OS satellite mic datagram, Go gateway and Rust stereo readback OK'
+/etc/init.d/S48cmcc-sserverd stop
+/run/put volume '{"percent":80}' 503 'speaker_unavailable'
+if /usr/bin/tr-volume set 80; then echo 'Unexpected fallback writer'; exit 1; fi
+mixer check 24 1
+/etc/init.d/S48cmcc-sserverd start
+check_page api/v1/audio '"level":24'
+echo 'S1-OS web + Rust + tr-volume OK'
+set -- $(pidof cmcc-kws)
+test "$#" = 1
+for p in $(cat /run/cmcc-web.pid /run/cmcc-sserverd/pid) "$voice" "$pulse" "$1"; do
+    pss=$(awk '/^Pss:/ {print $2}' /proc/$p/smaps_rollup)
+    echo "S1-OS $(cat /proc/$p/comm) Pss: $pss kB $(grep -E '^(VmRSS|RssAnon|Threads):' /proc/$p/status | tr '\n' ' ')"
+done
+echo "S1-OS $(grep MemAvailable /proc/meminfo)"
+if grep -qw cmcc_steady=1 /proc/cmdline; then
+    # Follow the same five tasks, after the gateway and mixer have acknowledged
+    # a read. No clients, new commands, cache drops or host ballooning.
+    pids="$(cat /run/cmcc-web.pid /run/cmcc-sserverd/pid) $voice $pulse $1"
+    for elapsed in $(seq 0 12); do
+        if [ "$elapsed" -ne 0 ]; then sleep 1; fi
+        awk -v sample="$elapsed" 'BEGIN {printf "S1-STEADY %d",sample}
+            /^(MemAvailable|MemFree|Cached|Buffers|Shmem|AnonPages|Slab|PageTables|KernelStack|SReclaimable|SUnreclaim):/ {printf " %s%d",$1,$2}
+            END {print ""}' /proc/meminfo
+        for pid in $pids; do
+            awk -v sample="$elapsed" -v name="$(cat /proc/$pid/comm)" '/^Pss:/ {print "S1-PSS",sample,name,$2}' /proc/$pid/smaps_rollup
+        done
+    done
+    check_page api/v1/audio '"level":24'
+    mixer check 24 1
+    test "$(pidof cmcc-kws)" = "$1"
+fi
+old=$1
+echo "S1-OS checking KWS restart from pid=$old"
+kill -KILL "$old"
+for n in $(seq 1 30); do [ ! -d "/proc/$old" ] && break; sleep .1; done
+test ! -d "/proc/$old" || { echo 'KWS process not reaped'; exit 1; }
+check_page api/v1/device/runtime '"kwsAnonKiB":null' || { echo 'Stale PID still has a reading'; exit 1; }
+echo 'S1-OS stale KWS PID correctly ignored'
+wait_kws 4
+test ! -d "/proc/$old"
+set -- $(pidof cmcc-kws)
+test "$#" = 1 && test "$1" != "$old" || exit 1
+# The ready marker precedes the first inference. Match the warm-up interval
+# used on unmute and verify this is still the same single replacement.
+sleep 1
+test "$(pidof cmcc-kws)" = "$1"
+test "$(ready_count)" = 4
+check_kws_snapshot
+echo 'S1-OS runtime API matched KWS RssAnon, mute, stale PID and restart OK'
+echo 'S1-OS KWS child reaped and restarted once OK'
+kill -0 "$pulse" "$voice"
+check_page api/v1/audio '"level":24'
+mixer check 24 1
+echo 'S1-OS voice boot and KWS restart left media volume unchanged'
+if grep -qw cmcc_test=trial /proc/cmdline; then
+    # Replay the C++ state-file contract and the receiver's absolute volume
+    # input in the isolated guest. No household HA connection or ADC hardware.
+    phase() {
+        printf '%s' "$1" >/run/cmcc-ha-data/test-state
+        mv /run/cmcc-ha-data/test-state /run/cmcc-ha-data/voice-state
+        sleep .2
+        check_page api/voice "\"phase\":\"$1\""
+    }
+    wait_level() {
+        for n in $(seq 1 30); do check_page api/v1/audio "\"level\":$1" && return 0; sleep .1; done
+        echo "Timeout waiting for $1%" >&2
+        return 1
+    }
+    # The Rust restart must have reopened the device without a second reader.
+    check_page api/v1/device/capabilities '"key_input":true'
+    keys_of() {
+        for fd in /proc/"$1"/fd/*; do
+            case "$(readlink "$fd" || :)" in /dev/input/event*) echo key ;; esac
+        done
+    }
+    test "$(keys_of "$(cat /run/cmcc-sserverd/pid)")" = key
+    test -z "$(keys_of "$(cat /run/cmcc-web.pid)")"
+    echo 'S1-OS Rust owns the only ADC input fd after restart; gateway has none'
+    # Queue a real press and release during a pause longer than the maximum
+    # age. Neither receipt time nor timer dispatch may refresh the timestamp.
+    gateway=$(cat /run/cmcc-web.pid)
+    kill -STOP "$gateway"
+    printf 1 >/run/key-events
+    sleep .12
+    printf 0 >/run/key-events
+    sleep 1.1
+    kill -CONT "$gateway"
+    /usr/bin/tr-volume sync
+    sleep .2
+    check_page api/v1/audio '"level":24'
+    mixer check 24 1
+    echo 'S1-OS stale evdev action and foreign K1 sender ignored'
+    # The Rust restart cleared the previous trace. Force a fresh failure in
+    # this generation and prove that the next accepted write starts at 24.
+    mixer locked /run/put volume '{"percent":90}' 503 'audio_unavailable'
+    check_page api/v1/audio '"level":24'
+    mixer check 24 1
+    /usr/bin/tr-volume set 33
+    mixer check 33 1
+    phase listening
+    phase thinking
+    phase speaking
+    # Sub-55 ms contact, then a held press across the end of speech.
+    printf 10 >/run/key-events
+    sleep .2
+    printf 122222222 >/run/key-events
+    phase idle
+    printf 22222222 >/run/key-events
+    sleep .2
+    check_page api/v1/audio '"level":33'
+    mixer check 33 1
+    printf 0 >/run/key-events
+    wait_level 42
+    mixer check 42 1
+    /usr/bin/tr-volume set 33
+    /usr/bin/tr-volume set 33
+    sleep 1
+    check_page api/v1/audio '"level":33'
+    mixer check 33 1
+    # Model identical receiver reports, then eight distinct contact pairs.
+    phase speaking
+    /usr/bin/tr-volume set 40
+    phase idle
+    mixer check 40 1
+    mixer locked /bin/sh -ec 'for n in $(seq 1 8); do /usr/bin/tr-volume set 40; done'
+    check_page api/v1/audio '"level":40'
+    mixer check 40 1
+    for level in 42 50 58 67 75 83 92 100; do
+        printf 1 >/run/key-events
+        sleep .12
+        printf 0 >/run/key-events
+        wait_level "$level"
+        mixer check "$level" 1
+    done
+    printf 1 >/run/key-events
+    sleep .12
+    printf 0 >/run/key-events
+    sleep .25
+    check_page api/v1/audio '"level":100'
+    mixer check 100 1
+    printf d >/run/key-events
+    sleep .12
+    printf D >/run/key-events
+    wait_level 92
+    mixer check 92 1
+    wget -T 8 -qO /run/live-report --header='X-CMCC-Request: 1' --post-data='{}' http://127.0.0.1/api/diagnostics
+    # Only export the bounded event section, never the full diagnostic report.
+    sed -n '/^\[S1 audio events, UTC\]$/,/^$/p' /run/live-report >/run/events
+    cat /run/events
+    test "$(grep -c ' sserverd level=24->24 result=failed$' /run/events)" = 1
+    test "$(grep -c ' tr-volume level=24->33$' /run/events)" = 1
+    test "$(grep -c ' tr-volume ' /run/events)" = 3
+    echo 'S1-OS Rust trace after restart: failed write retained, same-value reports skipped'
+    test "$(grep -c ' key-115 ' /run/events)" = 10
+    test "$(grep -c ' key-114 ' /run/events)" = 1
+    grep -Eq ' key-115 held_ms=[1-9][0-9]+ level=33->42$' /run/events
+    grep -q ' tr-volume level=42->33$' /run/events
+    grep -Eq ' key-115 held_ms=[1-9][0-9]+ level=100->100$' /run/events
+    grep -Eq ' key-114 held_ms=[1-9][0-9]+ level=100->92$' /run/events
+    for state in listening thinking speaking idle; do grep -q " voice=$state$" /run/events; done
+    # The only history emitted on the virtual console is this synthetic replay.
+    wget -T 6 -qO /run/api-events http://127.0.0.1/api/v1/audio/events
+    test "$(wc -c </run/api-events)" -le 4096
+    printf 'S1-AUDIO-EVENTS %s\n' "$(cat /run/api-events)"
+    mixer check 92 1
+    # Remove a device while a key is down. Reject an incomplete replacement.
+    owner=$(cat /run/cmcc-sserverd/pid)
+    printf 1 >/run/key-events
+    sleep .15
+    stop_keys
+    for n in $(seq 1 20); do check_page api/v1/device/capabilities '"key_input":false' && break; sleep .05; done
+    check_page api/v1/device/capabilities '"key_input":false'
+    start_keys partial
+    sleep 1
+    test -z "$(keys_of "$owner")"
+    check_page api/v1/device/capabilities '"key_input":false'
+    /usr/bin/tr-volume set 33
+    mixer check 33 1
+    stop_keys
+    start_keys
+    for n in $(seq 1 70); do check_page api/v1/device/capabilities '"key_input":true' && break; sleep .1; done
+    check_page api/v1/device/capabilities '"key_input":true'
+    test "$(cat /run/cmcc-sserverd/pid)" = "$owner"
+    test "$(keys_of "$owner")" = key
+    test -z "$(keys_of "$gateway")"
+    check_page api/v1/audio '"level":33'
+    mixer check 33 1
+    child=$(pidof cmcc-kws)
+    printf m >/run/key-events
+    sleep .12
+    printf M >/run/key-events
+    wait_muted "$child"
+    test -e /run/cmcc-mic-muted
+    check_page api/v1/audio '"micMuted":true'
+    mixer check 33 0
+    printf m >/run/key-events
+    sleep .12
+    printf M >/run/key-events
+    wait_kws 5
+    test ! -e /run/cmcc-mic-muted
+    check_page api/v1/audio '"micMuted":false'
+    mixer check 33 1
+    stop_keys
+    echo 'S1-OS ADC loss, incomplete map, rebind and two mic key toggles OK'
+    echo 'S1-OS voice phase replay, evdev repeats, 8 same-value commands, 8 steps, limit and audio trace OK'
+else
+    # A second loopback destination is outside the authorized USB pair.
+    deny_lan() {
+        if wget -T 6 -qO /dev/null "http://127.0.0.2/api/$1" 2>/run/lan-access; then exit 1; fi
+        grep -q '403 Forbidden' /run/lan-access
+    }
+    if [ ! -f /usr/share/cmcc-speaker-ui/index.html ] || [ -f /usr/share/cmcc-speaker-ui/app.js.gz ]; then
+        for path in session state security voice firmware-status v1/audio v1/audio/events clock pairing now-playing; do
+            wget -T 8 -qO /dev/null "http://127.0.0.2/api/$path"
+        done
+        CMCC_WEB_LAN=1 /run/put volume '{"percent":24}' 200 '"level":24'
+        CMCC_WEB_LAN=1 /run/put microphone '{"muted":false}' 200 '"micMuted":false'
+        mixer check 24 1
+        echo 'S1-OS optional PIN: LAN and USB management including history OK'
+    else
+    deny_lan v1/audio/events
+    if [ "$mic_api" = 1 ]; then
+        for path in session state security voice firmware-status v1/audio; do deny_lan "$path"; done
+        CMCC_WEB_LAN=1 /run/put volume '{"percent":75}' 403 web_password_required
+        CMCC_WEB_LAN=1 /run/put microphone '{"muted":true}' 403 web_password_required
+        check_page api/v1/audio '"level":24'
+        check_page api/v1/audio '"micMuted":false'
+        mixer check 24 1
+        echo 'S1-OS passwordless LAN management denied and USB management available OK'
+    fi
+    echo 'S1-OS passwordless non-USB history denied OK'
+    fi
+    # Exercise startup migration from the gateway's actual saved file with
+    # Rust still alive, on both the RAM filesystem and simulated NAND.
+    grep -q '"percent":24' /run/cmcc-config/audio.json
+    old_web=$(cat /run/cmcc-web.pid)
+    /etc/init.d/S49cmcc-web stop
+    for n in $(seq 1 50); do [ ! -d "/proc/$old_web" ] && break; sleep .1; done
+    test ! -d "/proc/$old_web"
+    /etc/init.d/S49cmcc-web start
+    for n in $(seq 1 50); do check_page api/v1/audio '"level":24' && break; sleep .1; done
+    check_page api/v1/audio '"level":24'
+    check_page api/v1/audio '"micMuted":false'
+    mixer check 24 1
+    /usr/bin/tr-volume set 37
+    mixer check 37 1
+    check_page api/v1/audio '"level":37'
+    echo 'S1-OS gateway restart restored saved level and accepted next absolute command'
+fi
+# Record the installed files after sampling memory, so reading cold files does
+# not change the measured cache footprint. Only hash public release assets.
+sha256sum /usr/bin/cmcc-web /usr/bin/cmcc-sserverd /usr/bin/linux-voice-assistant-cpp \
+    /usr/bin/cmcc-kws /usr/lib/libonnxruntime.so /usr/lib/libsherpa-onnx-c-api.so \
+    /usr/share/cmcc-kws/* /usr/share/licenses/cmcc-kws/*
+if [ -f /usr/share/cmcc-speaker-ui/index.html ]; then sha256sum /usr/share/cmcc-speaker-ui/*; fi

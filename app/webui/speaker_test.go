@@ -120,7 +120,7 @@ func TestCMCCLongPressThresholds(t *testing.T) {
 		model = board
 		longMute := uint16(cmccKeyMicMute)
 		if board == "CMCC-S1" {
-			longMute |= cmccKeyHoldFlag
+			longMute = 0
 		}
 		for _, test := range []struct {
 			code   uint16

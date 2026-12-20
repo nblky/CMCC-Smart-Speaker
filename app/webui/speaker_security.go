@@ -26,6 +26,11 @@ var cmccSecurityMu sync.Mutex
 func sharedSecurityBoard() bool { return sharedVoiceBoard() || model == miniModel }
 
 func cmccWebScope() string {
+	// Only the isolated, NAND-free trial image has a fixed USB-only policy.
+	// Ignore obsolete web-listen preferences carried by normal upgrades.
+	if rustMixer && configDir != runtimeDir {
+		return "any"
+	}
 	if read(filepath.Join(configDir, "web-listen")) == "usb" {
 		return "usb"
 	}
@@ -114,6 +119,10 @@ func cmccSecurity(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if req.Web != nil {
+			if rustMixer {
+				fail(w, 400, "Web access scope is not configurable")
+				return
+			}
 			if *req.Web != "usb" && *req.Web != "any" {
 				fail(w, 400, "invalid Web access scope")
 				return

@@ -11,7 +11,7 @@
 <link rel="stylesheet" href="/overview-player.css">
 <link rel="stylesheet" href="/music.css">
 </head>
-<body>
+<body{{if .SpeakerOS}} data-speaker-os{{end}}>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.8"/></symbol>
   <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
@@ -376,6 +376,7 @@
           <dt>Name</dt><dd id="bt-name">–</dd>
           <dt data-i18n="bt.addr">Address</dt><dd id="bt-addr">–</dd>
           <dt data-i18n="bt.speaker">Speaker</dt><dd id="bt-speaker">–</dd>
+          <dt data-i18n="bt.codec">Audio codec</dt><dd id="bt-codec">–</dd>
         </dl>
         <div class="ch sub"><h4 data-i18n="bt.paired">Paired phones</h4><button id="bt-pair" disabled data-admin data-i18n="bt.pairing">Pairing mode</button></div>
         <ul class="rows wrap" id="bt-paired"></ul>
@@ -682,17 +683,18 @@
 <template id="auth-fields">
   <label class="field"><span data-i18n="auth.ask">Require login</span>
     <select data-f="scope">
-      <option value="all" data-i18n="auth.all">On Wi-Fi and USB (recommended)</option>
+      {{if not .SpeakerOS}}<option value="all" data-i18n="auth.all">On Wi-Fi and USB (recommended)</option>{{end}}
       <option value="wifi" data-i18n="auth.wifi">On Wi-Fi only: the USB network stays open</option>
       <option value="off" data-i18n="auth.off">Never: no login</option>
     </select></label>
   <p class="callout" data-f="warn-off" hidden data-i18n="auth.warnOff">Without a login, everyone who reaches the web interface can use it: on the USB network everything, and on the Wi-Fi (if it is reachable from all networks) the overview, the volume and the music.</p>
   <div class="wz-step" data-f="cred">
+    {{if .SpeakerOS}}<input type="hidden" data-f="kind" value="pin">{{else}}
     <label class="field"><span data-i18n="auth.with">Login type</span>
       <select data-f="kind">
         <option value="pin" data-i18n="auth.kindPin">PIN: digits only, at least 6</option>
         <option value="password" data-i18n="auth.kindPassword">Password: at least 10 characters</option>
-      </select></label>
+      </select></label>{{end}}
     <p class="callout" data-f="warn-pin" hidden data-i18n="auth.warnPin">The web interface is reachable from the Wi-Fi network. A PIN is quick to guess for a program that keeps trying, even with the pauses the speaker enforces: prefer a password.</p>
     <label class="field"><span data-f="new-label">PIN</span>
       <input data-f="new" type="password" maxlength="128" autocomplete="new-password"></label>

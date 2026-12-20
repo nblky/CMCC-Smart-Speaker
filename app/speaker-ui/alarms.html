@@ -1,0 +1,30 @@
+<div class="columns">
+  <section class="panel">
+    <div class="row"><h3>闹钟</h3><b>{{data.clockReady?data.clock:'等待校时'}}</b></div>
+    <button class="primary" v-if="data.ringing" @click="command('stop')">停止响铃</button>
+    <form class="bar" @submit.prevent="command('add',{at,repeat})">
+      <input type="time" required aria-label="响铃时间" v-model="at">
+      <select aria-label="重复" v-model="repeat"><option v-for="(text,key) in repeats" :value="key">{{text}}</option></select>
+      <button class="primary">添加闹钟</button>
+    </form>
+    <div class="row" v-for="e in data.settings.entries"><b>{{e.at}}</b>{{repeats[e.repeat]}}
+      <button @click="command('delete',{at:e.at,repeat:e.repeat})">删除</button>
+    </div>
+    <small v-if="!data.settings.entries?.length">还没有闹钟</small>
+  </section>
+  <section class="panel">
+    <h3>计时器</h3>
+    <div class="row" v-if="data.seconds"><strong>剩余 {{clock(data.seconds)}}</strong><button @click="command('cancel')">取消计时</button></div>
+    <form class="bar" v-else @submit.prevent="command('timer',{seconds:minutes*60})">
+      <input aria-label="分钟" type="number" required v-model.number="minutes" min="1" max="1440">分钟
+      <button class="primary">开始计时</button>
+    </form>
+    <details><summary>时区与响铃音量</summary>
+      <label class="slide">音量<input type="range" min="1" max="100" v-model.number="volume"><b>{{volume}}%</b></label>
+      <form class="bar" @submit.prevent="command('settings',{offset,volume})">
+        <label>UTC 偏移（分钟）<input type="number" min="-720" max="840" required step="15" v-model.number="offset"></label>
+        <button>保存</button>
+      </form>
+    </details>
+  </section>
+</div>

@@ -112,16 +112,16 @@ func cmccVoicePhase() string {
 	return "offline"
 }
 
-func cmccRecentVoiceDirection(now time.Time) *float64 {
+func cmccRecentVoiceDirection(now time.Time) (*float64, float64) {
 	cmccArray.Lock()
 	defer cmccArray.Unlock()
-	angle, ok := cmccArray.directions.direction(now)
+	angle, confidence, ok := cmccArray.directions.listeningEstimate(now)
 	if !ok {
-		return nil
+		return nil, 0
 	}
 	// Direction estimates start at the top microphone. Report angles from the bottom.
 	angle = math.Mod(angle+180, 360)
-	return &angle
+	return &angle, confidence
 }
 
 type cmccWakeMeter struct {
@@ -225,7 +225,10 @@ func cmccVoiceStatus() map[string]any {
 	var direction *float64
 	var lights [cmccRingLEDs][3]int
 	cmccRing.Lock()
-	if cmccRing.voicePhase == phase {
+	var confidence float64
+	lastWake, fading := cmccRing.lastWake, cmccRing.fading && phase == "idle"
+	if cmccRing.voicePhase == phase || fading {
+		confidence = cmccRing.confidence
 		direction = cmccRing.direction
 		lights = s1RingLightsByPosition(cmccRing.display)
 	}
@@ -233,6 +236,30 @@ func cmccVoiceStatus() map[string]any {
 	var ringFrame any = lights
 	if model == miniModel {
 		ringFrame = speakerRingFrame()
+	}
+	var engine map[string]string
+	var selection []s1WakeWord
+	var configured, active string
+	wakeWord, wakeBinary := "和苗和苗", "/opt/cmcc-factory-wake/listen"
+	if model == "CMCC-S1" && exists("/usr/bin/cmcc-kws") {
+		wakeBinary = "/usr/bin/cmcc-kws"
+		engine = map[string]string{"name": "sherpa-onnx"}
+		const notices = "/usr/share/licenses/cmcc-kws/"
+		if exists(notices + "sherpa-onnx-v2.0.4-LICENSE") {
+			engine["version"] = "2.0.4"
+		}
+		if strings.Contains(read(notices+"MODEL-NOTICE"), "icefall-kws-zipformer-zh-en-3M-2025-12-20") {
+			engine["model"] = "Zipformer zh-en 3M"
+		}
+		configured = s1SavedWake()
+		if exists(s1ModelDir + "base.txt") {
+			selection = parseS1Wake(configured)
+			active = s1ActiveWake()
+		}
+		wakeWord = s1KeywordLabels(configured)
+		if active != "" {
+			wakeWord = s1KeywordLabels(active)
+		}
 	}
 	cmccArray.Lock()
 	defer cmccArray.Unlock()
@@ -253,7 +280,6 @@ func cmccVoiceStatus() map[string]any {
 			}
 		}
 	}
-	wakeWord, wakeBinary := "和苗和苗", "/opt/cmcc-factory-wake/listen"
 	if model == miniModel {
 		wakeWord, wakeBinary = "小度小度", miniWakeRoot+"/listen"
 		if ready && phase != "offline" && phase != "muted" {
@@ -266,6 +292,13 @@ func cmccVoiceStatus() map[string]any {
 	now := time.Now()
 	arrayReady := now.Sub(cmccArray.last) < time.Second
 	meter := cmccArray.wakeMeter.current(now, arrayReady, phase)
+	if model == "CMCC-S1" && phase == "idle" && arrayReady && ready && cmccArray.record == nil && cmccArray.roomRound == 0 {
+		if bearing, score, ok := cmccArray.directions.estimate(now); ok {
+			confidence = score
+			fromBottom := math.Mod(bearing+180, 360)
+			direction = &fromBottom
+		}
+	}
 	echo := arrayReady && cmccArray.referenceReady && phase != "muted" && phase != "offline"
 	if model == "CMCC-S1" {
 		echo = meter != nil && meter.EchoActive && meter.ReferenceActive
@@ -279,17 +312,43 @@ func cmccVoiceStatus() map[string]any {
 	}
 	return map[string]any{
 		"phase": phase, "esphomeEnabled": esphome,
-		"wakeWord":         wakeWord,
-		"wakeAvailable":    exists(wakeBinary),
-		"echoCancellation": echo,
-		"wakeMeter":        meter,
-		"arrayReady":       arrayReady,
-		"direction":        direction,
-		"ringLights":       ringFrame,
-		"indicatorRGB":     indicator,
-		"microphoneMap":    cmccArray.profile.Orientation,
-		"microphoneDbfs":   micLevels,
-		"orientationReady": ready, "axesSaved": axesSaved,
+		"coverAvailable":      model == "CMCC-S1" && rustMixer,
+		"wakeWord":            wakeWord,
+		"wakeEngine":          engine,
+		"wakeWords":           selection,
+		"localCommands":       s1CommandStatus(),
+		"wakeApplied":         active != "" && active == configured,
+		"roomRound":           cmccArray.roomRound,
+		"roomRounds":          cmccArray.profile.RoomRounds,
+		"measuring":           cmccArray.record != nil || cmccArray.roomRound != 0,
+		"wakeAvailable":       exists(wakeBinary),
+		"echoCancellation":    echo,
+		"wakeMeter":           meter,
+		"arrayReady":          arrayReady,
+		"direction":           direction,
+		"directionConfidence": confidence,
+		"lastWakeBearing":     lastWake,
+		"ringFading":          fading,
+		"ringLights":          ringFrame,
+		"indicatorRGB":        indicator,
+		"microphoneMap":       cmccArray.profile.Orientation,
+		"microphoneDbfs":      micLevels,
+		"orientationReady":    ready, "axesSaved": axesSaved,
 		"profile": cmccArray.profile.Room,
 	}
+}
+
+// Report the labels actually installed alongside the single S1 detector.
+func s1KeywordLabels(config string) string {
+	var labels []string
+	for _, line := range strings.Split(config, "\n") {
+		line, _, _ = strings.Cut(line, "#")
+		for _, token := range strings.Fields(line) {
+			if strings.HasPrefix(token, "@") && len(token) > 1 {
+				labels = append(labels, token[1:])
+				break
+			}
+		}
+	}
+	return strings.Join(labels, "、")
 }

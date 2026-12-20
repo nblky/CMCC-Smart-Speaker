@@ -1,0 +1,68 @@
+Subject: [PATCH] io: allow one bounded retry on S1 A2DP sink backpressure
+
+Opt in from the S1 receiver service only. Never wait for an already
+stalled sink. No additional audio queue or normal-path polling.
+
+--- a/src/io.c
++++ b/src/io.c
+@@ -16,6 +16,8 @@
+ #include <pthread.h>
+ #include <stdbool.h>
+ #include <stdint.h>
++#include <stdlib.h>
++#include <time.h>
+ #include <string.h>
+ #include <unistd.h>
+ 
+@@ -225,6 +227,9 @@
+ 	const int fd = pcm->fd;
+ 	const uint8_t *buffer_ = buffer;
+ 	size_t len = samples * BA_TRANSPORT_PCM_FORMAT_BYTES(pcm->format);
++	static _Thread_local bool stalled;
++	static _Thread_local time_t log_after;
++	bool waited = false;
+ 	ssize_t ret;
+ 
+ 	do {
+@@ -234,14 +239,24 @@
+ 			case EINTR:
+ 				continue;
+ 			case EAGAIN:
++				/* S1 A2DP sink only. One 44.1 kHz AAC packet spans about
++				 * 23 ms. Allow a single bounded wait for a pipe page.
++				 * A stalled consumer must drain before we wait again. */
++				if (!waited && !stalled && getenv("CMCC_S1_BT_RETRY") != NULL) {
++					struct pollfd pfd = { fd, POLLOUT, 0 };
++					waited = true;
++					if (poll(&pfd, 1, 25) > 0 && pfd.revents == POLLOUT)
++						continue;
++				}
++				stalled = true;
+ 				/* If the client is so slow that the FIFO fills up, then it
+ 				 * is inevitable that audio frames will be eventually be
+ 				 * dropped in the bluetooth controller if we block here.
+ 				 * It is better that we discard frames here so that the
+ 				 * decoder is not interrupted. */
+ 				warn("Dropping PCM frames: %s", "PCM overrun");
+-				ret = len;
+-				break;
++				ret = samples;
++				goto final;
+ 			case EPIPE:
+ 				/* This errno value will be received only, when the SIGPIPE
+ 				 * signal is caught, blocked or ignored. */
+@@ -258,6 +273,14 @@
+ 
+ 	} while (len != 0);
+ 
++	stalled = false;
++	if (waited) {
++		struct timespec now;
++		if (clock_gettime(CLOCK_MONOTONIC, &now) == 0 && now.tv_sec >= log_after) {
++			warn("PCM FIFO retry recovered");
++			log_after = now.tv_sec + 5;
++		}
++	}
+ 	/* It is guaranteed, that this function will write data atomically. */
+ 	ret = samples;
+ 

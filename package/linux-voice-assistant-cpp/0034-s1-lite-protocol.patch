@@ -1,0 +1,53 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/CMakeLists.txt
+@@ -16,7 +16,13 @@
+ message(STATUS "Found protoc: ${PROTOC_EXECUTABLE}")
+ 
+ find_package(PkgConfig REQUIRED)
+-pkg_check_modules(PROTOBUF REQUIRED IMPORTED_TARGET protobuf)
++option(CMCC_S1_PROTO_LITE "Use the S1 wire-only protobuf runtime" OFF)
++if(CMCC_S1_PROTO_LITE)
++    pkg_check_modules(PROTOBUF REQUIRED IMPORTED_TARGET protobuf-lite)
++    set(PROTO_CPP_OPTIONS "lite:")
++else()
++    pkg_check_modules(PROTOBUF REQUIRED IMPORTED_TARGET protobuf)
++endif()
+ message(STATUS "Found protobuf ${PROTOBUF_VERSION} via pkg-config")
+ 
+ set(PROTO_SRC_DIR  "${CMAKE_SOURCE_DIR}/proto")
+@@ -41,14 +47,21 @@
+     OUTPUT  ${PROTO_GEN_SRCS} ${PROTO_GEN_HDRS}
+     COMMAND ${PROTOC_EXECUTABLE}
+             --proto_path=${PROTO_SRC_DIR}
+-            --cpp_out=${PROTO_GEN_DIR}
++            --cpp_out=${PROTO_CPP_OPTIONS}${PROTO_GEN_DIR}
+             ${PROTO_FILES}
+     DEPENDS ${PROTO_FILES}
+     COMMENT "Generating ESPHome API protobuf C++ sources"
+     VERBATIM
+ )
+ 
+-add_library(lva_proto OBJECT ${PROTO_GEN_SRCS})
++if(CMCC_S1_PROTO_LITE)
++    # protoc still reads both release schemas. The option registrations
++    # reference full descriptor types and are only needed by reflection.
++    add_library(lva_proto OBJECT "${PROTO_GEN_DIR}/api.pb.cc")
++    target_compile_options(lva_proto PRIVATE -Os -ffunction-sections -fdata-sections)
++else()
++    add_library(lva_proto OBJECT ${PROTO_GEN_SRCS})
++endif()
+ target_include_directories(lva_proto PUBLIC ${PROTO_GEN_DIR})
+ target_link_libraries(lva_proto PUBLIC PkgConfig::PROTOBUF)
+ target_compile_options(lva_proto PRIVATE
+@@ -297,6 +310,11 @@
+         ${CMAKE_DL_LIBS}
+ )
+ 
++if(CMCC_S1_PROTO_LITE)
++    target_compile_options(linux-voice-assistant-cpp PRIVATE -ffunction-sections -fdata-sections)
++    target_link_options(linux-voice-assistant-cpp PRIVATE -Wl,--gc-sections,--as-needed)
++endif()
++
+ install(TARGETS linux-voice-assistant-cpp RUNTIME DESTINATION bin)
+ 
+ # Dev tool: dump MicroFeatures for a WAV (one 40-float frame per line).

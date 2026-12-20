@@ -192,3 +192,84 @@ func TestWifiJoinResult(t *testing.T) {
 	cmccProvision.expires = time.Now().Add(-time.Second)
 	request(cmccProvision.ip, origin, cmccProvision.joinID, 404)
 }
+
+func TestSpeakerOSManagement(t *testing.T) {
+	oldModel, oldDir, oldAuth, oldRust, oldSessions := model, configDir, webAuth, rustMixer, sessions
+	model, configDir, webAuth, rustMixer, sessions = "CMCC-S1", t.TempDir(), loginConfig{Scope: "off"}, true, map[string]time.Time{}
+	t.Cleanup(func() {
+		model, configDir, webAuth, rustMixer, sessions = oldModel, oldDir, oldAuth, oldRust, oldSessions
+	})
+	const lan, client = "192.168.1.4", "192.168.1.10"
+	cookie := ""
+	request := func(local, peer, method, path, body string, status int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := httptest.NewRequest(method, "http://"+local+path, strings.NewReader(body))
+		r.RemoteAddr = net.JoinHostPort(peer, "32000")
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("X-CMCC-Request", "1")
+		r.Header.Set("Origin", "http://"+local)
+		r.Header.Set("X-Forwarded-For", usbPeer)
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: "cmcc", Value: cookie})
+		}
+		r = r.WithContext(context.WithValue(r.Context(), http.LocalAddrContextKey, &net.TCPAddr{IP: net.ParseIP(local), Port: 80}))
+		w := httptest.NewRecorder()
+		serve(w, r)
+		if w.Code != status {
+			t.Fatalf("%s %s got %d, want %d: %s", method, path, w.Code, status, w.Body.String())
+		}
+		return w
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "web-listen"), []byte("usb"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/", "/sl1"} {
+		body := request(lan, client, "GET", path, "", 200).Body.String()
+		if !strings.Contains(body, "<body data-speaker-os>") || !strings.Contains(body, `src="/speaker.js"`) ||
+			strings.Contains(body, `href="/remote/"`) || strings.Contains(body, `data-i18n="auth.all"`) ||
+			strings.Contains(body, `data-i18n="auth.kindPassword"`) {
+			t.Fatal("expected Go dashboard with optional Wi-Fi PIN")
+		}
+	}
+	for _, path := range []string{"/remote", "/remote/"} {
+		if request(lan, client, "GET", path, "", 302).Header().Get("Location") != "/" {
+			t.Fatal("wrong dashboard redirect")
+		}
+	}
+	for _, path := range []string{"/api/session", "/api/security", "/api/clock", "/api/pairing"} {
+		request(lan, client, "GET", path, "", 200)
+		request(usbAddress, usbPeer, "GET", path, "", 200)
+	}
+	request(lan, client, "POST", "/api/security", `{"web":"usb"}`, 400)
+	for _, bad := range []string{`{"name":"all","password":"123456"}`, `{"name":"wifi","password":"12345"}`, `{"name":"wifi","password":"a23456"}`, `{"name":"wifi","password":"1234567001234"}`} {
+		request(lan, client, "POST", "/api/set-auth", bad, 400)
+	}
+	request(lan, client, "POST", "/api/usb-auto", `{"value":0}`, 400)
+	request(lan, client, "POST", "/api/password", `{"password":"123456"}`, 400)
+	request(lan, client, "POST", "/api/set-auth", `{"name":"wifi","password":"01234567"}`, 200)
+	saved, err := loadLogin(configDir)
+	if err != nil || saved.PINHash == "" || saved.Password != "" {
+		t.Fatal("PIN was not protected")
+	}
+	webAuth = saved
+	request(usbAddress, client, "GET", "/api/security", "", 401)
+	request(lan, usbPeer, "GET", "/api/security", "", 401)
+	request(usbAddress, usbPeer, "GET", "/api/security", "", 200)
+	for _, path := range []string{"v1/audio", "v1/audio/events", "security", "voice", "state", "firmware-status", "now-playing", "clock", "pairing"} {
+		request(lan, client, "GET", "/api/"+path, "", 401)
+	}
+	request(lan, client, "PUT", "/api/v1/audio/microphone", `{"muted":true}`, 401)
+	request(lan, client, "POST", "/api/set-auth", `{"name":"off"}`, 401)
+	request(lan, client, "POST", "/api/login", `{"password":"123456"}`, 401)
+	res := request(lan, client, "POST", "/api/login", `{"password":"01234567"}`, 200)
+	cookie = res.Result().Cookies()[0].Value
+	request(lan, client, "GET", "/api/security", "", 200)
+	request(lan, client, "POST", "/api/set-auth", `{"name":"wifi","password":"654321"}`, 200)
+	request(lan, client, "GET", "/api/security", "", 401)
+	request(usbAddress, usbPeer, "POST", "/api/set-auth", `{"name":"off"}`, 200)
+	request(lan, client, "GET", "/api/security", "", 200)
+	webAuth = loginConfig{Scope: "all", Password: "old password"}
+	request(lan, client, "GET", "/api/security", "", 401)
+	request(usbAddress, usbPeer, "GET", "/api/security", "", 200)
+	request(lan, client, "POST", "/api/login", `{"password":"old password"}`, 200)
+}

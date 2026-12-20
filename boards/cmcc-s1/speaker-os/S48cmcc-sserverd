@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -eu
+. /etc/default/cmcc-web
+[ "$CMCC_MODEL" = CMCC-S1 ] || exit 1
+umask 077
+run=/run/cmcc-sserverd
+bin=/usr/bin/cmcc-sserverd
+if [ -s /etc/cmcc-s1-service.pub ] && [ -L /run/cmcc-service/active ]; then
+    case "$(readlink /run/cmcc-service/active)" in
+        a|b|c) bin=$(readlink -f /run/cmcc-service/active/cmcc-sserverd) ;;
+        *) exit 1 ;;
+    esac
+fi
+running() { [ -s "$run/pid" ] && start-stop-daemon -K -t -q -p "$run/pid" -x "$bin"; }
+# /proc/PID/exe can disappear during exit before the last evdev reference
+# and both flock owners are gone. Never unlink a live instance's sockets.
+released() {
+    [ ! -d "$run" ] || (flock -n 8 && flock -n 9) 8<"$run" 9>>/run/cmcc-s1-mixer.lock
+}
+case "${1:-}" in
+    start)
+        running && exit 0
+        mkdir -p "$run"
+        chmod 0700 "$run"
+        released || exit 1
+        rm -f "$run/api.sock" "$run/mixer.sock"
+        start-stop-daemon -S -q -b -m -p "$run/pid" -x "$bin" -O "$run/log" -- --s1-mixer
+        for attempt in $(seq 1 30); do
+            if [ -S "$run/api.sock" ] && [ -S "$run/mixer.sock" ] && running; then exit 0; fi
+            sleep .1
+        done
+        exit 1 ;;
+    stop)
+        if running; then start-stop-daemon -K -q -p "$run/pid" -x "$bin"; fi
+        for attempt in $(seq 1 30); do
+            if ! running && released; then rm -f "$run/pid" "$run/api.sock" "$run/mixer.sock"; exit 0; fi
+            sleep .1
+        done
+        exit 1 ;;
+    restart) "$0" stop; "$0" start ;;
+    *) exit 2 ;;
+esac

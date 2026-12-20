@@ -1,0 +1,6 @@
+<div class="feedback" v-if="loading || error" role="status">
+  {{error || '读取中…'}} <button v-if="error" @click="refresh">重试</button>
+</div>
+<fieldset v-if="data" :disabled="locked || loading">
+  <!--content-->
+</fieldset>

@@ -88,7 +88,7 @@ func followCMCCAirPlayVolume() {
 			continue
 		}
 		if sender != local.audiblePercent() {
-			if err := changeCMCCAudio("volume-percent", sender, &currentRevision); err != nil {
+			if err := changeCMCCAudio("volume-percent", sender, &currentRevision, volumeOrigin{name: "airplay"}); err != nil {
 				continue
 			}
 			currentRevision++

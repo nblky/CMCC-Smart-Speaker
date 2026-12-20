@@ -1,0 +1,86 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Only the dual image ships this script. Never probe a UART to guess a chip.
+set -eu
+pid=/run/cmcc-s1-bt-hci.pid
+
+detect() {
+    for func in /sys/bus/sdio/devices/*:1; do
+        [ -r "$func/modalias" ] && read -r id < "$func/modalias" || continue
+        case "$id" in
+            sdio:c??v024CdD723|sdio:c??v024CdD724) echo rtl8723ds ;;
+            sdio:c07vC8A1d0082)
+                # The BSP binds to function 2, which appears after function 1.
+                # Never pair functions from different SDIO cards.
+                peer=${func%:1}:2/modalias
+                [ -r "$peer" ] && read -r id2 < "$peer" || return 1
+                if [ "$id2" = sdio:c07vC8A1d0182 ]; then
+                    echo aic8800d80
+                else
+                    echo unknown
+                fi ;;
+            sdio:c07vC8A1d908[456]) echo aic8800d40n ;;
+            *) echo unknown ;;
+        esac
+        return 0
+    done
+    return 1
+}
+
+wait_for() {
+    for step in $(seq 1 25); do
+        [ -e "$1" ] && return 0
+        sleep 0.2
+    done
+    logger -t cmcc-s1-radio "timed out waiting for $1"
+    return 1
+}
+
+start() {
+    chip=absent
+    for attempt in $(seq 1 10); do
+        if found=$(detect); then chip=$found; break; fi
+        sleep 0.1
+    done
+    echo "$chip" > /run/cmcc-s1-radio
+    case "$chip" in
+        rtl8723ds) return 0 ;; # in-kernel rtw88 and Realtek H5 serdev
+        aic8800d80|aic8800d40n) ;;
+        *) logger -t cmcc-s1-radio "SDIO $chip, leaving UART alone"; return 0 ;;
+    esac
+    for name in aic8800_bsp aic8800_fdrv aic8800_btlpm; do
+        [ -d "/sys/module/$name" ] || insmod "/lib/modules/$name.ko" || {
+            logger -t cmcc-s1-radio "failed to load $name"
+            return 1
+        }
+    done
+    wait_for /sys/class/net/wlan0
+    [ ! -d /sys/class/bluetooth/hci0 ] || return 0
+    # Only unblock the rfkill device registered by the AIC platform driver.
+    unblocked=no
+    for rf in /sys/devices/platform/aic-bt/rfkill/rfkill* /sys/devices/platform/aic-bt/rfkill*; do
+        [ -r "$rf/type" ] && [ "$(cat "$rf/type")" = bluetooth ] || continue
+        echo 1 > "$rf/state"
+        unblocked=yes
+        break
+    done
+    [ "$unblocked" = yes ] || { logger -t cmcc-s1-radio 'AIC rfkill missing'; return 1; }
+    wait_for /dev/ttyAML1
+    sleep 0.5
+    start-stop-daemon -S -q -b -m -p "$pid" -x /usr/bin/hciattach \
+        -O /run/cmcc-s1-bt-hci.log -- -n -s 1500000 /dev/ttyAML1 any 1500000 flow nosleep
+    wait_for /sys/class/bluetooth/hci0
+}
+
+stop() {
+    [ -f "$pid" ] || return 0
+    start-stop-daemon -K -q -p "$pid" -x /usr/bin/hciattach || :
+    rm -f "$pid"
+}
+
+case "${1:-}" in
+    start) start ;;
+    stop) stop ;;
+    restart) stop; start ;;
+    *) exit 2 ;;
+esac

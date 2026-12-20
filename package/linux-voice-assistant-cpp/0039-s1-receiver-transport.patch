@@ -1,0 +1,202 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.h
+@@ -4,6 +4,7 @@
+ namespace lva::tr {
+ 
+ #ifdef CMCC_S1_SHERPA
++void RequestTransport(unsigned char target, char action);
+ enum class VolumeSource : unsigned char { EspHome = 'E', Sendspin = 'S' };
+ enum class VolumeAction : unsigned char { Set = 'V', Mute = 'M' };
+ // The board replies with CMCC_VOLUME_STATE after committing the ALSA readback.
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/SystemVolume.cpp
+@@ -2,6 +2,8 @@
+ 
+ #include "tr/DeviceEffects.h"
+ #ifdef CMCC_S1_SHERPA
++#include <chrono>
++#include <cstdint>
+ #include <cstring>
+ #include <sys/socket.h>
+ #include <sys/un.h>
+@@ -12,20 +14,36 @@
+ namespace lva::tr {
+ 
+ #ifdef CMCC_S1_SHERPA
++static void SendFrame(const void* frame, std::size_t size);
++
++// T1 binds explicit PLAY/PAUSE/STOP to the exact source HA last saw.
++// Relative volume has its own global target (0), never a repeat flag.
++void RequestTransport(unsigned char target, char action) {
++    const std::uint64_t stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
++        std::chrono::steady_clock::now().time_since_epoch()).count();
++    unsigned char frame[12] = {'T','1',target,static_cast<unsigned char>(action)};
++    std::memcpy(frame + 4, &stamp, sizeof(stamp));
++    SendFrame(frame, sizeof(frame));
++}
++
+ void RequestMedia(VolumeSource source, VolumeAction action, int value) {
+     if (value < 0 || value > (action == VolumeAction::Set ? 100 : 1)) return;
+     // The receiving socket checks SCM_CREDENTIALS. Send one bounded datagram
+     // without waiting on the API thread, forking a helper or retrying stale data.
+     const unsigned char frame[] = {'L', '1', static_cast<unsigned char>(source),
+                                    static_cast<unsigned char>(action), static_cast<unsigned char>(value)};
++    SendFrame(frame, sizeof(frame));
++}
++
++static void SendFrame(const void* frame, std::size_t size) {
+     sockaddr_un addr{};
+     addr.sun_family = AF_UNIX;
+     constexpr char path[] = "/run/cmcc-media-volume.sock";
+     static_assert(sizeof(path) <= sizeof(addr.sun_path));
+     std::memcpy(addr.sun_path, path, sizeof(path));
+     const int fd = ::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+-    if (fd < 0 || ::sendto(fd, frame, sizeof(frame), MSG_NOSIGNAL,
+-                           reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != sizeof(frame)) {
++    if (fd < 0 || ::sendto(fd, frame, size, MSG_NOSIGNAL,
++                           reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != static_cast<ssize_t>(size)) {
+         LVA_LOGW("volume", "S1 board request unavailable");
+     }
+     if (fd >= 0) ::close(fd);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MediaPlayerEntity.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MediaPlayerEntity.h
+@@ -39,6 +39,9 @@
+     ~MediaPlayerEntity() override;
+ 
+     void BroadcastState();
++#ifdef CMCC_S1_SHERPA
++    void SyncTransport(int state);
++#endif
+     void SyncBoardVolume(int level, int preset);
+     bool IsPlaying() const;
+     void PausePlayback();
+@@ -77,6 +80,9 @@
+     Source     last_source_     = Source::kNone;
+     lva::audio::PlayerState last_music_state_ = lva::audio::PlayerState::kIdle;
+     PlayState  play_state_      = PlayState::kIdle;
++#ifdef CMCC_S1_SHERPA
++    int board_transport_ = 0;  // 1..4 playing, 5..8 paused, 0 idle
++#endif
+     bool       muted_           = false;
+     double     pre_mute_volume_ = 1.0;
+ };
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MediaPlayerEntity.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MediaPlayerEntity.cpp
+@@ -122,11 +122,25 @@
+     BroadcastState();
+ }
+ 
++#ifdef CMCC_S1_SHERPA
++void MediaPlayerEntity::SyncTransport(int state) {
++    board_transport_ = state;
++    const auto current = CurrentPlayState();
++    if (play_state_ != current) {
++        play_state_ = current;
++        BroadcastState();
++    }
++}
++#endif
++
+ MediaPlayerEntity::PlayState MediaPlayerEntity::CurrentPlayState() const {
+     const auto music_state = player_ != nullptr
+         ? player_->State() : lva::audio::PlayerState::kIdle;
+     const auto announce_state = announce_player_ != nullptr
+         ? announce_player_->State() : lva::audio::PlayerState::kIdle;
++#ifdef CMCC_S1_SHERPA
++    if (board_transport_ > 0 && board_transport_ <= 4) return PlayState::kPlaying;
++#endif
+     // Aggregate all sources: a failed announcement must not hide music or
+     // Sendspin that is still playing (or an mpv source that remains paused).
+     if (IsActiveState(music_state) || IsActiveState(announce_state) ||
+@@ -136,6 +150,9 @@
+                announce_state == lva::audio::PlayerState::kPaused) {
+         return PlayState::kPaused;
+     }
++#ifdef CMCC_S1_SHERPA
++    if (board_transport_ != 0) return PlayState::kPaused;
++#endif
+     return PlayState::kIdle;
+ }
+ 
+@@ -371,7 +388,32 @@
+ 
+     if (cmd.has_command()) {
+         const auto command = cmd.command();
++#ifdef CMCC_S1_SHERPA
++        const bool board_playing = board_transport_ > 0 && board_transport_ <= 4;
++        // TTS, active mpv and active groups keep ownership. A stale paused
++        // mpv track must not steal PAUSE from an active receiver.
++        if (!cmd.has_media_url() && board_transport_ && !IsPlaying() &&
++            (board_playing || player_ == nullptr || player_->State() != lva::audio::PlayerState::kPaused)) {
++            char intent = 0;
++            if (command == ::MEDIA_PLAYER_COMMAND_PAUSE) intent = 'P';
++            if (command == ::MEDIA_PLAYER_COMMAND_PLAY) intent = 'R';
++            if (command == ::MEDIA_PLAYER_COMMAND_STOP) intent = 'S';
++            if (command == ::MEDIA_PLAYER_COMMAND_TOGGLE) intent = board_playing ? 'P' : 'R';
++            if (intent) {
++                if (intent == 'S' || (intent == 'P') == board_playing)
++                    lva::tr::RequestTransport(board_transport_, intent);
++                return; // report only the next observed receiver state
++            }
++        }
++#endif
+         switch (command) {
++#ifdef CMCC_S1_SHERPA
++            case ::MEDIA_PLAYER_COMMAND_VOLUME_UP:
++            case ::MEDIA_PLAYER_COMMAND_VOLUME_DOWN:
++                if (!cmd.has_volume())
++                    lva::tr::RequestTransport(0, command == ::MEDIA_PLAYER_COMMAND_VOLUME_UP ? 'U' : 'D');
++                break;
++#endif
+             case ::MEDIA_PLAYER_COMMAND_PLAY: {
+                 // Back to the last media source, like speaker_source's
+                 // fallback to last_source. With no paused mpv media to
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/Runtime.cpp
+@@ -195,6 +195,14 @@
+             return true;
+         }
+     }
++#ifdef CMCC_S1_SHERPA
++    if (const auto value = ParseControlInteger(cmd, "CMCC_TRANSPORT:")) {
++        if (!media_player_entity || cli.capture_alsa_device != "cmcc_array" || *value < 0 || *value > 8)
++            return false;
++        media_player_entity->SyncTransport(*value);
++        return true;
++    }
++#endif
+     if (cmd.starts_with("CMCC_VOLUME_STATE:")) {
+         if ((cli.capture_alsa_device != "cmcc_mic" && cli.capture_alsa_device != "cmcc_array") || !media_player_entity) return false;
+         const auto separator = cmd.find(',');
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -445,11 +445,11 @@
+     return !setting || setting.get() == '1';
+ }
+ 
+-static bool S1Submit(char action) {
+-    if (!action || !std::strchr("PRSMUDAN", action)) return false;
++static bool S1Submit(char action, bool fallback = false) {
++    if (!action || !std::strchr(fallback ? "NT" : "PRSMUDAN", action)) return false;
+     const auto at = static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+         std::chrono::steady_clock::now().time_since_epoch()).count());
+-    char frame[11] = {'V', '1', action};
++    char frame[11] = {fallback ? 'F' : 'V', '1', action};
+     std::memcpy(frame + 3, &at, sizeof(at));
+     sockaddr_un addr{};
+     addr.sun_family = AF_UNIX;
+@@ -491,11 +491,13 @@
+     s1_turn_ = 0;
+     engine_.RequestCommand(0);
+     const char action = matched ? static_cast<char>(reply & 255) : 0;
++    if (!action) S1Submit(matched ? 'N' : 'T', true);
+     if (action && S1CommandsEnabled() && !state_.mic_muted) {
+         bool done = false;
+         using Player = lva::audio::PlayerState;
+         const auto state = music_player_->State();
+-        if (state == Player::kPlaying || state == Player::kPaused || state == Player::kLoading) {
++        if (state == Player::kPlaying || state == Player::kLoading ||
++            (state == Player::kPaused && (action == 'R' || action == 'M'))) {
+             if (action == 'P') { music_player_->Pause(); done = true; }
+             if (action == 'S') { music_player_->Stop(); done = true; }
+             if (action == 'R' || action == 'M') { music_player_->Resume(); done = true; }

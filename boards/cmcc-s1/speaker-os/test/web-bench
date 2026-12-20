@@ -1,0 +1,67 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+# No external NIC. Map the management pair to loopback for diagnostic access.
+set -eu
+grep -qw cmcc_test=web-bench /proc/cmdline
+grep -q -- '-cmcc-s1-virt' /proc/version
+test ! -e /run/cmcc-ha/voice.pid
+sed 's/^export CMCC_USB_\(IP\|PEER\)=.*/export CMCC_USB_\1=127.0.0.1/' /etc/default/cmcc-web >/run/board.env
+mount --bind /run/board.env /etc/default/cmcc-web
+sha256sum /usr/bin/cmcc-web /usr/bin/cmcc-sserverd
+script=app.js
+if [ -f /usr/share/cmcc-speaker-ui/app.js.gz ]; then
+    sha256sum /usr/share/cmcc-speaker-ui/app.js.gz
+    script=remote/app.js
+fi
+echo "S1-WEB version $(cat /etc/cmcc-release)"
+fetch() { wget -q -T 5 -O- "http://127.0.0.1/api/v1/$1"; }
+ticks() { awk '{print $14+$15}' /proc/"$pid"/stat; }
+snapshot() {
+    test "$(cat /run/cmcc-web.pid)" = "$pid"
+    test "$(readlink /proc/"$pid"/exe)" = /usr/bin/cmcc-web
+    awk -v run="$round" -v pid="$pid" -v label="$1" -v ticks="$(ticks)" '
+        /^(Pss|RssAnon|VmHWM|Threads):/ { v[$1]=$2; n++ }
+        END { if (n != 4) exit 1
+              print "S1-WEB",run,label,pid,ticks,v["Pss:"],v["RssAnon:"],v["VmHWM:"],v["Threads:"]
+        }' /proc/"$pid"/status /proc/"$pid"/smaps_rollup
+}
+export CMCC_WEB_BENCH=1
+for round in 1 2 3; do
+    /etc/init.d/S49cmcc-web start
+    for n in $(seq 1 50); do fetch audio 2>/dev/null | grep -q '"level":33,' && break; sleep .1; done
+    pid=$(cat /run/cmcc-web.pid)
+    fetch audio | grep -q '"level":33,'
+    sleep 1
+    snapshot boot
+    (
+        for count in $(seq 1 15); do
+            wget -q -T 9 -O /dev/null --header='X-CMCC-Request: 1' --post-data='{}' http://127.0.0.1/api/diagnostics
+            wget -q -T 5 -O /dev/null "http://127.0.0.1/$script"
+        done
+    ) &
+    reports=$!
+    (
+        for count in $(seq 1 90); do
+            fetch audio | grep -q '"level":'
+            fetch device/runtime | grep -q '"availableKiB":'
+        done
+    ) &
+    viewer=$!
+    for n in $(seq 1 100); do
+        level=$((n % 50 + 1))
+        put volume "{\"percent\":$level}" 200 "\"level\":$level,"
+        fetch audio | grep -q "\"level\":$level,"
+        fetch device/runtime | grep -q '"availableKiB":'
+    done
+    put volume '{"percent":33}' 200 '"level":33,'
+    wait "$reports" || { echo 'diagnostic or UI fetch failed'; exit 1; }
+    wait "$viewer" || { echo 'status fetch failed'; exit 1; }
+    mixer check 33 1
+    snapshot loaded
+    sleep 1
+    snapshot settled
+    /etc/init.d/S49cmcc-web stop
+    for n in $(seq 1 40); do test ! -d "/proc/$pid" && break; sleep .1; done
+    test ! -d "/proc/$pid"
+done
+echo 'S1-WEB complete'

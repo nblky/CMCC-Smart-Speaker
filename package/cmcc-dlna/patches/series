@@ -17,3 +17,4 @@ navigation-position.patch
 queue-owner.patch
 speaker-identity.patch
 buffering-state.patch
+early-buffer.patch

@@ -1,0 +1,13 @@
+<section class="panel narrow">
+  <div class="row"><h3>Wi-Fi 登录 PIN</h3><b>{{session.auth==='off'?'未设置':'已启用'}}</b></div>
+  <p>USB 直连始终免 PIN。{{session.auth==='off'?'当前局域网内能访问音箱的设备都可直接管理。':'更改后，Wi-Fi 上的所有浏览器均需重新登录。'}}</p>
+  <form v-if="session.manageLogin && data.editable" @submit.prevent="update(false)">
+    <label>新 PIN<input type="password" v-model="pin" autocomplete="new-password" required inputmode="numeric" pattern="[0-9]{6,12}" maxlength="12" placeholder="6–12 位数字"></label>
+    <label>确认 PIN<input type="password" v-model="repeat" autocomplete="new-password" required inputmode="numeric" pattern="[0-9]{6,12}" maxlength="12" placeholder="再次输入"></label>
+    <div class="bar">
+      <button class="primary">保存 PIN</button>
+      <button type="button" v-if="session.auth!=='off'" class="danger" @click="update(true)">关闭 PIN</button>
+    </div>
+  </form>
+  <small v-else>当前系统无法保存设置</small>
+</section>

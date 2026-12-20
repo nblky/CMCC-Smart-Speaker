@@ -1,0 +1,51 @@
+<section class="panel player">
+  <div class="disc"><svg viewBox="0 0 24 24"><path d="M9 18V6l11-3v12M9 18a3.5 2.7 0 1 0-7 0a3.5 2.7 0 1 0 7 0m11-3a3.5 2.7 0 1 0-7 0a3.5 2.7 0 1 0 7 0"/></svg></div>
+  <div class="track">
+    <h3>{{player.title || sourceNames[player.source] || '选择音乐'}}</h3>
+    <small>{{player.source?[sourceNames[player.source],player.artist,player.error||states[player.state]].filter(Boolean).join(' · '):'播放网络曲库或收听电台'}}</small>
+    <div class="slide" v-if="player.duration && player.source==='nas'">{{clock(seek??player.elapsed)}}
+      <input type="range" aria-label="播放进度" :max="player.duration" :value="seek??player.elapsed" @input="seek=$event.target.valueAsNumber" @change="control('seek',$event.target.valueAsNumber)" @blur="seek=null">{{clock(player.duration)}}
+    </div>
+    <details v-if="player.lyrics"><summary>歌词</summary><pre>{{player.lyrics}}</pre></details>
+  </div>
+  <div class="bar">
+    <button aria-label="上一首" :disabled="player.remote?player.source==='dlna'&&!player.canPrevious:!(player.count>1)" @click="control('prev')"><svg viewBox="0 0 24 24"><path d="M5 5v14M19 5 8 12l11 7z"/></svg></button>
+    <button class="primary" :aria-label="player.state==='playing'?'暂停':'播放'" :disabled="!player.source || player.state==='loading'" @click="control(player.state==='playing'?'pause':'resume')">
+      <svg viewBox="0 0 24 24"><path :d="player.state==='playing'?'M8 5v14M16 5v14':'M6 4l13 8-13 8z'"/></svg>
+    </button>
+    <button aria-label="下一首" :disabled="player.remote?player.source==='dlna'&&!player.canNext:!(player.count>1)" @click="control('next')"><svg viewBox="0 0 24 24"><path d="M19 5v14M5 5l11 7-11 7z"/></svg></button>
+    <button aria-label="停止播放" :disabled="!player.source" @click="control('stop')"><svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg></button>
+  </div>
+</section>
+<section class="panel">
+  <div class="bar">
+    <button v-for="key in ['radio','nas']" :aria-pressed="key===source" @click="choose(key)">{{sourceNames[key]}}</button>
+    <input v-if="!edit" type="search" v-model="filter" aria-label="搜索" :placeholder="source==='radio'?'搜索电台':'筛选当前目录'">
+  </div>
+  <template v-if="source==='nas'">
+    <form v-if="edit" @submit.prevent="mount">
+      <label>NFS 或 SMB 地址<input required v-model.trim="share.url" placeholder="nfs://192.168.1.10/export"></label>
+      <label>音乐子目录<input v-model.trim="share.root" placeholder="Music"></label>
+      <template v-if="share.url?.startsWith('smb://')">
+        <label>SMB 用户名<input v-model.trim="share.user"></label>
+        <label>共享密码<input type="password" v-model="share.password" autocomplete="off"></label>
+      </template>
+      <div class="bar"><button class="primary">挂载并保存</button><button type="button" @click="choose('radio')">取消</button></div>
+    </form>
+    <div v-else class="bar">
+      <b>{{[share.root,dir].filter(Boolean).join('/') || share.url}}</b>
+      <button v-if="dir" @click="browse(dir.split('/').slice(0,-1).join('/'))">上一级</button>
+      <button @click="browse(dir)">刷新目录</button><button @click="edit=true">共享设置</button><button @click="unmount">卸载</button>
+    </div>
+  </template>
+  <template v-if="!edit">
+    <small>{{results.length ? results.length+' 项':'未找到匹配内容'}}</small>
+    <div class="results tracks">
+      <button class="row" v-for="(item,i) in results" :key="item.id" :aria-pressed="player.source===source && player.id===item.id" @click="play(item)">
+        <small>{{i+1}}</small><span>{{item.title}}<small>{{item.artist}}</small></span>
+        <small>{{item.folder?'目录':item.duration?clock(item.duration):''}}</small>
+        <svg viewBox="0 0 24 24"><path :d="item.folder?'M9 6l6 6-6 6':'M7 5l11 7-11 7z'"/></svg>
+      </button>
+    </div>
+  </template>
+</section>

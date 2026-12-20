@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 340 290" role="img" aria-label="CMCC-S1 音箱与分段灯环">
+  <defs>
+   <radialGradient id="r-shadow"><stop stop-color="#072832" stop-opacity=".52"/><stop offset=".54" stop-color="#234753" stop-opacity=".3"/><stop offset="1" stop-color="#1c4a59" stop-opacity="0"/></radialGradient>
+   <linearGradient id="r-fabric"><stop stop-color="#819295"/><stop offset=".035" stop-color="#b8c8c7"/><stop offset=".21" stop-color="#e1e8e4"/><stop offset=".45" stop-color="#c5d0ce"/><stop offset=".7" stop-color="#9babae"/><stop offset=".93" stop-color="#5c6d73"/><stop offset="1" stop-color="#506069"/></linearGradient>
+   <linearGradient id="r-skirt" x2="0" y2="1"><stop offset=".32" stop-color="#e5fcfc" stop-opacity="0"/><stop offset="1" stop-color="#143237" stop-opacity=".44"/></linearGradient>
+   <radialGradient id="r-top" cx=".25" cy=".12" r=".94"><stop stop-color="#fff"/><stop offset=".52" stop-color="#eff4f2"/><stop offset=".96" stop-color="#ccd8d6"/><stop offset="1" stop-color="#d9e3e0"/></radialGradient>
+   <linearGradient id="r-pad" x1="0" y1="0" x2=".45" y2="1"><stop stop-color="#c9d5d2"/><stop offset=".15" stop-color="#dee7e4"/><stop offset="1" stop-color="#eef2ef"/></linearGradient>
+   <linearGradient id="r-glint" x1="0" y1="0" x2=".7" y2="1"><stop stop-color="#d5fcff"/><stop offset=".4" stop-color="#15caca"/><stop offset=".85" stop-color="#02aabf"/><stop offset="1" stop-color="#8cfff8"/></linearGradient>
+   <pattern id="r-knit" patternUnits="userSpaceOnUse" width="4.4" height="6.4"><g fill="#344b51" opacity=".85"><ellipse cx="1.2" cy="1.5" rx=".87" ry="1.15"/><ellipse cx="3.4" cy="4.7" rx=".87" ry="1.15"/></g><path d="m.7 2.8 1.2-.2m.9 3.4 1.2-.2" stroke="#fff" opacity=".85" stroke-width=".8"/></pattern>
+   <filter id="r-shine" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="4.2"/></filter>
+   <path id="r-base" d="M52 109C52 159 288 159 288 109L284 185C280 276 60 276 56 185Z"/>
+  </defs>
+  <ellipse cx="180" cy="226" rx="153" ry="51" fill="url(#r-shadow)"/>
+  <ellipse cx="169" cy="222" rx="101" ry="36" fill="url(#r-shadow)"/>
+  <ellipse cx="170" cy="199" rx="95" ry="52" fill="#334c52"/>
+  <use href="#r-base" fill="url(#r-fabric)"/><use href="#r-base" fill="url(#r-knit)" opacity=".78"/><use href="#r-base" fill="url(#r-skirt)"/>
+  <path d="M52 109a118 71 0 1 1 236 0v7a118 71 0 0 1-236 0Z" fill="url(#r-fabric)"/>
+  <ellipse cx="170" cy="109" rx="118.2" ry="71" fill="#849b9f"/>
+  <ellipse cx="170" cy="107" rx="117.4" ry="71.2" fill="url(#r-top)" stroke="#fff" stroke-width=".85"/>
+  <g transform="translate(170 106) scale(1 .61)">
+   <circle r="113.8" stroke="#8fa5a4" stroke-width="4" fill="none"/>
+   <g class="led-lit" fill="none" stroke="url(#r-glint)">
+    <circle r="113.8" stroke-width="12" filter="url(#r-shine)" opacity=".72"/>
+    <circle r="113.8" stroke-width="4.7" pathLength="120" stroke-dasharray="9.68 .32"/>
+    <circle r="113.8" stroke="#aefffc" stroke-width="1.7" pathLength="120" stroke-dasharray="9.68 .32"/>
+   </g>
+   <circle r="69" fill="url(#r-pad)" stroke="#acbeba" stroke-width="1.35"/>
+   <circle cy="2" r="22" fill="#abbab8"/><circle r="21" fill="url(#r-top)" stroke="#899b9c" stroke-width="1.7"/>
+   <g fill="#475c61" stroke="#fff" stroke-width="1"><circle cy="-91" r="2.5"/><circle cy="91" r="2.5"/><circle cx="-91" r="2.5"/><circle cx="91" r="2.5"/></g>
+   <g stroke="#536262" stroke-width="2.1" fill="none" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M-51 0h10m83 0h10m-5-5V5m-54-58L6-40m-9-10v3q0 4 5 3m0-3v-4q-1-4-4-2m-4 6q.5 6 6 6v3m-6 82v10l7-5zm11 0v10m4 0V44"/>
+    <path d="M-6-6q-4 2 0 7 2 4 7 6 4 1 5-2L3 2 1 3q-3-1-4-4l1-2Z"/>
+   </g>
+  </g>
+ </svg>

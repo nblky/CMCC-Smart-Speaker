@@ -15,6 +15,7 @@ gcc -shared -fPIC -O2 -DCHANNELS="$CMCC_CAPTURE_CHANNELS" -x c - -ldl -lm -o /tm
 #include <unistd.h>
 #include <math.h>
 #include <string.h>
+#include <stdio.h>
 long snd_pcm_readi(void *p, void *data, unsigned long n) {
     static long (*readi)(void *,void *,unsigned long);
     if (!readi) readi=dlsym(RTLD_NEXT,"snd_pcm_readi");
@@ -22,6 +23,20 @@ long snd_pcm_readi(void *p, void *data, unsigned long n) {
     long got=readi(p,data,n);
     if (got<=0) return got;
     memset(data,0,got*CHANNELS*2);
+    static FILE *speech;
+    if (!speech && access("/samples/positive.pcm",R_OK)==0 && unlink("/tmp/detect")==0)
+        speech=fopen("/samples/positive.pcm","rb");
+    if (speech) {
+        for (long i=0;i<got;i++) {
+            short sample;
+            if (fread(&sample,sizeof(sample),1,speech)!=1) {
+                fclose(speech);
+                speech=NULL;
+                break;
+            }
+            for (int ch=0;ch<4;ch++) ((short*)data)[i*CHANNELS+ch]=sample;
+        }
+    }
     static unsigned t;
     if (access("/tmp/tone",F_OK)==0) {
         for (long i=0;i<got;i++,t++) {
@@ -34,14 +49,86 @@ long snd_pcm_readi(void *p, void *data, unsigned long n) {
 }
 C
 ln -s "$root/usr/share/thirdreality" /usr/share/thirdreality
-touch /run/cmcc-ha-wake-chime-off
+if [ -z "${CMCC_TEST_COMMAND:-}" ]; then touch /run/cmcc-ha-wake-chime-off; fi
 printf '%s\n' '{"active_wake_words":["old-model","legacy"]}' >/data/conf/preferences.json
-mkdir -p /opt/cmcc-factory-wake
-# Test-only protocol stub. No acoustic detection is performed.
-printf '%s\n' '#!/usr/bin/python3' 'import socket, os' 's=socket.socket(fileno=0)' \
-    'while s.recv(8192):' '    try: os.unlink("/tmp/detect")' '    except FileNotFoundError: continue' \
-    '    s.send(b"W")' >/opt/cmcc-factory-wake/run
-chmod 755 /opt/cmcc-factory-wake/run
+if [ -x /kws/usr/bin/cmcc-kws ]; then
+    test -s /samples/positive.pcm
+    # An old local-backend preference must not download another speech model,
+    # even on a device which previously used the upstream local backend.
+    printf '%s\n' '{"active_wake_words":["old-model","legacy"],"voice_backend":"local","tts_rate":155}' >/data/conf/preferences.json
+    # The S1 gateway returns a JSON snapshot on the same private datagram
+    # socket as tr-volume. Keep every socket and fault inside the container.
+    touch /etc/cmcc-s1-rust-mixer
+    python3 - <<'BOARD' &
+from pathlib import Path
+import json, os, socket
+server = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+server.bind('/run/cmcc-media-volume.sock')
+notify = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+gate = Path('/run/cmcc-mic-muted')
+level = preset = 33
+while True:
+    request, address = server.recvfrom(128)
+    if request[:2] in (b'V1', b'F1') and os.getenv('CMCC_TEST_COMMAND'):
+        assert len(request) == 11
+        with open('/tmp/command-events', 'ab') as log:
+            log.write(request[:3])
+        continue
+    if request.startswith(b'F1'):
+        assert len(request) == 11 and request[2] in b'NTqemlr'
+        continue
+    if request.startswith(b'T1'):
+        assert len(request) == 12 and int.from_bytes(request[4:], 'little') > 0
+        with open('/tmp/transport-commands','ab') as log:
+            log.write(request[2:4])
+        continue
+    if request.startswith(b'L1'):
+        assert len(request) == 5 and request[2:4] in (b'EV', b'EM')
+        with open('/tmp/media-commands', 'ab') as log:
+            log.write(request)
+        if not Path('/tmp/mixer-locked').exists():
+            if request[3:4] == b'V':
+                level = request[4]
+                if level:
+                    preset = level
+            else:
+                level = 0 if request[4] else preset
+        if not Path('/tmp/withhold-volume').exists():
+            notify.sendto(f'CMCC_VOLUME_STATE:{level},{preset}'.encode(), '/tmp/lva-control.sock')
+        continue
+    assert request in (b'mic 1', b'mic 0') and address
+    with open('/tmp/mic-commands', 'ab') as log:
+        log.write(request[-1:] + b'\n')
+    muted = request == b'mic 1'
+    gate.touch()
+    if Path('/tmp/mixer-locked').exists():
+        response = {'error': 'mocked ALSA failure'}
+    else:
+        if not muted and not Path('/tmp/stuck-gate').exists():
+            gate.unlink()
+        response = {'micMuted': muted}
+        if not muted and Path('/tmp/invalid-reply').exists():
+            response['micMuted'] = 0
+    server.sendto(json.dumps(response).encode(), address)
+BOARD
+    for i in $(seq 1 50); do
+        if [ -S /run/cmcc-media-volume.sock ]; then break; fi
+        sleep .05
+    done
+    test -S /run/cmcc-media-volume.sock
+    cat >/usr/bin/cmcc-kws <<EOF
+#!/bin/sh
+exec $root/lib/ld-linux-aarch64.so.1 --library-path /kws/usr/lib:$root/lib:$root/usr/lib /kws/usr/bin/cmcc-kws
+EOF
+    chmod 755 /usr/bin/cmcc-kws
+else
+    mkdir -p /opt/cmcc-factory-wake
+    # Legacy protocol stub. No acoustic detection is performed.
+    printf '%s\n' '#!/usr/bin/python3' 'import socket, os' 's=socket.socket(fileno=0)' \
+        'while s.recv(8192):' '    try: os.unlink("/tmp/detect")' '    except FileNotFoundError: continue' \
+        '    s.send(b"W")' >/opt/cmcc-factory-wake/run
+    chmod 755 /opt/cmcc-factory-wake/run
+fi
 if [ -x /household.test ]; then
     CMCC_TEST_HOUSEHOLD=1 /household.test -test.run '^TestHouseholdFixture$' >&2 &
     for i in $(seq 1 50); do
@@ -121,6 +208,19 @@ for service,port,value in [('ESPHOME',16053,1),('SENDSPIN',8928,1),('SENDSPIN',8
     assert s.recv(64)==b'OK', service
     wait(lambda: listening(port)==bool(value), f'{service} listener did not reach {value}')
     wait(lambda: json.load(open('/data/conf/preferences.json')).get(service.lower()+'_enabled')==value, f'{service} setting not persisted')
+    if os.getenv('CMCC_TEST_COMMAND') and service == 'ESPHOME' and not value:
+        from pathlib import Path
+        expected = b'V1' + os.environ['CMCC_TEST_COMMAND'].encode()
+        log = Path('/tmp/command-events')
+        log.touch()
+        Path('/tmp/detect').touch()
+        wait(lambda: log.stat().st_size >= 3, 'missing offline command')
+        assert log.read_bytes() == expected and not listening(port), log.read_bytes()
+if os.getenv('CMCC_TEST_COMMAND'):
+    assert listening(16053)
+    Path('/tmp/detect').touch()
+    wait(lambda: log.stat().st_size >= 6, 'missing unsubscribed command')
+    assert log.read_bytes() == expected * 2, log.read_bytes()
 CHECK
 python3 -c '
 import os, select, socket, sys, time

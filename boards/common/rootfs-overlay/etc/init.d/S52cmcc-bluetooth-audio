@@ -22,8 +22,14 @@ start() {
     timeout 3 bluetoothctl system-alias "$name" >/dev/null
     timeout 3 bluetoothctl discoverable off >/dev/null
     timeout 3 bluetoothctl pairable off >/dev/null
+    set -- -i hci0 -p a2dp-sink --a2dp-force-audio-cd --a2dp-volume
+    if [ -f /etc/cmcc-s1-rust-mixer ]; then
+        export CMCC_S1_BT_RETRY=1
+        export CMCC_S1_BT_ADAPTIVE=1
+        set -- "$@" --codec=AAC
+    fi
     start-stop-daemon -S -q -b -m -p "$run/bluealsa.pid" -x /usr/bin/bluealsa \
-        -O "$run/bluealsa.log" -- -i hci0 -p a2dp-sink --a2dp-force-audio-cd --a2dp-volume
+        -O "$run/bluealsa.log" -- "$@"
     for attempt in $(seq 1 20); do
         if timeout 1 bluealsa-cli status >/dev/null 2>&1 &&
             timeout 2 bluetoothctl show 2>/dev/null | grep -q 'UUID:.*Audio Sink'; then

@@ -51,6 +51,7 @@ const sharedRing = sharedVoice || miniS1Speaker;
 const sharedFirmware = sharedVoice || miniS1Speaker;
 function cmccS1Top(parent, scale) {
   const id = "cmcc-s1-" + speakerDrawings++;
+  const keyRadius = 19; // Halfway from the phone key to each microphone.
   const cover = parent.appendChild(svg("g", {
     class: "speaker-top cmcc-s1-top",
     transform: "scale(" + scale + ") translate(-50 -50)",
@@ -63,9 +64,9 @@ function cmccS1Top(parent, scale) {
       <radialGradient id="${id}-cover" cx="32%" cy="20%" r="88%">
         <stop stop-color="#edf2ef"/><stop offset=".72" stop-color="#cbd4d0"/><stop offset="1" stop-color="#a3afab"/>
       </radialGradient>
-      <linearGradient id="${id}-pad" x2="1" y2="1">
-        <stop stop-color="#b6c1bd"/><stop offset=".65" stop-color="#dce3df"/><stop offset="1" stop-color="#e3e9e6"/>
-      </linearGradient>
+      <radialGradient id="${id}-pad">
+        <stop stop-color="#e4ebe8"/><stop offset=".88" stop-color="#d5dfdb"/><stop offset="1" stop-color="#c4cfcb"/>
+      </radialGradient>
       <filter id="${id}-glow" x="-50%" y="-50%" width="200%" height="200%">
         <feGaussianBlur stdDeviation="1.5"/>
       </filter>
@@ -81,12 +82,14 @@ function cmccS1Top(parent, scale) {
     </g>
     <circle cx="50" cy="50" r="9.5" fill="#e0e7e3"/>
     <circle cx="50" cy="50" r="8.4" fill="url(#${id}-cover)" stroke="#596461" stroke-width=".72"/>
-    <g fill="none" stroke="#394744" stroke-width=".85" stroke-linecap="round" stroke-linejoin="round">
-      <path class="phone-key" d="M48.1 47.4c-.7.4-.9 1.5-.4 2.5a6 6 0 0 0 2.5 2.5c.9.5 2.2.1 2.5-.7.2-.4-.9-1.4-1.3-1.4-.4 0-.6.4-.9.4-.5-.2-1.1-.8-1.3-1.3 0-.3.4-.5.4-.9-.1-.4-.9-1.4-1.5-1.1Z"/>
-      <path class="mute-key" d="M49.1 31.7v-1.6a.9.9 0 1 1 1.8 0v2.1c0 .2 0 .4-.15.55M48.25 32a1.75 1.75 0 0 0 3 1.3M50 34v.8M47.65 29.9l4.55 4.55"/>
-      <path class="volume-down-key" d="M30 50h2.8"/>
-      <path class="volume-up-key" d="M67.2 50h2.8m-1.4-1.4v2.8"/>
-      <path class="play-key" d="M48.05 67v3.1l2.55-1.55Zm3.4.07v2.95m1.15-2.95v2.95"/>
+    <g transform="translate(50 50)" fill="none" stroke="#394744" stroke-width="1" stroke-linecap="round" stroke-linejoin="round">
+      <path class="phone-key"
+        d="M-3.4 -2.3Q-3.4 -3.4 -2.3 -3.4H-1.5L-.6 -1.6 -1.4 -.8Q-.7 .7 .8 1.4L1.6 .6 3.4 1.5V2.3Q3.4 3.4 2.3 3.4A5.7 5.7 0 0 1 -3.4 -2.3Z"/>
+      <path class="mute-key" transform="translate(0 -${keyRadius})"
+        d="M-3 -3L3 3M-1.3 -1.3V0a1.3 1.3 0 0 0 2.2 .9M-1 -3.2Q-.6 -3.7 0 -3.7a1.3 1.3 0 0 1 1.3 1.3v1.6M-2.8 0A2.8 2.8 0 0 0 2 2M0 2.8v.9"/>
+      <path class="volume-down-key" transform="translate(-${keyRadius} 0)" d="M-3 0H3"/>
+      <path class="volume-up-key" transform="translate(${keyRadius} 0)" d="M-3 0H3M0-3V3"/>
+      <path class="play-key" transform="translate(0 ${keyRadius})" d="M-3.4 -2.4V2.4L.2 0ZM1.4 -2.4V2.4M3.4 -2.4V2.4"/>
     </g>
     <g class="leds halos" fill="none" stroke-width="3.4" filter="url(#${id}-glow)"></g>
     <g class="leds segs" fill="none" stroke-width="1.8"></g>
@@ -778,6 +781,7 @@ const boardStrings = {
   "bt.note":
     "Select this speaker on your phone and confirm the pairing request here.",
   "bt.lead": "Phones play music on the speaker over Bluetooth.",
+  "bt.codec": "Audio codec",
   "lr.red": "The SL1 has one RGB status LED.",
 };
 Object.assign(STRINGS.en, boardStrings);
@@ -816,6 +820,7 @@ STRINGS.zh = {
   "bt.radio": "蓝牙控制器",
   "bt.addr": "地址",
   "bt.speaker": "音箱",
+  "bt.codec": "当前音频编码",
   "bt.paired": "已配对手机",
   "bt.ready": "就绪",
   "bt.pairing": "配对模式",
@@ -963,9 +968,22 @@ boardStyle.textContent = `
 #view-wifi .cols > .col { display:contents; }
 #view-wifi .card.first { order:-2; }
 #view-wifi .card:has([data-switch="wifi"]) { order:-1; }
-#beams .bt-bg[data-cmcc-voice-lit] { stroke: var(--voice); stroke-opacity: .7; }
+#beams .bt-bg[data-cmcc-voice-lit] { stroke: var(--voice); stroke-opacity: .7; fill: color-mix(in srgb, var(--voice) 24%, var(--tile)); }
+.s1-name {display:grid; grid-template-columns:7em minmax(0,1fr); align-items:center; gap:7px 10px; margin:14px 0;}
+.s1-name input {min-width:0; width:100%; font-size:14px;}
+.s1-name label {color:var(--muted);font-size:13px;}
+.s1-name + .s1-name {border-top:1px solid var(--line);padding-top:14px;}
 .cmcc-mic-positions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin:8px 0; }
 .cmcc-mic-positions button { text-align:left; }
+.s1-positions button {white-space:pre-line; text-align:center;}
+.s1-health > p {display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:8px 0;border-bottom:1px solid var(--line);}
+.s1-health > p small {grid-column:1/-1;font-size:inherit;font-variant-numeric:tabular-nums;}
+.s1-health > p strong {color:var(--accent);}
+.s1-health > p strong.warn {color:var(--warn);}
+@media (max-width:440px) {
+  .s1-positions button {padding:6px 2px;font-size:13px;line-height:1.4;min-height:54px;}
+  #voice-calibration .bar {flex-wrap:wrap;}
+}
 .cmcc-mic-positions button[aria-pressed="true"] { border-color:var(--accent); background:var(--accent-soft); }
 @media (min-width:1160px) {
   #view-bluetooth .cols {grid-template-columns:minmax(0,1fr)}
@@ -1137,14 +1155,27 @@ if (sharedVoice || miniS1Speaker) {
   STRINGS.de["auth.warnOff"] = "Wer die Weboberfläche erreicht, kann ihre Funktionen nutzen.";
   STRINGS.de["auth.warnPin"] = "Die Web-Anmeldung wird über HTTP übertragen.";
 
+  if (speakerOS) {
+    webCard.hidden = true;
+    for (const [lang, note, rule, login, scope] of [
+      ["zh", "可为 Wi-Fi 管理设置登录 PIN。USB 始终免 PIN。", "请输入 6–12 位数字。", "忘记登录信息时，可通过 USB 重新设置 PIN。", "Wi-Fi 登录 PIN"],
+      ["en", "Set an optional PIN for Wi-Fi. USB never requires a PIN.", "Enter 6–12 digits.", "You can reset your PIN over USB.", "Wi-Fi PIN"],
+      ["de", "Eine PIN für WLAN ist optional. USB bleibt ohne PIN zugänglich.", "6–12 Ziffern eingeben.", "Die PIN kann über USB neu gesetzt werden.", "WLAN-PIN"],
+    ]) {
+      STRINGS[lang]["sec.loginNote"] = STRINGS[lang]["wz.authText"] = note;
+      STRINGS[lang]["auth.pinRule"] = rule;
+      STRINGS[lang]["login.note"] = login;
+      STRINGS[lang]["auth.wifi"] = scope;
+    }
+  }
   const webForm = $("cmcc-web-access"), sshForm = $("cmcc-ssh-access");
   const webScope = $("cmcc-web-scope"), sshMode = $("cmcc-ssh-mode"), sshKeys = $("cmcc-ssh-keys");
   let securityState, securityBusy = false;
   const renderSecurityEdits = () => {
     const canEdit = !!securityState?.editable && !securityBusy;
-    webScope.disabled = !canEdit;
+    webScope.disabled = speakerOS || !canEdit;
     sshMode.disabled = sshKeys.disabled = !canEdit || !securityState.sshAvailable;
-    webForm.querySelector("button").disabled = !canEdit || webScope.value === securityState.web;
+    webForm.querySelector("button").disabled = webScope.disabled || webScope.value === securityState.web;
     sshForm.querySelector("button").disabled = sshMode.disabled ||
       (sshMode.value === securityState.ssh && sshKeys.value.trim() === securityState.keys) ||
       (sshMode.value !== "off" && !sshKeys.value.trim());
@@ -1170,7 +1201,7 @@ if (sharedVoice || miniS1Speaker) {
     try {
       updateSecurity(await boardRequest("security"));
     } catch (err) {
-      setText("cmcc-web-message", err.message || t("cmcc.speaker.security.unavailable"));
+      setText(speakerOS ? "cmcc-ssh-message" : "cmcc-web-message", err.message || t("cmcc.speaker.security.unavailable"));
     } finally {
       securityReading = false;
     }
@@ -1783,6 +1814,64 @@ if (sharedRing) {
 }
 if (sharedVoice || miniS1Speaker) {
   for (const [key, en, zh] of [
+    ["s1.local","Local voice controls","本地语音控制"],
+    ["s1.localOn","Enabled · turn off","已开启 · 点击关闭"],
+    ["s1.localOff","Disabled · turn on","已关闭 · 点击开启"],
+    ["s1.localHelp","After waking, say 暂停播放, 继续播放, 停止播放, 上一首, 下一首, 声音大点 or 声音小点. 播放音乐 resumes a paused source. 打开蓝牙 and 关闭蓝牙 switch Bluetooth on and off without starting pairing. No internet or ESPHome required.","唤醒后可直接说，也可等提示音结束再说。每次说一句「暂停播放」「继续播放」「停止播放」「上一首」「下一首」「声音大点」或「声音小点」。也可试「暂停」「播放」「音量加」「音量减」。音量每次只调一档。「播放音乐」或「播放歌曲」会恢复已暂停的音源。「打开蓝牙」只开蓝牙，不进入配对。「关闭蓝牙」会断开蓝牙连接。以上口令无需联网或开启 ESPHome。"],
+    ["s1.recentCommand","Latest · {0} · {1}","最近口令 · {0} · {1}"],
+    ["s1.local.ok","Sent","已发送"],
+    ["s1.local.unmatched","No local match","本地未匹配到完整口令"],
+    ["s1.local.quiet","No clear speech detected","未听到清晰人声，请靠近一点再说"],
+    ["s1.local.boundary","Command detected but boundaries unclear. No local action taken.","识别到口令，但起止不清，本次未在本地执行"],
+    ["s1.local.multiple","Multiple commands detected","听到多个口令，每次请只说一句"],
+    ["s1.local.limit","Listening window ended","听取已到时限，请缩短口令或减小背景声"],
+    ["s1.local.reset","Audio input interrupted","音频采集中断，请重新唤醒"],
+    ["s1.local.timeout","Local recognition timed out","本地识别超时"],
+    ["s1.local.no-source","No matching source","没有可操作的音源"],
+    ["s1.local.already-playing","Already playing","已在播放，未重复发送"],
+    ["s1.local.already-paused","Already paused","已暂停，未重复发送"],
+    ["s1.local.blocked","Blocked","未执行，请检查静音状态"],
+    ["s1.local.failed","Command failed","口令执行失败"],
+    ["s1.wakeTitle", "Wake words", "唤醒词"],
+    ["s1.first", "First phrase", "唤醒词一"],
+    ["s1.second", "Second (optional)", "唤醒词二（可选）"],
+    ["s1.sound", "Pronunciation", "读音"],
+    ["s1.wakeHelp", "Use 3–8 Chinese characters per phrase. Check suggested pinyin. Tones 1–4, neutral 5, ü as v. Clear phrase two for a single phrase.", "每个词 3–8 个汉字。请核对多音字，声调用 1–4，轻声用 5，ü 写作 v。清空第二个词即可只用一个。"],
+    ["s1.applied", "Active · {0}", "生效中 · {0}"],
+    ["s1.pending", "Saved · waiting for the detector", "已保存 · 等待检测器加载"],
+    ["s1.duplicate", "Choose different names and pronunciations.", "两个唤醒词的名字和读音需有区别。"],
+    ["s1.unsupported", "Check the syllables and tones.", "模型不支持这个读音，请核对拼音和声调。"],
+    ["s1.save", "Save wake words", "保存唤醒词"],
+    ["s1.undo", "Undo edits", "撤销修改"],
+    ["s1.cover", "Cover each mic", "堵孔辅助校准"],
+    ["s1.ready", "Start speaking", "开始说话"],
+    ["s1.open", "Pause music. Leave all holes clear. Speak normally for two seconds after tapping. The four positions are saved together at the end.", "请暂停音乐，保持四孔无遮挡。点「开始说话」后正常说两秒，例如“今天的天气真好”。最后一步通过后才会保存全部方位。"],
+    ["s1.block", "Cover {0} with a fingertip. Keep the other holes clear. Tap and speak for two seconds.", "用指腹轻盖「{0}」旁的拾音孔，其他孔保持无遮挡。点按后正常说两秒。"],
+    ["s1.release", "Uncover all four holes. Tap and speak for two seconds to verify and save.", "请松开手指，保持四孔无遮挡。再说两秒，检查通过后保存方位。"],
+    ["s1.retryOpen", "Check all four open microphones and speak a little louder.", "请确认四个孔都无遮挡，稍大声说话后重试。"],
+    ["s1.retryCover", "Cover only the indicated hole and try again.", "未能分辨，请只盖住所示拾音孔后重试。"],
+    ["s1.expired", "Restart microphone setup.", "校准进度已失效，请重新开始。"],
+    ["s1.startTalk", "Speak now · 2 seconds", "现在请说话 · 2 秒"],
+    ["s1.coverDone", "All four mic positions saved", "四个拾音孔方位已保存"],
+    ["s1.lastBearing", "Last listening direction", "上次聆听方向"],
+    ["s1.score", "Confidence {0}%", "置信度 {0}%"],
+    ["s1.health", "Mic check from the last sweep", "上次扫频的麦克风检查"],
+    ["s1.ok", "Normal", "正常"],
+    ["s1.degraded", "Check", "建议复查"],
+    ["s1.fault", "Fault", "异常"],
+    ["s1.noise", "Noise floor {0} dBFS · {1} clipped samples", "底噪 {0} dBFS · 削波 {1} 点"],
+    ["s1.poor", "Check the microphones and repeat in a quiet room. Settings unchanged.", "请检查麦克风，在安静环境重新测量。已保留原校准。"],
+    ["s1.start", "Measure room · 3 sweeps", "房间校准 · 三轮扫频"],
+    ["s1.confirm", "Three audible sweeps take about 10 seconds. Pause music and keep the room quiet. Mic positions are calibrated separately.", "将播放三轮扫频音，约需 10 秒。请暂停音乐，保持安静。拾音孔方位需要单独测量。"],
+    ["s1.round", "Sweep {0} / 3", "正在扫频 · {0}/3"],
+    ["s1.result", "{0} sweep(s) · {1}", "{0} 轮 · {1}"],
+    ["s1.align", "Source direction · {0}/4", "声源定位 · 已绑定 {0}/4"],
+    ["s1.awaitingSource", "Calibrated · awaiting sound", "已校准 · 等待声源"],
+    ["s1.noBearing", "No reliable direction this turn", "本轮未确定方向"],
+    ["s1.direction", "Align all four holes to preview the source. The light follows a confident wake direction, or shows three points if unclear.", "依次绑定四个拾音孔后，可在示意图查看方向。唤醒时灯光指向声源，无法确定方向时亮三个等距灯点。"],
+    ["s1.reset", "Reset positions", "重置方位"],
+    ["s1.resetConfirm", "Clear all four positions? Room measurements will be kept.", "清除四个拾音孔的方位绑定？房间校准结果会保留。"],
+    ["s1.hits", "{0} detections", "累计命中 {0} 次"],
     ["mini.localWake", "Local wake word", "本地唤醒"],
     ["cmcc.speaker.echo", "Echo cancellation", "回声消除"],
     ["cmcc.speaker.calibration", "Acoustic calibration", "声学校准"],
@@ -1870,21 +1959,179 @@ if (sharedVoice || miniS1Speaker) {
     controls.append(term, value);
   }
   $("voice-calibration").append(controls);
+  Object.assign(STRINGS.zh, {
+    "vc.listen":"麦克风阵列", "vc.direction":"声源方向", "vc.lgVoice":"声源", "vc.listening":"正在聆听",
+    "vc.speaking":"正在播报", "vc.thinking":"正在处理", "vc.dirNear":"{0}° · 靠近{1}",
+    "vc.near.down":"音量－", "vc.near.mic":"静音键", "vc.near.up":"音量＋"
+  });
+  const wakeSettings = el("div", "card");
+  wakeSettings.id = "s1-wake";
+  wakeSettings.hidden = true;
+  let updateWake = () => {};
+  if (s1Speaker) {
+    const title = el("h3", "ct"), state = el("p", "note"), help = el("p", "note");
+    title.dataset.i18n = "s1.wakeTitle";
+    help.dataset.i18n = "s1.wakeHelp";
+    state.setAttribute("role", "status");
+    const buttons = el("div","bar"), save = el("button"), cancel = el("button","ghost");
+    save.dataset.i18n = "s1.save";
+    cancel.dataset.i18n = "s1.undo";
+    buttons.append(save, cancel);
+    wakeSettings.append(title, state);
+    let readings, dirty = false, busy = false, saved = "";
+    function dictionary() {
+      if (!readings) readings = fetch("/s1-pinyin.txt").then(async response => {
+        if (!response.ok) throw new Error();
+        const map = new Map();
+        for (const line of (await response.text()).split("\n")) {
+          const [sound, group] = line.split(" ");
+          for (const c of group) map.set(c, sound);
+        }
+        return map;
+      }).catch(() => { readings = null; return new Map(); });
+      return readings;
+    }
+    const entries = [0,1].map(index => {
+      const field = el("div", "s1-name"), name = el("input"), phonetic = el("input");
+      name.id = "s1-name-" + index;
+      phonetic.id = "s1-sound-" + index;
+      const caption = el("label"), soundCaption = el("label");
+      caption.htmlFor = name.id;
+      soundCaption.htmlFor = phonetic.id;
+      caption.dataset.i18n = index ? "s1.second" : "s1.first";
+      soundCaption.dataset.i18n = "s1.sound";
+      name.maxLength = 16;
+      phonetic.maxLength = 63;
+      for (const input of [name,phonetic]) {
+        input.type = "text";
+        input.autocomplete = "off";
+        input.spellcheck = false;
+      }
+      field.append(caption,name,soundCaption,phonetic);
+      wakeSettings.append(field);
+      let revision = 0;
+      phonetic.oninput = () => { revision++; dirty = true; sync(); };
+      name.oninput = async () => {
+        const current = ++revision, word = name.value.trim();
+        dirty = true;
+        phonetic.value = "";
+        sync();
+        if (!word) return;
+        const map = await dictionary();
+        if (current !== revision) return;
+        phonetic.value = Array.from(word, c => map.get(c) || "?").join(" ");
+        sync();
+      };
+      return {name, phonetic, fill(data) {
+        revision++;
+        name.value = data?.label || "";
+        phonetic.value = data?.pinyin || "";
+      }};
+    });
+    function collect() {
+      return entries.map(({name,phonetic}) => ({label:name.value.trim(),pinyin:phonetic.value.trim().toLowerCase()}))
+        .filter((item,i) => !i || item.label);
+    }
+    function sync() {
+      const words = collect();
+      const valid = words.every(({label,pinyin}) => /^\p{Script=Han}{3,8}$/u.test(label) &&
+        pinyin.split(/\s+/).length === Array.from(label).length &&
+        pinyin.split(/\s+/).every(p => /^[a-z]{1,6}[1-5]$/.test(p)));
+      save.disabled = busy || !dirty || !valid || !isAdmin();
+      cancel.disabled = busy || !dirty;
+      for (const {name,phonetic} of entries) name.disabled = phonetic.disabled = busy || !isAdmin();
+    }
+    function restore() {
+      const words = JSON.parse(saved);
+      entries.forEach((entry, i) => entry.fill(words[i]));
+      dirty = false;
+      sync();
+    }
+    cancel.onclick = restore;
+    save.onclick = async () => {
+      if (save.disabled) return;
+      busy = true;
+      sync();
+      try {
+        const words = collect();
+        await boardRequest("voice-wake", {words});
+        saved = JSON.stringify(words);
+        dirty = false;
+        state.textContent = t("s1.pending");
+        await refreshVoice();
+      } catch (e) {
+        toast(t({"duplicate wake word":"s1.duplicate", "unsupported pinyin or tone":"s1.unsupported"}[e.message] || e.message));
+      } finally {
+        busy = false;
+        sync();
+      }
+    };
+    wakeSettings.append(help, buttons);
+    $("voice-calibration").before(wakeSettings);
+    const local = el("div","card"), localTitle = el("h3","ct");
+    const localHelp = el("p","note"), localLast = el("p","note"), localToggle = el("button","ghost");
+    local.id = "s1-commands";
+    local.hidden = true;
+    localTitle.dataset.i18n = "s1.local";
+    localHelp.dataset.i18n = "s1.localHelp";
+    localToggle.type = "button";
+    localToggle.setAttribute("role","switch");
+    localToggle.setAttribute("aria-labelledby","s1-command-label");
+    localTitle.id = "s1-command-label";
+    localLast.setAttribute("role","status");
+    local.append(localTitle,localHelp,localToggle,localLast);
+    wakeSettings.after(local);
+    localToggle.onclick = async () => {
+      if (localToggle.disabled) return;
+      localToggle.disabled = true;
+      try {
+        await boardRequest("voice-local",{value:localToggle.getAttribute("aria-checked")==="true"?0:1});
+        await refreshVoice();
+      } catch (e) { toast(e.message); }
+      finally { localToggle.disabled = false; }
+    };
+    function updateLocal(settings) {
+      local.hidden = !settings;
+      if (!settings) return;
+      localToggle.setAttribute("aria-checked",String(settings.enabled));
+      localToggle.textContent = t(settings.enabled ? "s1.localOn" : "s1.localOff");
+      localLast.hidden = !settings.result;
+      if (settings.result && !settings.action) localLast.textContent = t("s1.local."+settings.result);
+      if (settings.action) {
+        const name = {P:"暂停播放",R:"继续播放",M:"播放音乐",S:"停止播放",D:"音量减小",U:"音量加大",A:"上一首",N:"下一首",B:"打开蓝牙",C:"关闭蓝牙"}[settings.action];
+        localLast.textContent = t("s1.recentCommand",[name,t("s1.local."+settings.result)]);
+      }
+    }
+    updateWake = status => {
+      updateLocal(status.localCommands);
+      wakeSettings.hidden = !status.wakeWords;
+      if (wakeSettings.hidden) return;
+      state.textContent = t(status.wakeApplied ? "s1.applied" : "s1.pending", [status.wakeWord]);
+      const next = JSON.stringify(status.wakeWords);
+      if (saved !== next && !busy) {
+        saved = next;
+        if (!dirty) restore();
+      }
+      sync();
+    };
+  }
   const calibrate = el("button", "ghost");
   calibrate.type = "button";
-  calibrate.dataset.i18n = "cmcc.speaker.calibrate";
+  calibrate.dataset.i18n = s1Speaker ? "s1.start" : "cmcc.speaker.calibrate";
   let measuring = false;
   calibrate.onclick = async () => {
     if (measuring) return;
+    if (s1Speaker && !await ask(t("s1.start"), t("s1.confirm"), t("s1.start"))) return;
     measuring = calibrate.disabled = measure.disabled = true;
     calibrate.textContent = t("cmcc.speaker.measuring");
     try {
-      await boardRequest("voice-calibrate", {}, 16000);
+      await boardRequest("voice-calibrate", {}, 24000);
     } catch (error) {
-      toast(error.message);
+      const poor = ["weak sweep coherence", "fewer than three working microphones", "inconsistent microphone delays", "no repeatable acoustic response from microphone array and playback reference"];
+      toast(s1Speaker && poor.includes(error.message) ? t("s1.poor") : error.message);
     } finally {
       measuring = false;
-      calibrate.textContent = t("cmcc.speaker.calibrate");
+      calibrate.textContent = t(calibrate.dataset.i18n);
       await refreshVoice();
     }
   };
@@ -1898,7 +2145,7 @@ if (sharedVoice || miniS1Speaker) {
   positions.setAttribute("role", "group");
   positions.dataset.i18nAria = "cmcc.speaker.orientation";
   const micSides = sl1Speaker ? ["front", "right", "bottom", "left", "upperRight", "lowerRight", "lowerLeft", "upperLeft"] : ["front", "right", "bottom", "left"];
-  let selectedPosition;
+  let selectedPosition, positionMap;
   const positionButtons = micSides.map((side, index) => {
     const button = el("button", "ghost");
     button.type = "button";
@@ -1925,7 +2172,12 @@ if (sharedVoice || miniS1Speaker) {
     measure.textContent = t("cmcc.speaker.measuring");
     try {
       await boardRequest("voice-orient", {value:position});
-      if (selectedPosition === position && position < positionButtons.length-1) selectPosition(position + 1);
+      if (selectedPosition === position) {
+        if (s1Speaker) {
+          const next = positionMap?.findIndex((channel, i) => channel < 0 && i !== position);
+          if (next >= 0) selectPosition(next);
+        } else if (position < positionButtons.length - 1) selectPosition(position + 1);
+      }
     } catch (error) {
       const messages = {
         "orientation signal unclear": "cmcc.speaker.tryCloser",
@@ -1943,10 +2195,84 @@ if (sharedVoice || miniS1Speaker) {
     }
   };
   actions.append(measure);
-  orientation.append(summary, hint, positions, actions);
+  const reset = el("button","ghost"), explain = el("p","note");
+  const cover = el("button","ghost"), progress = el("p","note");
+  const health = el("details","more s1-health"), lastBearing = el("dd");
+  const micChecks = micSides.map(() => {
+    const row = el("p","note");
+    row.append(el("span"), el("strong"), el("small"));
+    return row;
+  });
+  orientation.append(summary);
+  if (s1Speaker) {
+    delete summary.dataset.i18n;
+    positions.classList.add("s1-positions");
+    explain.dataset.i18n = "s1.direction";
+    reset.dataset.i18n = "s1.reset";
+    reset.onclick = async () => {
+      if (measuring || !await ask(t("s1.reset"),t("s1.resetConfirm"),t("s1.reset"),true)) return;
+      measuring = true;
+      try {
+        await boardRequest("voice-orient-reset", {});
+        selectPosition(0);
+      } catch (e) { toast(e.message); }
+      finally { measuring = false; await refreshVoice(); }
+    };
+    const lastLabel = el("dt"), healthTitle = el("summary");
+    lastLabel.dataset.i18n = "s1.lastBearing";
+    healthTitle.dataset.i18n = "s1.health";
+    controls.append(lastLabel, lastBearing);
+    health.hidden = true;
+    health.append(healthTitle, ...micChecks);
+    cover.dataset.i18n = "s1.cover";
+    cover.disabled = true;
+    progress.setAttribute("role", "status");
+    progress.hidden = true;
+    cover.onclick = async () => {
+      if (measuring) return;
+      measuring = cover.disabled = measure.disabled = calibrate.disabled = reset.disabled = true;
+      let id = "", retry = "";
+      try {
+        for (let step = 0; step <= 5;) {
+          const text = step === 0 ? t("s1.open") : step === 5 ? t("s1.release")
+            : t("s1.block", [t("cmcc.speaker." + micSides[step-1])]);
+          if (!await ask(t("s1.cover") + " · " + (step+1) + "/6", retry + text, t("s1.ready"))) return;
+          progress.hidden = false;
+          progress.textContent = t("s1.startTalk");
+          cover.textContent = t("s1.startTalk");
+          try {
+            id = await boardRequest("voice-cover", {value:step, id});
+            retry = "";
+            step++;
+          } catch (e) {
+            const key = {"check all four open microphones":"s1.retryOpen", "covered microphone unclear":"s1.retryCover",
+              "microphone already mapped to another position":"cmcc.speaker.usedMic"}[e.message];
+            if (!key) throw e;
+            retry = t(key) + " ";
+          } finally {
+            progress.hidden = true;
+            cover.textContent = t("s1.cover");
+          }
+        }
+        toast(t("s1.coverDone"));
+      } catch (e) {
+        toast(e.message === "restart microphone setup" ? t("s1.expired") : e.message);
+      } finally {
+        if (id) await boardRequest("voice-cover", {value:-1, id}).catch(() => {});
+        measuring = false;
+        await refreshVoice();
+      }
+    };
+    actions.append(cover, reset);
+    orientation.append(progress);
+    orientation.open = true;
+    orientation.append(explain);
+  }
+  orientation.append(hint, positions, actions);
   const roomActions = el("div", "bar");
   roomActions.append(calibrate);
   controls.after(roomActions, orientation);
+  if (s1Speaker) roomActions.after(health);
 
   const baseWakeState = wakeState;
   wakeState = function(data) {
@@ -1960,11 +2286,11 @@ if (sharedVoice || miniS1Speaker) {
       return;
     }
     const modes = {listening:"wake", thinking:"think", speaking:"speak"};
-    const mode = modes[data.board.phase] || "";
+    const mode = modes[data.board.phase] || (data.board.ringFading ? "wake" : "");
     if (wakeRing.mode !== mode) wakeRing.since = performance.now() / 1000;
     wakeRing.mode = mode;
     const lights = data.board.ringLights;
-    const brightness = lights ? Math.max(1, ...lights.flat()) : 1;
+    const brightness = data.board.ringFading ? 64 : lights ? Math.max(1, ...lights.flat()) : 1;
     wakeRing.targets = wakeLeds.map(([seg, glow], index) => {
       const rgb = mode ? lights?.[index] : null;
       const strength = rgb ? Math.max(...rgb) : 0;
@@ -1990,19 +2316,58 @@ if (sharedVoice || miniS1Speaker) {
     const wakeLabel = $("vc-wake").previousElementSibling;
     delete wakeLabel.dataset.i18n;
     wakeLabel.textContent = status.wakeWord || DASH;
-    setText("vc-hint", t("cmcc.speaker.hint"));
-    if (status.direction == null)
-      setText("vc-beam", t(status.orientationReady ? "cmcc.speaker.noDirection" : "cmcc.speaker.uncalibrated"));
+    const engine = status.wakeEngine;
+    setText("vc-hint", [engine?.name, engine?.version, engine?.model, t("cmcc.speaker.hint")].filter(Boolean).join(" · "));
+    if (status.direction == null) {
+      let reason = status.orientationReady ? "cmcc.speaker.noDirection" : "cmcc.speaker.uncalibrated";
+      if (s1Speaker) {
+        if (["offline", "muted", "error"].includes(status.phase)) reason = label;
+        else if (status.measuring) reason = "cmcc.speaker.measuring";
+        else if (!status.arrayReady) reason = "cmcc.mic.absent";
+        else if (status.orientationReady)
+          reason = status.phase === "idle" ? "s1.awaitingSource" : "s1.noBearing";
+      }
+      setText("vc-beam", t(reason));
+    }
     for (const [index, tile] of beamTiles.entries()) {
-      // Angular sectors start at the bottom. The LED frame starts at the top.
-      const rgb = status.ringLights?.[(index + BEAMS / 2) % BEAMS];
-      const active = status.direction != null && (miniS1Speaker ? index === Math.floor(status.direction / 30) : rgb?.some(value => value > 0));
+      // The sector shows the measured bearing even if physical LEDs are off.
+      const active = status.direction != null && (s1Speaker || miniS1Speaker
+        ? index === Math.floor(status.direction / 30)
+        : status.ringLights?.[(index + BEAMS / 2) % BEAMS]?.some(value => value > 0));
       tile.bg.toggleAttribute("data-cmcc-voice-lit", active);
     }
-    const map = status.microphoneMap;
+    updateWake(status);
+    const map = positionMap = status.microphoneMap;
+    if (s1Speaker) {
+      const score = v => t("s1.score", [Math.round(100*v)]);
+      if (status.direction != null && Number.isFinite(status.directionConfidence)) {
+        $("vc-beam").textContent += " · " + score(status.directionConfidence);
+      }
+      const last = status.lastWakeBearing;
+      lastBearing.textContent = !last ? DASH : last.angle == null ? t("s1.noBearing")
+        : Math.round(last.angle)%360 + "° · " + score(last.confidence);
+      const checks = status.profile?.array?.mics;
+      health.hidden = checks?.length !== 4;
+      if (!health.hidden) checks.forEach((m,i) => {
+        const side = map.indexOf(i);
+        const label = side < 0 ? t("cmcc.speaker.micChannel",[i+1]) : t("cmcc.speaker." + micSides[side]);
+        const [sideLabel, state, note] = micChecks[i].children;
+        sideLabel.textContent = label;
+        state.classList.toggle("warn",m.status !== "ok");
+        state.textContent = t("s1." + m.status);
+        note.textContent = t("s1.noise", [fix(m.noiseFloorDb,1),m.clipped]);
+      });
+      const count = map.filter(channel => channel >= 0).length;
+      summary.textContent = t("s1.align", [count]);
+      reset.disabled = !count || !isAdmin() || measuring || status.measuring || status.phase !== "idle";
+      if (status.roomRound) calibrate.textContent = t("s1.round", [status.roomRound]);
+      else if (!measuring) calibrate.textContent = t(calibrate.dataset.i18n);
+      const hits = status.wakeMeter?.detectors?.[0]?.hits;
+      setText("vc-wake", hits == null ? DASH : t("s1.hits",[hits]));
+    }
     for (const [channel, {label, reading}] of micLevels.entries()) {
       const side = (s1Speaker || miniS1Speaker) && status.orientationReady ? map.indexOf(channel) : -1;
-      label.textContent = side >= 0 ? t("cmcc.speaker." + micSides[side]) : t("cmcc.speaker.micChannel", [channel]);
+      label.textContent = side >= 0 ? t("cmcc.speaker." + micSides[side]) : t("cmcc.speaker.micChannel", [channel + 1]);
       const level = status.microphoneDbfs?.[channel];
       reading.textContent = Number.isFinite(level) ? fix(level, 1) + " dBFS" : DASH;
     }
@@ -2024,11 +2389,14 @@ if (sharedVoice || miniS1Speaker) {
     for (const [index, button] of positionButtons.entries()) {
       const side = t(button.dataset.i18n);
       const saved = sl1Speaker ? status.axesSaved?.[index] : map?.[index] >= 0;
-      const title = saved ? side + " · " + t("cmcc.speaker.mapped") : side;
+      const title = saved ? side + (s1Speaker ? "\n" : " · ") + t("cmcc.speaker.mapped") : side;
       if (button.textContent !== title) button.textContent = title;
     }
-    calibrate.disabled = measuring || !isAdmin() || !status.arrayReady || status.phase !== "idle";
+    if (s1Speaker && profile) setText("cmcc-voice-calibration", t("s1.result", [status.roomRounds || 1, $("cmcc-voice-calibration").textContent]));
+    calibrate.disabled = measuring || status.measuring || !isAdmin() || !status.arrayReady || status.phase !== "idle";
     measure.disabled = calibrate.disabled || selectedPosition == null;
+    cover.disabled = calibrate.disabled;
+    cover.hidden = !status.coverAvailable;
     if (miniS1Speaker && !status.echoCancellation) calibrate.disabled = true;
     if (status.phase === "listening") setText("vc-wake", t("ago.now"));
   };
@@ -2477,6 +2845,9 @@ for (const [key, en, zh] of [
 }
 
 function renderReceivers(media) {
+  const bt = media?.bluetooth;
+  const rate = bt?.sampleRate ? " · " + bt.sampleRate / 1000 + " kHz" : "";
+  setText("bt-codec", bt?.codec ? bt.codec + rate : DASH);
   for (const [key, badge] of [["airplay", airplayStatus], ["dlna", dlnaStatus]]) {
     const state = media?.[key]?.state || "offline";
     badge.textContent = t("cmcc." + state);
@@ -2566,7 +2937,7 @@ renderTransport = function() {
   const source = mediaNames[name];
   setText("np-title", r.title || source);
   $("np-title").classList.remove("muted");
-  setText("np-sub", [r.artist, source, t("cmcc." + r.state)].filter(Boolean).join(" · "));
+  setText("np-sub", [r.artist, source, r.codec, t("cmcc." + r.state)].filter(Boolean).join(" · "));
   const b = $("np-toggle");
   const playing = r.state === "playing";
   setIcon(b, playing ? "pause" : "play");

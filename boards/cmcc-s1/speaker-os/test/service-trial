@@ -1,0 +1,234 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: GPL-2.0-only
+# Guest-only fault test. No physical storage, Wi-Fi, voice service or permanent keys.
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+mount -t proc proc /proc
+grep -q -- '-cmcc-s1-virt' /proc/version
+grep -qw cmcc_test=service /proc/cmdline
+mount -t sysfs sysfs /sys
+grep -q ' /dev devtmpfs ' /proc/mounts || mount -t devtmpfs devtmpfs /dev
+ip link set lo up
+mkdir -p /run/cmcc-ha-data/conf /run/cmcc-ha /run/cmcc-config /run/upload /run/slots
+touch /run/cmcc-settings-ready
+bb=/bin/busybox
+. /s1-layout
+ubiattach /dev/ubi_ctrl -m 6 -d 1 -O 2048
+ubimkvol /dev/ubi1 -n 0 -N data -m
+mount_data() { mount -t ubifs -o rw,noatime,nodev,nosuid,noexec ubi1:data /run/upload; }
+mount_data
+store=/run/upload/prototype
+mkdir -m 700 "$store"
+mount -t tmpfs -o size=2m,nodev,nosuid,mode=0700 tmpfs /run/slots
+cp /candidate.pkg /run/upload/
+sed 's/^export CMCC_USB_\(IP\|PEER\)=.*/export CMCC_USB_\1=127.0.0.1/' /etc/default/cmcc-web >/run/board.env
+mount --bind /run/board.env /etc/default/cmcc-web
+grep -qx CMCCS1 /proc/asound/card0/id
+sed 's/slave.pcm "cmcc_mix"/slave.pcm "null"/; s/slave.pcm "hw:CMCCS1,1"/slave.pcm "null"/' /etc/asound.conf >/run/asound.conf
+mount --bind /run/asound.conf /etc/asound.conf
+sed '/amixer .* SEL/d' /etc/init.d/S40cmcc-s1-audio >/run/S40
+/bin/sh /run/S40 start
+rust=/usr/bin/cmcc-sserverd
+ui=/usr/share/cmcc-speaker-ui
+start=/etc/init.d/S48cmcc-sserverd
+slot=/run/slots/candidate
+/key-test &
+key_pid=$!
+for n in $(seq 1 40); do [ -p /run/key-events ] && break; sleep .1; done
+test -p /run/key-events
+grep -qx keys /sys/class/input/event*/device/name
+cp /volume.csv /run/volume.csv
+sha256sum /key-test /mixer /volume.csv
+
+"$start" start
+/etc/init.d/S49cmcc-web start
+for n in $(seq 1 50); do [ -S /run/cmcc-media-volume.sock ] && break; sleep .1; done
+web=$(cat /run/cmcc-web.pid)
+health() {
+    test "$(cat /run/cmcc-web.pid)" = "$web" && kill -0 "$web" &&
+    wget -qO- -T 5 http://127.0.0.1/api/v1/health | grep -q '"service":"cmcc-sserverd"' &&
+    wget -qO- -T 5 http://127.0.0.1/api/v1/audio | grep -q '"level":33' &&
+    wget -qO /run/ui -T 5 http://127.0.0.1/remote/ || return 1
+    if [ -f /run/cmcc-service/active/ui/index.html ] || [ -f "$ui/index.html" ]; then
+        grep -q '/remote/app.js' /run/ui
+    else
+        grep -q 'src="/speaker.js"' /run/ui
+    fi
+}
+check_keys() {
+    health
+    wget -T 3 -qO- http://127.0.0.1/api/v1/device/capabilities | grep -q '"key_input":true'
+    current=$(cat /run/cmcc-sserverd/pid)
+    test "/proc/$current/exe" -ef "$1"
+    /mixer check 33 1
+    for tuple in '1 0 42' 'd D 33'; do
+        set -- $tuple
+        printf '%s' "$1" >/run/key-events
+        sleep .12
+        printf '%s' "$2" >/run/key-events
+        for n in $(seq 1 20); do
+            wget -T 3 -qO- http://127.0.0.1/api/v1/audio | grep -q "\"level\":$3" && break
+            sleep .1
+        done
+        wget -T 3 -qO- http://127.0.0.1/api/v1/audio | grep -q "\"level\":$3"
+        /mixer check "$3" 1
+    done
+    events=$(wget -T 3 -qO- http://127.0.0.1/api/v1/audio/events)
+    echo "$events" | grep -q '"source":"key-115"'
+    echo "$events" | grep -q '"source":"key-114"'
+    echo "S1-CHECK-KEYS gateway=$web rust=$current exe=$(readlink /proc/$current/exe) levels=33,42,33"
+}
+check_keys "$rust"
+if grep -q CMCC-SERVICE-TRIAL /run/ui; then exit 1; fi
+sha256sum /usr/bin/cmcc-web "$rust"
+verify_slot() {
+    /verifier verify --public /test.pub --gateway /usr/bin/cmcc-web --bundle "/run/upload/$1" --after "$2" --stage "$slot"
+}
+cp /run/upload/candidate.pkg /run/upload/damaged.pkg
+echo trailing >> /run/upload/damaged.pkg
+if verify_slot damaged.pkg 1 || verify_slot candidate.pkg 2; then exit 1; fi
+test ! -e "$slot"
+health
+echo 'S1 invalid bundle and stale sequence rejected before activation'
+verify_slot candidate.pkg 1
+test -x "$slot/cmcc-sserverd"
+"$start" stop
+mount --bind "$slot/cmcc-sserverd" "$rust"
+mount --bind "$slot/ui" "$ui"
+"$start" start
+health
+grep -q CMCC-SERVICE-TRIAL /run/ui
+test "/proc/$(cat /run/cmcc-sserverd/pid)/exe" -ef "$slot/cmcc-sserverd"
+echo 'S1 verified Rust and Vue switched with existing gateway'
+# Simulate a candidate process that dies during its health check.
+kill -KILL "$(cat /run/cmcc-sserverd/pid)"
+sleep .2
+if health; then exit 1; fi
+"$start" stop
+umount "$ui"
+umount "$rust"
+"$start" start
+health
+if grep -q CMCC-SERVICE-TRIAL /run/ui; then exit 1; fi
+test ! -e "$store/current.pkg"
+echo 'S1 failed health check and restoration of embedded Rust and Vue OK'
+# A healthy, separately initiated trial can commit the exact approved input.
+"$start" stop
+mount --bind "$slot/cmcc-sserverd" "$rust"
+mount --bind "$slot/ui" "$ui"
+"$start" start
+health
+grep -q CMCC-SERVICE-TRIAL /run/ui
+commit_package() {
+    /verifier commit --public /test.pub --gateway /usr/bin/cmcc-web --bundle /run/upload/candidate.pkg --after 1 --store "$store" --approved "$1"
+}
+if commit_package "$(sha256sum /test.pub | cut -d' ' -f1)"; then exit 1; fi
+test ! -e "$store/current.pkg"
+approved=$(sha256sum /candidate.pkg | cut -d' ' -f1)
+commit_package "$approved"
+if commit_package "$approved"; then exit 1; fi
+# Represent an interruption before the next rename and remount the UBIFS data volume.
+head -c 400 /candidate.pkg >"$store/.pending"
+sync
+umount /run/upload
+mount_data
+grep -q ' /run/upload ubifs .*noexec' /proc/mounts
+test "$(sha256sum "$store/current.pkg" | cut -d' ' -f1)" = "$approved"
+/verifier verify --public /test.pub --gateway /usr/bin/cmcc-web --bundle "$store/current.pkg" --after 1 --stage /run/slots/restored
+cmp /run/slots/restored/cmcc-sserverd "$slot/cmcc-sserverd"
+health
+echo 'S1 approved bundle persisted across UBIFS remount, partial successor ignored, noexec preserved'
+# Drop the prototype's bind mounts. From here on use only the actual gateway,
+# service scripts and built-in OS selector. Supply the public key in RAM only.
+"$start" stop
+umount "$ui"
+umount "$rust"
+"$start" start
+health
+. /etc/default/cmcc-web
+selector=/etc/init.d/S51cmcc-services
+store=/run/cmcc-s1-data/services
+ram=/run/cmcc-service
+mkdir -p /run/cmcc-s1-data
+umount /run/upload
+mount -t ubifs -o rw,noatime,nodev,nosuid,noexec ubi1:data /run/cmcc-s1-data
+test ! -e /etc/cmcc-s1-service.pub
+"$selector" start
+install_service() { /usr/bin/cmcc-web service install "$1" < "$2"; }
+if install_service "$approved" /candidate.pkg; then exit 1; fi
+test ! -e "$ram" && test ! -e "$store" || exit 1
+echo 'S1 default system without a key kept embedded services and allocated no slot'
+cp /test.pub /etc/cmcc-s1-service.pub
+chmod 444 /etc/cmcc-s1-service.pub
+if install_service "$approved" /run/cmcc-s1-data/damaged.pkg; then exit 1; fi
+if install_service "$(sha256sum /next.pkg | cut -d' ' -f1)" /candidate.pkg; then exit 1; fi
+health
+test ! -e "$ram/active"
+install_service "$approved" /candidate.pkg
+check_slot() {
+    check_keys "$ram/$1/cmcc-sserverd"
+    grep -q CMCC-SERVICE-TRIAL /run/ui
+    test "$(readlink "$ram/active")" = "$1"
+    grep -q ' /run/cmcc-s1-data ubifs .*noexec' /proc/mounts
+    grep -q ' /run/cmcc-service tmpfs .*size=3072k' /proc/mounts
+}
+check_slot a
+if install_service "$approved" /candidate.pkg; then exit 1; fi
+next=$(sha256sum /next.pkg | cut -d' ' -f1)
+# Kill the second candidate between start and approval. Wait for its real
+# executable to be in place before touching the process. No fake health RPCs.
+(
+    for i in $(seq 1 150); do
+        pid=$(cat /run/cmcc-sserverd/pid 2>/dev/null || :)
+        if [ -n "$pid" ] && [ "$(readlink /proc/$pid/exe)" = "$ram/b/cmcc-sserverd" ] && [ -S /run/cmcc-sserverd/mixer.sock ]; then
+            kill -KILL "$pid"
+            exit 0
+        fi
+        sleep .03
+    done
+    exit 1
+) &
+watcher=$!
+if install_service "$next" /next.pkg; then exit 1; fi
+wait "$watcher"
+check_slot a
+grep -q '"highestSequence":2' "$store/state.json"
+echo 'S1 killed trial automatically restored confirmed Rust and Vue'
+install_service "$next" /next.pkg
+check_slot b
+used=$(df -Pk "$ram" | awk 'END {print $3}')
+test "$used" -gt 500 && test "$used" -lt 1200 || exit 1
+echo "S1 active slot tmpfs usedKiB=$used"
+test ! -e "$ram/a" && test -s "$store/a.pkg" && test -s "$store/b.pkg" || exit 1
+head -c 300 /candidate.pkg > "$store/c.pkg"
+restart_from_data() {
+    "$start" stop
+    umount "$ram"
+    umount /run/cmcc-s1-data
+    mount -t ubifs -o rw,noatime,nodev,nosuid,noexec ubi1:data /run/cmcc-s1-data
+    "$start" start
+    health
+    if grep -q CMCC-SERVICE-TRIAL /run/ui; then exit 1; fi
+    "$selector" start
+}
+restart_from_data
+check_slot b
+echo 'S1 init restored newest service after fresh tmpfs and UBIFS remount, partial slot ignored'
+echo bad >> "$store/b.pkg"
+restart_from_data
+check_slot a
+if install_service "$next" /next.pkg; then exit 1; fi
+grep -q '"highestSequence":3' "$store/state.json"
+echo 'S1 init rejected corrupt current and preserved sequence floor on rollback'
+echo bad >> "$store/a.pkg"
+restart_from_data
+health
+test ! -e "$ram/active"
+if grep -q CMCC-SERVICE-TRIAL /run/ui; then exit 1; fi
+grep -q '"highestSequence":3' "$store/state.json"
+echo 'S1 init restored embedded services after loss of both packages, gateway PID and volume preserved'
+check_keys "$rust"
+printf q >/run/key-events
+wait "$key_pid"
+echo S1_SERVICE_TRIAL_OK
+poweroff -f

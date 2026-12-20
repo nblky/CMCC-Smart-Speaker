@@ -1,0 +1,64 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -91,6 +91,8 @@
+         }
+     }
+ 
++    bool Connected() const { return fd_ >= 0; }
++
+     void Reset() {
+         buffered_ = 0;
+         reset_pending_ = true;
+@@ -271,6 +273,9 @@
+     std::array<std::int16_t, kPopSamples> beam_samples;
+     unsigned epoch = 0;
+     std::chrono::steady_clock::time_point primary_detection{};
++#ifdef CMCC_S1_SHERPA
++    std::chrono::steady_clock::time_point retry_at{};
++#endif
+     auto dispatch = [&](int beam) {
+         if (!FactoryModelActive()) return;
+         if (beam < 0) LVA_LOGI(kTag, "local wake detected: %s", kFactoryModelId);
+@@ -285,7 +290,20 @@
+     };
+     while (!stop_requested_.load(std::memory_order_relaxed)) {
+         if (FactoryModelActive()) {
++#ifdef CMCC_S1_SHERPA
++            // Reap a failed helper before starting a replacement. Keep the audio
++            // callback running and bound the restart rate for a missing model.
++            const auto clock = std::chrono::steady_clock::now();
++            if (factory && !factory->Connected()) {
++                factory.reset();
++                primary_detection = {};
++                retry_at = clock + std::chrono::seconds(5);
++            }
++            if (!factory && clock >= retry_at)
++                factory.emplace(array_capture_ ? &array_capture_->Detector(0) : nullptr);
++#else
+             if (!factory) factory.emplace(array_capture_ ? &array_capture_->Detector(0) : nullptr);
++#endif
+         } else if (factory) {
+             factory.reset();
+             for (auto& detector : beam_detectors) detector.reset();
+@@ -340,7 +358,7 @@
+             primary_detection = now;
+         // Give the directional detector time to finish the same utterance.
+         if (primary_detection != no_detection &&
+-            (!(current_epoch & 1) || now - primary_detection >= std::chrono::milliseconds(120))) {
++            (!array_capture_ || !array_capture_->WakeBeam(0) || !(current_epoch & 1) || now - primary_detection >= std::chrono::milliseconds(120))) {
+             primary_detection = {};
+             try { dispatch(-1); } catch (...) {}
+         }
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -457,6 +457,10 @@
+     ::VoiceAssistantRequest req;
+     req.set_start(true);
+     req.set_wake_word_phrase(wake_word_phrase);
++#ifdef CMCC_S1_SHERPA
++    if (wake_word_phrase == lva::audio::WakeWordEngine::kFactoryWakeWord)
++        req.set_wake_word_id(lva::audio::WakeWordEngine::kFactoryModelId);
++#endif
+     // HA multiplies the streamed audio by audio_settings.volume_multiplier.
+     // An absent field decodes as 0.0 and silences the whole utterance.
+     req.mutable_audio_settings()->set_volume_multiplier(1.0f);

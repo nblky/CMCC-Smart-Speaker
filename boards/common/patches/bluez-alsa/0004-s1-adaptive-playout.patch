@@ -1,0 +1,201 @@
+Subject: [PATCH] aplay: size S1 A2DP FIFO by PCM throughput and adapt to arrival gaps
+
+Use a bounded, cancellable wait only before starting a stopped PCM.
+Keep all active stream writes, rates and mixer settings unchanged.
+
+--- a/utils/aplay/aplay.c
++++ b/utils/aplay/aplay.c
+@@ -43,6 +43,7 @@
+ #include "shared/nv.h"
+ #include "alsa-mixer.h"
+ #include "alsa-pcm.h"
++#include "s1-playout.h"
+ #include "dbus.h"
+ 
+ enum volume_type {
+@@ -609,6 +610,8 @@
+ 	size_t pause_retry_pcm_samples = pcm_1s_samples;
+ 	size_t pause_retries = 0;
+ 
++	const bool adaptive = getenv("CMCC_S1_BT_ADAPTIVE") != NULL && ba_profile_a2dp;
++	struct s1_playout playout = { .last_xrun_ms = -1, .sample_ms = -1 };
+ 	time_t underrun_log_after = 0;
+ 	int timeout = -1;
+ 
+@@ -722,6 +725,9 @@
+ 
+ 		}
+ 
++		bool prime = adaptive && w->snd_pcm == NULL;
++		if (adaptive && !prime)
++			s1_observe(&playout, w->ba_pcm_fd, read_samples * pcm_format_size);
+ 		if (w->snd_pcm == NULL) {
+ 
+ 			unsigned int buffer_time = pcm_buffer_time;
+@@ -802,7 +808,20 @@
+ 
+ 		snd_pcm_sframes_t frames;
+ 
++		bool recovered = false;
+ retry_alsa_write:
++		if (prime) {
++			pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
++			bool ready = s1_prime(&playout, recovered, w->ba_pcm_fd, main_loop_quit_event_fd,
++					pcm_1s_samples * pcm_format_size, samples * pcm_format_size);
++			pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
++			if (!ready)
++				goto fail;
++			info("S1 playout %s rate=%zu capacity=%d gap_ms=%u target_ms=%u waited_ms=%u",
++					recovered ? "recover" : "start", pcm_1s_samples * pcm_format_size,
++					playout.capacity, playout.gap_ms, playout.target_ms, playout.waited_ms);
++			prime = false;
++		}
+ 		frames = samples / w->ba_pcm.channels;
+ 		if ((frames = snd_pcm_writei(w->snd_pcm, buffer.data, frames)) < 0)
+ 			switch (-frames) {
+@@ -815,8 +834,10 @@
+ 					warn("ALSA playback PCM underrun");
+ 					underrun_log_after = now.tv_sec + 5;
+ 				}
+-				if (snd_pcm_prepare(w->snd_pcm) < 0)
++				if ((adaptive && recovered) || snd_pcm_prepare(w->snd_pcm) < 0)
+ 					goto close_alsa;
++				recovered = true;
++				prime = adaptive;
+ 				goto retry_alsa_write;
+ 			}
+ 			default:
+--- /dev/null
++++ b/utils/aplay/s1-playout.h
+@@ -0,0 +1,131 @@
++/* SPDX-License-Identifier: MIT
++ * CMCC-S1: track decoded PCM arrivals, prime only while ALSA is stopped. */
++#pragma once
++
++#include <fcntl.h>
++#include <poll.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <sys/ioctl.h>
++#include <time.h>
++
++struct s1_playout {
++	int64_t last_xrun_ms, sample_ms, arrival_ms, peak_ms;
++	size_t consumed;
++	int pending, capacity;
++	unsigned int gap_ms, target_ms, waited_ms;
++};
++
++static inline int64_t s1_now_ms(void) {
++	struct timespec ts;
++	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++		return -1;
++	return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++}
++
++/* Sample at most every 20 ms from the existing playback loop. In a
++ * single-reader FIFO, new input = change in backlog + bytes we consumed.
++ * This measures decoded arrivals, including decoder and scheduler delays.
++ * No audio is copied and no timer wakes the player when the pipe is empty. */
++static inline void s1_observe(struct s1_playout *p, int fd, size_t bytes) {
++	int64_t now = s1_now_ms();
++	p->consumed += bytes;
++	if (now < 0 || (p->sample_ms >= 0 && now - p->sample_ms < 20))
++		return;
++	int pending;
++	if (ioctl(fd, FIONREAD, &pending) < 0 || pending < 0) {
++		p->sample_ms = -1;
++		p->consumed = 0;
++		return;
++	}
++	if (p->sample_ms < 0)
++		p->arrival_ms = now;
++	else if ((size_t)pending + p->consumed > (size_t)p->pending) {
++		int64_t gap = now - p->arrival_ms;
++		if (gap > 0 && gap < 500 && (gap >= p->gap_ms || now - p->peak_ms >= 30000)) {
++			p->gap_ms = gap;
++			p->peak_ms = now;
++		}
++		p->arrival_ms = now;
++	}
++	p->pending = pending;
++	p->consumed = 0;
++	p->sample_ms = now;
++}
++
++/* Size by decoded bytes per second, including storage padding (aptX HD).
++ * Allow 540 ms of audio at 80% occupancy. Grow only a normal-size pipe,
++ * respect restricted pipes and never change the system defaults. */
++static inline int s1_capacity(int fd, size_t rate) {
++	int capacity = fcntl(fd, F_GETPIPE_SZ);
++	if (capacity < 65536 || capacity >= 262144)
++		return capacity;
++	size_t need = (rate * 675 + 999) / 1000;
++	int requested = need <= 65536 ? 65536 : need <= 131072 ? 131072 : 262144;
++	if (capacity < requested) {
++		int larger = fcntl(fd, F_SETPIPE_SZ, requested);
++		if (larger > 0)
++			capacity = larger;
++	}
++	return capacity;
++}
++
++static inline unsigned int s1_target(struct s1_playout *p, bool xrun, int64_t now,
++		unsigned int available_ms) {
++	bool repeat = xrun && p->last_xrun_ms >= 0 && now - p->last_xrun_ms < 30000;
++	if (!xrun || now - p->peak_ms >= 30000)
++		p->gap_ms = 0;
++	p->last_xrun_ms = xrun ? now : -1;
++	unsigned int target = !xrun ? 420 : repeat ? 480 : 440;
++	/* Cover the measured gap plus ALSA startup (80 ms) and two observations. */
++	if (p->gap_ms + 120 > target)
++		target = p->gap_ms + 120;
++	if (target > 540)
++		target = 540;
++	if (available_ms < 420)
++		target = !xrun ? 120 : repeat ? 240 : 180;
++	return p->target_ms = target < available_ms ? target : available_ms;
++}
++
++/* The caller has released the single-player mutex and enabled cancellation.
++ * The pipe is already readable. Wait only for quit or HUP in 8 ms steps. */
++static inline bool s1_prime(struct s1_playout *p, bool xrun, int fd, int quit_fd,
++		size_t bytes_per_second, size_t held) {
++	int64_t start = s1_now_ms();
++	p->sample_ms = -1;
++	p->consumed = 0;
++	p->waited_ms = p->target_ms = 0;
++	if (start < 0 || bytes_per_second == 0 || bytes_per_second > 384000)
++		return true;
++	p->capacity = s1_capacity(fd, bytes_per_second);
++	if (p->capacity <= 0)
++		return true;
++	unsigned int available = (size_t)p->capacity * 800 / bytes_per_second;
++	unsigned int target = s1_target(p, xrun, start, available);
++	size_t wanted = bytes_per_second * target / 1000;
++	struct pollfd fds[] = { { quit_fd, POLLIN, 0 }, { fd, 0, 0 } };
++	int64_t deadline = start + target;
++	int64_t last_progress = start;
++	int previous = -1;
++	for (;;) {
++		int pending;
++		if (ioctl(fd, FIONREAD, &pending) < 0 || pending < 0)
++			return true;
++		int64_t now = s1_now_ms();
++		if (now < start)
++			return true;
++		p->waited_ms = now - start;
++		if ((size_t)pending + held >= wanted || now >= deadline)
++			return true;
++		if (pending != previous) {
++			previous = pending;
++			last_progress = now;
++		}
++		if (now - last_progress >= (available >= 420 ? 152 : 104))
++			return true;
++		int timeout = deadline - now < 8 ? (int)(deadline - now) : 8;
++		int rv = poll(fds, 2, timeout);
++		if (rv != 0)
++			return rv < 0; /* fail open on polling error, stop on quit/HUP */
++	}
++}

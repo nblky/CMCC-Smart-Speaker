@@ -102,3 +102,7 @@ transition-from-release:
 	cd app/webui && go run ./cmd/cmcc-transition "$(BOARD)" "$(FIRMWARE_VERSION)" "$(abspath $(LEGACY_KEY_DIR))" \
 		"$(abspath $(RELEASE_DIR))/$(notdir $(WEB_PACKAGE))" "$(abspath $(TRANSITION_PACKAGE))"
 	cd "$(TRANSITION_DIR)" && shasum -a 256 "$(notdir $(TRANSITION_PACKAGE))" > SHA256SUMS
+
+ifeq ($(BOARD),cmcc-s1)
+include services/cmcc-sserverd/targets.mk
+endif

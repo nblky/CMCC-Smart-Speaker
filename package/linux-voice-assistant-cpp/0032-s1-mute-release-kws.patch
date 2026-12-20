@@ -1,0 +1,293 @@
+Subject: [PATCH] S1: release sherpa on mic mute and wait for board confirmation on unmute
+
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/PreferenceEffects.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/PreferenceEffects.cpp
+@@ -26,6 +26,11 @@
+                 if (sendspin_active) sendspin_hub->SetVolume(percent);
+                 if (media_player_entity) media_player_entity->BroadcastState();
+             },
++#ifdef CMCC_S1_SHERPA
++        .confirm_unmute = [this]() {
++            return mic_mute_gpio && mic_mute_gpio->ConfirmUnmute();
++        },
++#endif
+         .muted_changed =
+             [this](bool muted) {
+                 if (audio_capture) audio_capture->ResetAfeOnNextFrame();
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/app/WakeSetup.cpp
+@@ -21,6 +21,9 @@
+ 
+ void Application::LoadWakeModels() {
+     wakeword_engine = std::make_unique<lva::audio::WakeWordEngine>(*wake_ring, true);
++#ifdef CMCC_S1_SHERPA
++    wakeword_engine->SetMicMuteSource(&state.mic_muted);
++#endif
+ 
+     // An old slot, a CLI default, or an HA download must never displace the
+     // factory detector on these two boards. Do not load a shadow/stop model.
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -277,6 +277,9 @@
+     std::chrono::steady_clock::time_point retry_at{};
+ #endif
+     auto dispatch = [&](int beam) {
++#ifdef CMCC_S1_SHERPA
++        if (MicMuted()) return;
++#endif
+         if (!FactoryModelActive()) return;
+         if (beam < 0) LVA_LOGI(kTag, "local wake detected: %s", kFactoryModelId);
+         else LVA_LOGI(kTag, "local wake detected: %s beam=%d", kFactoryModelId, beam * 90);
+@@ -289,6 +292,23 @@
+         }
+     };
+     while (!stop_requested_.load(std::memory_order_relaxed)) {
++#ifdef CMCC_S1_SHERPA
++        if (MicMuted()) {
++            // Keep the configured HA wake ID. Reap the helper and discard any
++            // outstanding detection or pre-mute PCM on this consumer thread.
++            factory.reset();
++            primary_detection = {};
++            for (auto& detector : beam_detectors) detector.reset();
++            auto queued = ring_.Size();
++            while (queued) {
++                const auto n = ring_.Read(chunk.data(), std::min(queued, chunk.size()));
++                if (!n) break;
++                queued -= n;
++            }
++            std::this_thread::sleep_for(std::chrono::milliseconds(40));
++            continue;
++        }
++#endif
+         if (FactoryModelActive()) {
+ #ifdef CMCC_S1_SHERPA
+             // Reap a failed helper before starting a replacement. Keep the audio
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.h
+@@ -27,6 +27,10 @@
+ 
+     static constexpr const char* kFactoryModelId = "hemiaohemiao";
+     static constexpr const char* kFactoryWakeWord = "和苗和苗";
++#ifdef CMCC_S1_SHERPA
++    // Set before Start(). ServerState outlives the engine and its worker.
++    void SetMicMuteSource(const std::atomic<bool>* muted) { mic_muted_ = muted; }
++#endif
+     bool FactoryModelAvailable() const { return factory_available_; }
+     bool FactoryModelActive() const { return factory_active_.load(std::memory_order_relaxed); }
+     void SetFactoryModelActive(bool enabled) {
+@@ -68,6 +72,10 @@
+    private:
+     void ThreadLoop();
+ 
++#ifdef CMCC_S1_SHERPA
++    const std::atomic<bool>* mic_muted_ = nullptr;
++    bool MicMuted() const { return mic_muted_ && mic_muted_->load(std::memory_order_relaxed); }
++#endif
+     PcmRingBuffer&  ring_;
+     AudioCapture* array_capture_ = nullptr;
+     std::function<void(int)> on_beam_detected_;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MuteSwitchEntity.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/entities/MuteSwitchEntity.cpp
+@@ -54,7 +54,11 @@
+ 
+     ::SwitchStateResponse resp;
+     resp.set_key(key());
++#ifdef CMCC_S1_SHERPA
++    resp.set_state(state_.mic_muted.load(std::memory_order_relaxed));
++#else
+     resp.set_state(new_state);
++#endif
+     sink(lva::proto::kIdSwitchStateResponse, resp);
+ }
+ 
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.cpp
+@@ -41,6 +41,13 @@
+     const bool prefs_changed = preferences.is_mic_muted() != new_muted;
+     if (!runtime_changed && !prefs_changed) return;
+ 
++#ifdef CMCC_S1_SHERPA
++    // No capture thread may see an unmute until the board owner confirms it.
++    if (!new_muted && (!effects_.confirm_unmute || !effects_.confirm_unmute())) {
++        LVA_LOGW(kTag, "S1 microphone unmute unconfirmed");
++        return;
++    }
++#endif
+     mic_muted.store(new_muted, std::memory_order_relaxed);
+     preferences.set_mic_muted(new_muted);
+     if (effects_.muted_changed) effects_.muted_changed(new_muted);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/state/ServerState.h
+@@ -53,6 +53,9 @@
+     // through concrete service pointers. Invoked on the main loop only.
+     struct PreferenceEffects {
+         std::function<void(double)> volume_changed;
++#ifdef CMCC_S1_SHERPA
++        std::function<bool()> confirm_unmute;
++#endif
+         std::function<void(bool)> muted_changed;
+         std::function<void(bool)> mute_sound;
+         std::function<void(int, double)> wake_sensitivity_changed;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/MicMuteGpio.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/MicMuteGpio.cpp
+@@ -1,6 +1,13 @@
+ #include "tr/MicMuteGpio.h"
+ 
+ #include <cstdlib>
++#ifdef CMCC_S1_SHERPA
++#include <cstddef>
++#include <poll.h>
++#include <sys/socket.h>
++#include <sys/un.h>
++#include <nlohmann/json.hpp>
++#endif
+ #include <unistd.h>
+ 
+ #include <fcntl.h>
+@@ -22,6 +29,38 @@
+ constexpr const char* kTag             = "mute_gpio";
+ constexpr int    kPollIntervalMs       = 500;
+ 
++#ifdef CMCC_S1_SHERPA
++// Use the same private datagram API as tr-volume. Avoid forking a shell and
++// racing the process-wide SIGCHLD reaper for a synchronous command result.
++bool RequestBoardMute(bool muted) {
++    struct LocalSocket {
++        int fd;
++        ~LocalSocket() { if (fd >= 0) ::close(fd); }
++    } channel{::socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0)};
++    const int fd = channel.fd;
++    if (fd < 0) return false;
++    sockaddr_un addr{};
++    addr.sun_family = AF_UNIX;
++    // Linux autobind gives each request a private abstract reply address.
++    if (::bind(fd, reinterpret_cast<sockaddr*>(&addr), offsetof(sockaddr_un, sun_path)) < 0)
++        return false;
++    constexpr char path[] = "/run/cmcc-media-volume.sock";
++    static_assert(sizeof(path) <= sizeof(addr.sun_path));
++    std::memcpy(addr.sun_path, path, sizeof(path));
++    if (::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) return false;
++    constexpr size_t bytes = sizeof("mic 0") - 1;
++    if (::send(fd, muted ? "mic 1" : "mic 0", bytes, MSG_NOSIGNAL) != bytes) return false;
++    pollfd pfd{fd, POLLIN, 0};
++    if (::poll(&pfd, 1, 3000) != 1 || !(pfd.revents & POLLIN)) return false;
++    char data[512];
++    const auto n = ::recv(fd, data, sizeof(data), MSG_TRUNC);
++    if (n <= 0 || static_cast<size_t>(n) > sizeof(data)) return false;
++    const auto reply = nlohmann::json::parse(data, data + n, nullptr, false);
++    return reply.is_object() && !reply.contains("error") && reply.contains("micMuted") &&
++           reply["micMuted"].is_boolean() && reply["micMuted"] == muted;
++}
++#endif
++
+ bool GpioToMuted(int gpio_value) noexcept {
+     return gpio_value == 0;
+ }
+@@ -35,7 +74,11 @@
+ MicMuteGpio::MicMuteGpio(lva::state::ServerState& state,
+                          std::string gpio_path)
+     : state_(state), gpio_path_(std::move(gpio_path)) {
+-    if (::access("/run/cmcc-media-volume.sock", F_OK) == 0) {
++    if (::access("/run/cmcc-media-volume.sock", F_OK) == 0
++#ifdef CMCC_S1_SHERPA
++        || ::access("/etc/cmcc-s1-rust-mixer", F_OK) == 0
++#endif
++    ) {
+         gpio_path_ = "/run/cmcc-mic-muted";
+         available_ = true;
+         return;
+@@ -52,7 +95,11 @@
+ 
+ bool MicMuteGpio::ReadRaw(int* out_value) {
+     if (gpio_path_ == "/run/cmcc-mic-muted") {
++#ifdef CMCC_S1_SHERPA
++        *out_value = ::access(gpio_path_.c_str(), F_OK) < 0 && errno == ENOENT ? 1 : 0;
++#else
+         *out_value = ::access(gpio_path_.c_str(), F_OK) == 0 ? 0 : 1;
++#endif
+         return true;
+     }
+     std::ifstream f(gpio_path_);
+@@ -71,7 +118,11 @@
+     if (!ReadRaw(&v)) return false;
+     last_value_ = v;
+     const bool muted = GpioToMuted(v);
++#ifdef CMCC_S1_SHERPA
++    ApplyBoardReading(muted);
++#else
+     state_.PersistMuted(muted);
++#endif
+     return true;
+ }
+ 
+@@ -92,10 +143,34 @@
+     last_value_ = v;
+     const bool muted = GpioToMuted(v);
+     LVA_LOGI(kTag, "hardware change: muted=%s", muted ? "true" : "false");
++#ifdef CMCC_S1_SHERPA
++    ApplyBoardReading(muted);
++#else
+     state_.PersistMuted(muted);
++#endif
+     if (gpio_path_ != "/run/cmcc-mic-muted") state_.PlayMuteToggleSound(muted);
+     Show(muted ? LedState::Muted : LedState::Unmuted);
+ }
++
++#ifdef CMCC_S1_SHERPA
++void MicMuteGpio::ApplyBoardReading(bool muted) {
++    // PersistMuted invokes the preference callbacks synchronously on this thread.
++    reporting_gate_ = true;
++    state_.PersistMuted(muted);
++    reporting_gate_ = false;
++}
++
++bool MicMuteGpio::ConfirmUnmute() {
++    if (gpio_path_ != "/run/cmcc-mic-muted") return false;
++    // A cached open gate can predate a failed mute. Only an actual board
++    // notification may skip the command. Never echo a poll back to the board.
++    const bool confirmed = reporting_gate_ || RequestBoardMute(false);
++    int value = 0;
++    if (!ReadRaw(&value)) return false;
++    last_value_ = value;
++    return confirmed && value == 1;
++}
++#endif
+ 
+ void MicMuteGpio::SyncToHardware(bool muted) {
+     if (!available_) return;
+@@ -103,8 +178,13 @@
+     if (target == last_value_) return;  // already matches
+ 
+     if (gpio_path_ == "/run/cmcc-mic-muted") {
++#ifdef CMCC_S1_SHERPA
++        // Unmute was handled by ConfirmUnmute before publishing a new state.
++        if (muted && RequestBoardMute(true)) last_value_ = target;
++#else
+         if (std::system(muted ? "/usr/bin/tr-volume mic 1" : "/usr/bin/tr-volume mic 0") == 0)
+             last_value_ = target;
++#endif
+         return;
+     }
+     std::ofstream f(gpio_path_);
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/MicMuteGpio.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/tr/MicMuteGpio.h
+@@ -18,12 +18,19 @@
+ 
+     bool ReadAndApplyOnce();
+ 
++#ifdef CMCC_S1_SHERPA
++    bool ConfirmUnmute();
++#endif
+     void SyncToHardware(bool muted);
+ 
+     bool Available() const noexcept { return available_; }
+ 
+    private:
+     bool ReadRaw(int* out_value);
++#ifdef CMCC_S1_SHERPA
++    void ApplyBoardReading(bool muted);
++    bool reporting_gate_ = false;  // main loop only
++#endif
+ 
+     lva::state::ServerState&  state_;
+     std::string               gpio_path_;

@@ -1,0 +1,25 @@
+<div class="columns">
+  <section class="panel">
+    <label class="row"><h3>蓝牙</h3><input type="checkbox" role="switch" :disabled="!data.s.btControl" :checked="data.s.btUp" @change="command('bt-power',{value:+!data.s.btUp})"></label>
+    <small>{{data.info.address || '蓝牙地址不可用'}}</small>
+    <form @submit.prevent="command('bt-name',{name:data.info.saved})">
+      <label>蓝牙名称<input required v-model.trim="data.info.saved" maxlength="48"></label>
+      <button>保存名称</button>
+    </form>
+    <button class="primary" :disabled="!data.s.btUp" @click="command(data.pair.open?'bt-pair-stop':'bt-pair')">{{data.pair.open?'结束配对':'开启配对'}}</button>
+    <div v-if="data.pair.prompt" :key="data.pair.prompt.ID">
+      <p>{{data.pair.prompt.Device}} · {{data.pair.prompt.Code}}</p>
+      <label v-if="['pin','passkey'].includes(data.pair.prompt.Kind)">手机上的配对码<input v-model="pin" maxlength="16"></label>
+      <div class="bar"><button v-for="(text,i) in ['拒绝','确认配对']" @click="command('bt-answer',{id:data.pair.prompt.ID,value:i,password:pin})">{{text}}</button></div>
+    </div>
+  </section>
+  <section class="panel">
+    <h3>已配对设备</h3>
+    <p v-if="!data.devices?.length">{{data.devices?'暂无配对记录':'无法读取配对记录'}}</p>
+    <div v-for="d in data.devices" class="row"><span>{{d.name || d.address}}<small>{{d.connected?'已连接':'未连接'}} · {{d.address}}</small></span>
+      <button @click="command('bt-forget',{id:d.address})">移除</button>
+    </div>
+    <div class="row"><h3>附近设备</h3><button :disabled="!data.s.btUp" @click="command('bt-scan')">扫描</button></div>
+    <p v-for="device in nearby">{{device}}</p><small v-if="nearby && !nearby.length">未发现设备</small>
+  </section>
+</div>

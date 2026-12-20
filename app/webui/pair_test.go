@@ -60,3 +60,28 @@ func TestBluetoothFocusFollowsOutput(t *testing.T) {
 	delete(objects, secondPCM)
 	check(firstPCM, first+"/player0", "paused")
 }
+
+func TestBluetoothNegotiatedFormat(t *testing.T) {
+	const device dbus.ObjectPath = "/org/bluez/hci0/dev_00_11_22_33_44_55"
+	defer rememberBluetoothFormat(cmccBluetoothPCM{})
+	player := receiver{State: "playing"}
+	for _, name := range []string{"AAC", "SBC"} {
+		rememberBluetoothFormat(cmccBluetoothPCM{props: map[string]dbus.Variant{
+			"Device": dbus.MakeVariant(device), "Codec": dbus.MakeVariant(name),
+			"Sampling": dbus.MakeVariant(uint32(44100)),
+		}})
+		for _, path := range []dbus.ObjectPath{device, device + "/player0", ""} {
+			got := withBluetoothFormat(player, path)
+			if got.Codec != name || got.SampleRate != 44100 {
+				t.Fatalf("wrong format for %q: %+v", path, got)
+			}
+		}
+		if withBluetoothFormat(player, device+"1/player0") != player {
+			t.Fatal("codec leaked across devices")
+		}
+	}
+	rememberBluetoothFormat(cmccBluetoothPCM{})
+	if withBluetoothFormat(player, device) != player {
+		t.Fatal("stale codec after disconnect")
+	}
+}

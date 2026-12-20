@@ -1,0 +1,128 @@
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/audio/WakeWordEngine.cpp
+@@ -91,6 +91,9 @@
+         }
+     }
+ 
++#ifdef CMCC_S1_SHERPA
++    std::string phrase;
++#endif
+     bool Connected() const { return fd_ >= 0; }
+ 
+     void Reset() {
+@@ -107,10 +110,17 @@
+         }
+         last_audio_ = now;
+         bool detected = false;
+-        char event = 0;
+-        while (recv(fd_, &event, 1, MSG_DONTWAIT) == 1) {
++        char packet[33];
++        ssize_t length;
++        while ((length = recv(fd_, packet, sizeof(packet), MSG_DONTWAIT | MSG_TRUNC)) > 0) {
++            if (length > static_cast<ssize_t>(sizeof(packet))) continue;
++            const char event = packet[0];
+             if (event == 'P' && counters_) counters_->confirmed.fetch_add(64, std::memory_order_relaxed);
+             if (event == 'W') {
++#ifdef CMCC_S1_SHERPA
++                // The original one-byte event still denotes the default phrase.
++                if (!reset_pending_ && !detected) phrase.assign(packet + 1, length - 1);
++#endif
+                 if (counters_) counters_->hits.fetch_add(1, std::memory_order_relaxed);
+                 detected |= !reset_pending_;
+             }
+@@ -288,6 +298,12 @@
+             on_beam_detected_(beam);
+         } else {
+             std::lock_guard<std::mutex> lk(cb_mtx_);
++#ifdef CMCC_S1_SHERPA
++            if (factory && !factory->phrase.empty()) {
++                if (on_detected_) on_detected_("s1:" + factory->phrase, 1.0f);
++                return;
++            }
++#endif
+             if (on_detected_) on_detected_(kFactoryModelId, 1.0f);
+         }
+     };
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.h
+@@ -132,6 +132,7 @@
+     HaRun ha_run_ = HaRun::Idle;
+     QuietSpeech quiet_speech_;
+     Household household_;
++    std::string household_phrase_;
+     bool quiet_playback_ = false;
+     unsigned follow_ups_ = 0;
+     bool auto_follow_ = false;
+--- a/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
++++ b/buildroot/package/thirdreality/linux-voice-assistant-cpp/src/satellite/Satellite.cpp
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <chrono>
+ #include <filesystem>
++#include <fstream>
+ #include <fcntl.h>
+ 
+ #include <malloc.h>
+@@ -32,6 +33,23 @@
+ namespace {
+ 
+ constexpr const char* kTag = "satellite";
++
++#ifdef CMCC_S1_SHERPA
++// HA still controls one model slot. Report all phrases loaded in that slot,
++// including the configured selection while the muted helper is stopped.
++std::string S1WakeLabels() {
++    std::ifstream file("/run/cmcc-kws.active");
++    if (!file) file.open("/run/cmcc-config/s1-wake.txt");
++    std::string labels, line;
++    while (std::getline(file, line)) {
++        const auto at = line.find('@');
++        if (at == std::string::npos || line.size() <= at+1 || line.size() > at+33) continue;
++        if (!labels.empty()) labels += "、";
++        labels += line.substr(at+1);
++    }
++    return labels.empty() ? lva::audio::WakeWordEngine::kFactoryWakeWord : labels;
++}
++#endif
+ 
+ constexpr std::size_t kAudioPumpSamples = 1024;
+ 
+@@ -458,7 +476,7 @@
+     req.set_start(true);
+     req.set_wake_word_phrase(wake_word_phrase);
+ #ifdef CMCC_S1_SHERPA
+-    if (wake_word_phrase == lva::audio::WakeWordEngine::kFactoryWakeWord)
++    if (!wake_word_phrase.empty() && state_.HemiaoOnly())
+         req.set_wake_word_id(lva::audio::WakeWordEngine::kFactoryModelId);
+ #endif
+     // HA multiplies the streamed audio by audio_settings.volume_multiplier.
+@@ -1027,11 +1045,15 @@
+         else {
+             const bool eligible = LocalVoiceEnabled() || (state_.has_voice_client && state_.has_voice_client());
+             if (eligible && !household_.Busy()) InterruptTurn();
+-            if (!household_.Request(wake->beam, eligible)) StartPipeline(lva::audio::WakeWordEngine::kFactoryWakeWord, wake->beam);
++            household_phrase_ = lva::audio::WakeWordEngine::kFactoryWakeWord;
++#ifdef CMCC_S1_SHERPA
++            if (wake->model_id.rfind("s1:", 0) == 0) household_phrase_ = wake->model_id.substr(3);
++#endif
++            if (!household_.Request(wake->beam, eligible)) StartPipeline(household_phrase_, wake->beam);
+         }
+     }
+     household_.Poll([this](int beam) {
+-        if (!state_.mic_muted) StartPipeline(lva::audio::WakeWordEngine::kFactoryWakeWord, beam);
++        if (!state_.mic_muted) StartPipeline(household_phrase_, beam);
+     });
+ 
+     if (pending_stop_.exchange(false, std::memory_order_acq_rel)) {
+@@ -1607,7 +1629,11 @@
+                 if (engine_.FactoryModelActive()) {
+                     auto* word = resp.add_available_wake_words();
+                     word->set_id(Engine::kFactoryModelId);
++#ifdef CMCC_S1_SHERPA
++                    word->set_wake_word(S1WakeLabels());
++#else
+                     word->set_wake_word(Engine::kFactoryWakeWord);
++#endif
+                     word->add_trained_languages("zh");
+                     resp.add_active_wake_words(Engine::kFactoryModelId);
+                 }
