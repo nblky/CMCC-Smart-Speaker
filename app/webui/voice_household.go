@@ -25,6 +25,8 @@ type household struct {
 	status                   string
 	grouped, replica, online bool
 	running, calibrating     bool
+	publishedInit            bool
+	lastPublished            bool
 	completed                chan voiceResult
 	syncAt                   time.Time
 }
@@ -51,8 +53,18 @@ func (h *household) finish(s string) {
 	h.send("done " + s)
 }
 
-func (h *household) publishEnabled() {
+func (h *household) shouldEnableRecognition() bool {
 	if h.online && h.profiles.count() != 0 {
+		return true
+	}
+	return model == "CMCC-S1" && (voicePrint.hasActivePolicy() || voicePrint.isCapturing())
+}
+
+func (h *household) publishEnabled() {
+	want := h.shouldEnableRecognition()
+	h.publishedInit = true
+	h.lastPublished = want
+	if want {
 		h.send("profiles 1")
 	} else {
 		h.send("profiles 0")
@@ -73,6 +85,9 @@ func (h *household) apply(p *voiceProfiles) bool {
 func (h *household) tick(now time.Time) {
 	if h.session != nil && !now.Before(h.session.deadline) {
 		h.finish("已超时，请重新开始")
+	}
+	if !h.publishedInit || h.shouldEnableRecognition() != h.lastPublished {
+		h.publishEnabled()
 	}
 	if !h.grouped || now.Before(h.syncAt) {
 		return
@@ -142,6 +157,34 @@ func (h *household) detect(key string, pcm []byte, training bool) {
 	if !training {
 		if e != nil || h.calibrating || (h.grouped && !h.exchange(voiceRequest{Op: "vote", Quality: quality}).OK) {
 			h.send("no " + key)
+			return
+		}
+		if model == "CMCC-S1" && voicePrint.isCapturing() {
+			h.send("no " + key)
+			return
+		}
+		if model == "CMCC-S1" && voicePrint.hasActivePolicy() {
+			var verdict voiceprintVerdict
+			if len(pcm) >= 6400 {
+				verdict = voicePrint.VerifyPCM(pcm, 2, "ha-wake")
+			} else {
+				verdict = voicePrint.VerifyWakeStage(2, "ha-wake")
+			}
+			if !verdict.Allowed {
+				log.Printf("HA wake rejected by voiceprint: %s (score=%.3f, ms=%d)", verdict.Reason, verdict.Score, verdict.LatencyMs)
+				h.send("no " + key)
+				voicePrint.TriggerRejectFeedback()
+				return
+			}
+			log.Printf("HA wake allowed by voiceprint: member=%q matched=%v (score=%.3f, ms=%d)", verdict.MemberName, verdict.Matched, verdict.Score, verdict.LatencyMs)
+			h.send("yes " + key)
+			if verdict.Active {
+				label := "未注册访客"
+				if verdict.Matched && verdict.MemberName != "" {
+					label = verdict.MemberName
+				}
+				h.send("speaker " + key + " " + label)
+			}
 			return
 		}
 		h.send("yes " + key)

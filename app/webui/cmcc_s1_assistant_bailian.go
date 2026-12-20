@@ -2,9 +2,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -182,8 +185,8 @@ func (c *bailianASRClient) Finish() error {
 	c.writeMu.Lock()
 	defer c.writeMu.Unlock()
 	raw, _ := json.Marshal(map[string]any{
-		"header":  map[string]any{"action": "finish-task", "task_id": c.taskID},
-		"payload": map[string]any{},
+		"header":  map[string]any{"action": "finish-task", "task_id": c.taskID, "streaming": "duplex"},
+		"payload": map[string]any{"input": map[string]any{}},
 	})
 	fCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
@@ -228,7 +231,7 @@ func dialBailianTTS(ctx context.Context, cfg aiAssistantConfig, player audioOutp
 				"format":      "pcm",
 				"sample_rate": 24000,
 				"volume":      50,
-				"speech_rate": 1.0,
+				"rate":        1.0,
 			},
 			"input": map[string]any{},
 		},
@@ -296,7 +299,7 @@ func (s *bailianTTSStream) SendText(ctx context.Context, text string) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
 	raw, _ := json.Marshal(map[string]any{
-		"header": map[string]any{"action": "continue-task", "task_id": s.taskID},
+		"header": map[string]any{"action": "continue-task", "task_id": s.taskID, "streaming": "duplex"},
 		"payload": map[string]any{
 			"input": map[string]any{"text": text},
 		},
@@ -307,8 +310,8 @@ func (s *bailianTTSStream) SendText(ctx context.Context, text string) error {
 func (s *bailianTTSStream) Finish(ctx context.Context) error {
 	s.writeMu.Lock()
 	raw, _ := json.Marshal(map[string]any{
-		"header":  map[string]any{"action": "finish-task", "task_id": s.taskID},
-		"payload": map[string]any{},
+		"header":  map[string]any{"action": "finish-task", "task_id": s.taskID, "streaming": "duplex"},
+		"payload": map[string]any{"input": map[string]any{}},
 	})
 	err := s.ws.Write(ctx, websocket.MessageText, raw)
 	s.writeMu.Unlock()
@@ -327,32 +330,44 @@ func (s *bailianTTSStream) Close() {
 	_ = s.ws.Close(websocket.StatusNormalClosure, "close")
 }
 
-func (m *assistantManager) listenBailianUtterance(ctx context.Context, cfg aiAssistantConfig, timeout time.Duration) (string, error) {
+func (m *assistantManager) listenBailianUtterance(ctx context.Context, cfg aiAssistantConfig, timeout time.Duration) (string, []byte, error) {
 	m.setPhase("listening")
 	m.setLiveUser("")
 	m.setLiveAssistant("")
 
 	asr, err := dialBailianASR(ctx, cfg)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer func() {
 		_ = asr.Finish()
 		asr.Close()
 	}()
 
-	pcmCh, unsub := m.subscribePCM(true)
+	m.steerSessionBeam(-1)
+	pcmCh, unsub := m.subscribePCM(false)
 	defer unsub()
 
 	sendErr := make(chan error, 1)
 	pumpCtx, stopPump := context.WithCancel(ctx)
 	defer stopPump()
+	var pcmMu sync.Mutex
+	var pcmBuf bytes.Buffer
+	const maxVoiceprintPCM = 16000 * 8 * 2
 	go func() {
 		for {
 			select {
 			case <-pumpCtx.Done():
 				return
 			case frame := <-pcmCh:
+				if m.isPlaybackWindow(time.Now()) {
+					continue
+				}
+				pcmMu.Lock()
+				if pcmBuf.Len() < maxVoiceprintPCM {
+					pcmBuf.Write(frame)
+				}
+				pcmMu.Unlock()
 				if err := asr.SendPCM(pumpCtx, frame); err != nil {
 					if pumpCtx.Err() == nil {
 						sendErr <- err
@@ -362,6 +377,11 @@ func (m *assistantManager) listenBailianUtterance(ctx context.Context, cfg aiAss
 			}
 		}
 	}()
+	takePCM := func() []byte {
+		pcmMu.Lock()
+		defer pcmMu.Unlock()
+		return bytes.Clone(pcmBuf.Bytes())
+	}
 
 	idleTimer := time.NewTimer(timeout)
 	defer idleTimer.Stop()
@@ -372,25 +392,25 @@ func (m *assistantManager) listenBailianUtterance(ctx context.Context, cfg aiAss
 	for {
 		select {
 		case <-ctx.Done():
-			return "", ctx.Err()
+			return "", nil, ctx.Err()
 		case err := <-sendErr:
-			return "", err
+			return "", nil, err
 		case <-idleTimer.C:
 			if strings.TrimSpace(partial) != "" {
-				return strings.TrimSpace(partial), nil
+				return strings.TrimSpace(partial), takePCM(), nil
 			}
-			return "", nil
+			return "", nil, nil
 		case <-partialC:
 			if strings.TrimSpace(partial) != "" {
-				return strings.TrimSpace(partial), nil
+				return strings.TrimSpace(partial), takePCM(), nil
 			}
-			return "", nil
+			return "", nil, nil
 		case evt, ok := <-asr.events:
 			if !ok {
-				return strings.TrimSpace(partial), nil
+				return strings.TrimSpace(partial), takePCM(), nil
 			}
 			if evt.Err != nil {
-				return "", evt.Err
+				return "", nil, evt.Err
 			}
 			text := strings.TrimSpace(evt.Text)
 			if text == "" {
@@ -407,7 +427,7 @@ func (m *assistantManager) listenBailianUtterance(ctx context.Context, cfg aiAss
 			idleTimer.Reset(timeout)
 
 			if evt.SentenceEnd {
-				return text, nil
+				return text, takePCM(), nil
 			}
 			if partialTimer == nil {
 				partialTimer = time.NewTimer(1300 * time.Millisecond)
@@ -423,6 +443,99 @@ func (m *assistantManager) listenBailianUtterance(ctx context.Context, cfg aiAss
 			}
 		}
 	}
+}
+
+const (
+	bailianBargePreRollCap = 15 // ~240ms at 16ms/frame
+	bailianBargeQuietClose = 25 // ~400ms quiet closes gate and unducks
+)
+
+func bailianBargeGateThresholds(sensitivity string, noiseFloorDbfs float64, speechSock bool) (startDbfs, stopDbfs float64, minFrames int) {
+	switch sensitivity {
+	case "high":
+		startDbfs = -36.0
+	case "low":
+		startDbfs = -28.0
+	default:
+		startDbfs = -32.0
+	}
+	if !speechSock {
+		startDbfs += 6.0
+	}
+	adaptive := noiseFloorDbfs + 15.0
+	if adaptive > startDbfs {
+		startDbfs = adaptive
+	}
+	if startDbfs > -20.0 {
+		startDbfs = -20.0
+	}
+	return startDbfs, startDbfs - 5.0, 6 // ~96ms sustained double-talk
+}
+
+// bailianBargeGate keeps sub-threshold post-AEC3 residual echo out of
+// DashScope fun-asr-realtime during TTS playback, sending comfort-silence
+// frames to keep the WebSocket alive until real near-field speech appears.
+type bailianBargeGate struct {
+	open     bool
+	loudRun  int
+	quietRun int
+	preRoll  [][]byte
+	zeroBuf  []byte
+}
+
+func newBailianBargeGate() *bailianBargeGate {
+	return &bailianBargeGate{
+		preRoll: make([][]byte, 0, bailianBargePreRollCap),
+		zeroBuf: make([]byte, pcmFrameBytes),
+	}
+}
+
+func (g *bailianBargeGate) silenceFor(n int) []byte {
+	if n <= len(g.zeroBuf) {
+		return g.zeroBuf[:n]
+	}
+	return make([]byte, n)
+}
+
+func (g *bailianBargeGate) ProcessFrame(frame []byte, sensitivity string, noiseFloorDbfs float64, speechSock bool) (frames [][]byte, duckCmd int) {
+	startThresh, stopThresh, minFrames := bailianBargeGateThresholds(sensitivity, noiseFloorDbfs, speechSock)
+	dbfs := frameRMSDbfs(frame)
+
+	if g.open {
+		if dbfs >= stopThresh {
+			g.quietRun = 0
+		} else {
+			g.quietRun++
+			if g.quietRun >= bailianBargeQuietClose {
+				g.open = false
+				g.loudRun = 0
+				g.quietRun = 0
+				g.preRoll = g.preRoll[:0]
+				return [][]byte{g.silenceFor(len(frame))}, -1
+			}
+		}
+		return [][]byte{frame}, 0
+	}
+
+	g.preRoll = append(g.preRoll, frame)
+	if len(g.preRoll) > bailianBargePreRollCap {
+		g.preRoll = g.preRoll[len(g.preRoll)-bailianBargePreRollCap:]
+	}
+	if dbfs >= startThresh {
+		g.loudRun++
+		if g.loudRun >= minFrames {
+			g.open = true
+			g.loudRun = 0
+			g.quietRun = 0
+			out := make([][]byte, len(g.preRoll))
+			copy(out, g.preRoll)
+			g.preRoll = g.preRoll[:0]
+			return out, 1
+		}
+	} else {
+		g.loudRun = 0
+	}
+	return [][]byte{g.silenceFor(len(frame))}, 0
 }
 
 func (m *assistantManager) monitorStreamASRForBargeIn(turnCtx context.Context, cancelTurn context.CancelFunc, cfg aiAssistantConfig, player audioOutput) <-chan bargeInResult {
@@ -441,14 +554,28 @@ func (m *assistantManager) monitorStreamASRForBargeIn(turnCtx context.Context, c
 		pcmCh, unsub := m.subscribePCM(false)
 		defer unsub()
 
+		gate := newBailianBargeGate()
 		go func() {
 			for {
 				select {
 				case <-turnCtx.Done():
 					return
 				case frame := <-pcmCh:
-					if err := asr.SendPCM(turnCtx, frame); err != nil {
-						return
+					outFrames, duckCmd := gate.ProcessFrame(
+						frame,
+						cfg.BargeInSensitivity,
+						m.currentNoiseFloorDbfs(),
+						m.isUsingSpeechSock(),
+					)
+					if duckCmd > 0 {
+						player.SetDuck(true)
+					} else if duckCmd < 0 {
+						player.SetDuck(false)
+					}
+					for _, out := range outFrames {
+						if err := asr.SendPCM(turnCtx, out); err != nil {
+							return
+						}
 					}
 				}
 			}
@@ -545,11 +672,14 @@ func (m *assistantManager) executeBailianTurn(ctx context.Context, cfg aiAssista
 	m.setPhase("thinking")
 	m.setLiveUser(userText)
 	m.setLiveAssistant("")
+	speaker, _ := m.currentSpeaker()
 	m.appendHistory(aiChatMessage{
-		Role:     "user",
-		Provider: assistantProviderBailian,
-		Model:    cfg.Bailian.ASRModel,
-		Text:     userText,
+		Role:         "user",
+		Provider:     assistantProviderBailian,
+		Model:        cfg.Bailian.ASRModel,
+		Text:         userText,
+		SpeakerName:  voicePrint.SpeakerLabelForMessage(speaker),
+		SpeakerScore: speaker.Score,
 	})
 
 	turnCtx, cancelTurn := context.WithCancel(ctx)
@@ -578,7 +708,7 @@ func (m *assistantManager) executeBailianTurn(ctx context.Context, cfg aiAssista
 	var latencyMs int64
 
 	endpoint := cfg.Bailian.BaseURL + "/chat/completions"
-	fullText, llmErr := streamOpenAIChat(turnCtx, assistantHTTPClient, endpoint, cfg.Bailian.APIKey, cfg.Bailian.Model, messages, func(delta string) error {
+	fullText, llmErr := streamOpenAIChatWithTools(turnCtx, assistantHTTPClient, endpoint, cfg.Bailian.APIKey, cfg.Bailian.Model, messages, func(delta string) error {
 		assistantText += delta
 		m.setLiveAssistant(assistantText)
 		for _, chunk := range chunker.Push(delta) {
@@ -592,18 +722,29 @@ func (m *assistantManager) executeBailianTurn(ctx context.Context, cfg aiAssista
 		}
 		return nil
 	})
+	if errors.Is(llmErr, errAssistantSilentStop) {
+		player.Abort()
+		m.dropLastUserMessage()
+		m.setLiveAssistant("")
+		return bargeInResult{StopSession: true}, nil
+	}
 	if fullText != "" {
 		assistantText = fullText
 	}
+	var ttsErr error
 	if llmErr == nil {
 		if tail := chunker.Flush(); tail != "" {
 			speakingOnce.Do(func() {
 				latencyMs = time.Since(startedAt).Milliseconds()
 				m.setPhase("speaking")
 			})
-			_ = tts.SendText(turnCtx, tail)
+			if serr := tts.SendText(turnCtx, tail); serr != nil && ttsErr == nil {
+				ttsErr = serr
+			}
 		}
-		_ = tts.Finish(turnCtx)
+		if ferr := tts.Finish(turnCtx); ferr != nil && ttsErr == nil {
+			ttsErr = ferr
+		}
 		_ = player.Finish(turnCtx)
 	} else {
 		player.Abort()
@@ -639,6 +780,10 @@ func (m *assistantManager) executeBailianTurn(ctx context.Context, cfg aiAssista
 	if llmErr != nil && ctx.Err() == nil {
 		return bargeInResult{}, llmErr
 	}
+	if ttsErr != nil && ctx.Err() == nil {
+		log.Printf("Bailian TTS error: %v", ttsErr)
+		return bargeInResult{}, fmt.Errorf("bailian tts: %w", ttsErr)
+	}
 	return bargeInResult{}, nil
 }
 
@@ -647,9 +792,14 @@ func (m *assistantManager) runBailianVoiceSession(ctx context.Context, cfg aiAss
 	timeout := time.Duration(cfg.ContinuousTimeoutSec) * time.Second
 	pendingUser := ""
 
+	idleDeadline := time.Now().Add(timeout)
 	for ctx.Err() == nil {
 		if pendingUser == "" {
-			heard, err := m.listenBailianUtterance(ctx, cfg, timeout)
+			remaining := time.Until(idleDeadline)
+			if remaining <= 0 {
+				return nil
+			}
+			heard, _, err := m.listenBailianUtterance(ctx, cfg, remaining)
 			if err != nil {
 				return err
 			}
@@ -666,6 +816,12 @@ func (m *assistantManager) runBailianVoiceSession(ctx context.Context, cfg aiAss
 			return nil
 		}
 		pendingUser = barge.InterruptedText
+		liveCfg := m.configCopy()
+		if pendingUser == "" && !liveCfg.ContinuousEnabled {
+			return nil
+		}
+		timeout = time.Duration(liveCfg.ContinuousTimeoutSec) * time.Second
+		idleDeadline = time.Now().Add(timeout)
 	}
 	return nil
 }

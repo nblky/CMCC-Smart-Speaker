@@ -2,13 +2,16 @@
 package main
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"math"
 	"net"
 	"os"
+	"strconv"
 	"sync"
 	"time"
 
@@ -16,8 +19,9 @@ import (
 )
 
 const (
-	cmccArraySocket   = "/run/cmcc-ha-data/array.sock"
-	arrayGeometryFile = "cmcc-mic-geometry.json"
+	cmccArraySocket      = "/run/cmcc-ha-data/array.sock"
+	arrayGeometryFile    = "cmcc-mic-geometry.json"
+	roomAcousticsRuntime = "cmcc-room-acoustics.json"
 
 	cmccArrayPeriod = 160
 
@@ -43,10 +47,23 @@ func arrayMicCount() int {
 }
 
 type cmccAcousticProfile struct {
-	Bearings    *[8][]float64          `json:"bearings,omitempty"`
-	Axes        [2][]float64           `json:"axes,omitempty"`
-	Orientation [4]int                 `json:"orientation"`
-	Room        *acoustics.RoomProfile `json:"room,omitempty"`
+	Bearings     *[8][]float64          `json:"bearings,omitempty"`
+	Axes         [2][]float64           `json:"axes,omitempty"`
+	Orientation  [4]int                 `json:"orientation"`
+	DOAOffsetDeg int                    `json:"doaOffsetDeg,omitempty"`
+	RoomBaseline map[string]float64     `json:"roomBaseline,omitempty"`
+	Room         *acoustics.RoomProfile `json:"room,omitempty"`
+}
+
+type coveredCalStatus struct {
+	Active    bool   `json:"active"`
+	Step      int    `json:"step"`
+	StepName  string `json:"stepName"`
+	Listening bool   `json:"listening"`
+	Mapped    [4]int `json:"mapped"`
+	Message   string `json:"message"`
+	Error     string `json:"error,omitempty"`
+	Done      bool   `json:"done"`
 }
 
 var cmccArray struct {
@@ -60,6 +77,17 @@ var cmccArray struct {
 	music          acoustics.PlaybackMeter
 	musicAt        time.Time
 	directions     cmccDirectionHistory
+	echoRevision   uint64
+	echoDelayMs    float64
+	echoEarlyIR    [4][]float32
+	coveredCal     coveredCalStatus
+	coveredCancel  context.CancelFunc
+}
+
+func cmccArrayReady() bool {
+	cmccArray.Lock()
+	defer cmccArray.Unlock()
+	return !cmccArray.last.IsZero() && time.Since(cmccArray.last) < time.Second
 }
 
 type cmccDirectionFrame struct {
@@ -203,6 +231,38 @@ func (h *cmccDirectionHistory) direction(now time.Time) (float64, bool) {
 	return est.Angle, ok
 }
 
+// currentWakeSpeechBeam maps the latest top-mic DOA estimate (clockwise
+// 0° = +Y, matching C++ ArrayBeamformer) to a cardinal beam index 0..3.
+func currentWakeSpeechBeam(now time.Time) int {
+	if model != "CMCC-S1" {
+		return -1
+	}
+	cmccArray.Lock()
+	est, ok := cmccArray.directions.locate(now, arrayMicCount())
+	cmccArray.Unlock()
+	if !ok {
+		return -1
+	}
+	b := int(math.Round(est.Angle/90.0)) % 4
+	if b < 0 {
+		b += 4
+	}
+	return b
+}
+
+func setLVASpeechBeam(beam int) {
+	if beam < -1 || beam > 3 {
+		return
+	}
+	conn, err := net.DialUnix("unixgram", nil, &net.UnixAddr{Name: "/tmp/lva-control.sock", Net: "unixgram"})
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+	_, _ = conn.Write([]byte("CMCC_SPEECH_BEAM:" + strconv.Itoa(beam)))
+}
+
 func (h *cmccDirectionHistory) debugStats(now time.Time, mics int) (recent, valid, voiced int, peakDbfs float64) {
 	var peak float64
 	for _, frame := range h.frames {
@@ -246,6 +306,22 @@ func publishArrayGeometry(profile cmccAcousticProfile) {
 	}
 }
 
+func publishRoomAcoustics(room *acoustics.RoomProfile) {
+	if room == nil || room.DelayMs <= 0 {
+		return
+	}
+	payload := map[string]any{
+		"delayMs":          room.DelayMs,
+		"directToReverbDb": room.DirectToReverbDB,
+		"coherence":        room.Coherence,
+		"updatedAt":        room.UpdatedAt,
+	}
+	data, _ := json.Marshal(payload)
+	if err := saveSettingAt("/run", roomAcousticsRuntime, data); err != nil {
+		fmt.Fprintln(os.Stderr, "room acoustics runtime:", err)
+	}
+}
+
 func listenCMCCArray() {
 	if err := os.MkdirAll("/run/cmcc-ha-data", 0755); err != nil {
 		return
@@ -265,6 +341,16 @@ func listenCMCCArray() {
 	if data, err := os.ReadFile(configDir + "/acoustics.json"); err == nil {
 		_ = json.Unmarshal(data, &cmccArray.profile)
 	}
+	if model == "CMCC-S1" && !validCMCCOrientation(cmccArray.profile.Orientation) {
+		// Hardware-verified CMCC-S1 physical microphone wiring:
+		// 12:00 Mute=ch0, 3:00 Vol+=ch1, 6:00 Call=ch2, 9:00 Vol-=ch3.
+		cmccArray.profile.Orientation = [4]int{0, 1, 2, 3}
+	}
+	if cmccArray.profile.Room != nil && cmccArray.profile.Room.DelayMs > 0 {
+		cmccArray.echoDelayMs = cmccArray.profile.Room.DelayMs
+		cmccArray.echoRevision++
+		publishRoomAcoustics(cmccArray.profile.Room)
+	}
 	publishArrayGeometry(cmccArray.profile)
 	cmccArray.Unlock()
 	stride, mics := arrayStride(), arrayMicCount()
@@ -280,6 +366,7 @@ func listenCMCCArray() {
 	var playbackUntil time.Time
 	var wasPlaying bool
 	var echo acoustics.PlaybackEcho
+	var appliedEchoRev uint64
 	var residual [cmccArrayPeriod * 4]int16
 	var playback [acoustics.PlaybackFrames][2]int16
 	var playbackCount int
@@ -360,6 +447,11 @@ func listenCMCCArray() {
 			cmccArray.wakeMeter = nil
 			playbackCount = 0
 			echo = acoustics.PlaybackEcho{}
+			appliedEchoRev = 0
+		}
+		if cmccArray.echoRevision != appliedEchoRev && cmccArray.echoDelayMs > 0 {
+			echo.Configure(cmccArray.echoDelayMs, cmccArray.echoEarlyIR)
+			appliedEchoRev = cmccArray.echoRevision
 		}
 		for channel, sum := range framePower {
 			power := sum / cmccArrayPeriod
@@ -585,21 +677,100 @@ func saveCMCCAcoustics(profile cmccAcousticProfile) error {
 }
 
 func calibrateCMCCRoom() error {
+	_, err := calibrateCMCCRoomWithSource("manual")
+	return err
+}
+
+func calibrateCMCCRoomWithSource(source string) (played bool, err error) {
 	for _, receiver := range mediaStatus() {
 		if receiver.State == "playing" {
-			return errors.New("pause music before measuring room acoustics")
+			return false, errors.New("pause music before measuring room acoustics")
 		}
 	}
+	if model == "CMCC-S1" {
+		chimeID := cmccSoundPreferences().StartupChime
+		chimePath := cmccStartupChimePath("/usr/share/cmcc-s1/sounds", chimeID)
+		capture, err := cmccCaptureAcoustics(6, func() error {
+			played = true
+			_, err := command(8, "aplay", "-q", "-D", "cmcc_prompt", "-B", "80000", "-F", "20000", chimePath)
+			return err
+		})
+		if err != nil {
+			return played, err
+		}
+		cmccArray.Lock()
+		baseline := cmccArray.profile.RoomBaseline
+		prev := cmccArray.profile.Room
+		cmccArray.Unlock()
+
+		room, earlyIRs, err := acoustics.MeasureRoomArray(capture, arrayStride(), 4, baseline)
+		if err != nil {
+			return played, err
+		}
+		room.Source = source
+		room.UpdatedAt = time.Now().Unix()
+
+		// Quality Gate: never let a noisy boot overwrite a good saved room calibration.
+		if source == "boot" && !room.QualityOK && prev != nil && prev.QualityOK {
+			log.Printf("CMCC-S1 boot room calibration ignored (low coherence %.2f); keeping previous calibration", room.Coherence)
+			return played, nil
+		}
+
+		// Gentle EMA smoothing on boot when the speaker has not been moved significantly.
+		if source == "boot" && room.QualityOK && prev != nil && prev.QualityOK && len(prev.BandsDB) > 0 && len(room.BandsDB) > 0 {
+			maxShift := 0.0
+			for k, v := range room.BandsDB {
+				if pv, ok := prev.BandsDB[k]; ok {
+					maxShift = max(maxShift, math.Abs(v-pv))
+				}
+			}
+			if maxShift <= 3.0 {
+				for k, v := range room.BandsDB {
+					if pv, ok := prev.BandsDB[k]; ok {
+						room.BandsDB[k] = math.Round((0.65*v+0.35*pv)*100) / 100
+					}
+				}
+				base := baseline
+				if len(base) == 0 {
+					base = acoustics.DefaultS1BaselineDB
+				}
+				room.RoomEQHalfDB = acoustics.ComputeRoomEQ(room.BandsDB, base, room.Coherence)
+			}
+		}
+
+		cmccArray.Lock()
+		profile := cmccArray.profile
+		profile.Room = &room
+		saveErr := saveCMCCAcoustics(profile)
+		if saveErr == nil {
+			cmccArray.echoDelayMs = room.DelayMs
+			cmccArray.echoEarlyIR = earlyIRs
+			cmccArray.echoRevision++
+			publishRoomAcoustics(&room)
+		}
+		cmccArray.Unlock()
+		if saveErr != nil {
+			return played, saveErr
+		}
+		if room.QualityOK {
+			if eqErr := applyRoomEQCurve(room.RoomEQHalfDB); eqErr != nil {
+				log.Printf("apply room EQ: %v", eqErr)
+			}
+		}
+		return played, nil
+	}
+
+	// Legacy sweep calibration for CMCC-SL1 and CMCC-MINI S1I.
 	f, err := os.CreateTemp("/run/cmcc-ha-data", "sweep-*.pcm")
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer os.Remove(f.Name())
 	sweep := acoustics.Sweep()
 	err = binary.Write(f, binary.LittleEndian, sweep)
 	closeErr := f.Close()
 	if err := errors.Join(err, closeErr); err != nil {
-		return err
+		return false, err
 	}
 	device := "cmcc_speaker"
 	if model == miniModel {
@@ -611,11 +782,12 @@ func calibrateCMCCRoom() error {
 		device = "spk"
 	}
 	capture, err := cmccCaptureAcoustics(3, func() error {
+		played = true
 		_, err := command(5, "aplay", "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", "16000", "-D", device, f.Name())
 		return err
 	})
 	if err != nil {
-		return err
+		return played, err
 	}
 	frames := len(capture) / arrayStride()
 	mic, ref := make([]int16, frames), make([]int16, frames)
@@ -626,12 +798,77 @@ func calibrateCMCCRoom() error {
 	}
 	room, err := acoustics.MeasureRoom(mic, ref)
 	if err != nil {
-		return err
+		return played, err
 	}
+	room.UpdatedAt = time.Now().Unix()
 	cmccArray.Lock()
 	defer cmccArray.Unlock()
 	profile := cmccArray.profile
 	profile.Room = &room
+	return played, saveCMCCAcoustics(profile)
+}
+
+func setCMCCRoomBaseline(mode string) error {
+	cmccArray.Lock()
+	profile := cmccArray.profile
+	switch mode {
+	case "current":
+		if profile.Room == nil || len(profile.Room.BandsDB) == 0 {
+			cmccArray.Unlock()
+			return errors.New("measure room acoustics first before setting baseline")
+		}
+		cp := make(map[string]float64, len(profile.Room.BandsDB))
+		for k, v := range profile.Room.BandsDB {
+			cp[k] = v
+		}
+		profile.RoomBaseline = cp
+		profile.Room.RoomEQHalfDB = acoustics.ComputeRoomEQ(profile.Room.BandsDB, cp, profile.Room.Coherence)
+	case "default":
+		profile.RoomBaseline = nil
+		if profile.Room != nil && len(profile.Room.BandsDB) > 0 {
+			profile.Room.RoomEQHalfDB = acoustics.ComputeRoomEQ(profile.Room.BandsDB, acoustics.DefaultS1BaselineDB, profile.Room.Coherence)
+		}
+	default:
+		cmccArray.Unlock()
+		return errors.New("expected current or default baseline mode")
+	}
+	err := saveCMCCAcoustics(profile)
+	var eq [10]int
+	hasRoom := profile.Room != nil && profile.Room.QualityOK
+	if hasRoom {
+		eq = profile.Room.RoomEQHalfDB
+	}
+	cmccArray.Unlock()
+	if err != nil {
+		return err
+	}
+	if hasRoom {
+		_ = applyRoomEQCurve(eq)
+	}
+	return nil
+}
+
+func setCMCCDOAOffset(deg int) error {
+	if deg < -45 || deg > 45 {
+		return errors.New("DOA offset must be between -45 and 45 degrees")
+	}
+	cmccArray.Lock()
+	defer cmccArray.Unlock()
+	profile := cmccArray.profile
+	profile.DOAOffsetDeg = deg
+	return saveCMCCAcoustics(profile)
+}
+
+func resetCMCCOrientation() error {
+	cmccArray.Lock()
+	defer cmccArray.Unlock()
+	profile := cmccArray.profile
+	if model == "CMCC-S1" {
+		profile.Orientation = [4]int{0, 1, 2, 3}
+	} else {
+		profile.Orientation = [4]int{-1, -1, -1, -1}
+	}
+	profile.DOAOffsetDeg = 0
 	return saveCMCCAcoustics(profile)
 }
 
@@ -653,13 +890,242 @@ func calibrateCMCCOrientation(position int) error {
 	cmccArray.Lock()
 	defer cmccArray.Unlock()
 	profile := cmccArray.profile
+	prev := profile.Orientation[position]
 	for i, channel := range profile.Orientation {
 		if i != position && channel == strongest {
-			return errors.New("microphone already mapped to another position")
+			// Clear or swap the conflicting slot instead of deadlocking re-calibration.
+			if prev >= 0 && prev < 4 {
+				profile.Orientation[i] = prev
+			} else {
+				profile.Orientation[i] = -1
+			}
 		}
 	}
 	profile.Orientation[position] = strongest
 	return saveCMCCAcoustics(profile)
+}
+
+var coveredStepNames = [4]string{"12点 静音键孔", "3点 音量+键孔", "6点 电话键孔", "9点 音量-键孔"}
+
+func cancelCoveredMicCalibration() {
+	cmccArray.Lock()
+	cancel := cmccArray.coveredCancel
+	cmccArray.coveredCancel = nil
+	cmccArray.coveredCal.Active = false
+	cmccArray.coveredCal.Listening = false
+	cmccArray.coveredCal.Message = ""
+	cmccArray.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+func startCoveredMicCalibration() error {
+	if model != "CMCC-S1" && model != miniModel {
+		return errors.New("covered-mic calibration is for 4-microphone speakers")
+	}
+	audio, _ := cmccSnapshot()
+	if (audio.MicMuted || exists("/run/cmcc-mic-muted")) || cmccVoicePhase() != "idle" {
+		return errors.New("voice service must be idle with microphones enabled")
+	}
+	if !cmccArrayReady() {
+		return errors.New("microphone array unavailable")
+	}
+	cancelCoveredMicCalibration()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cmccArray.Lock()
+	if cmccArray.record != nil {
+		cmccArray.Unlock()
+		cancel()
+		return errors.New("another acoustic measurement is already running")
+	}
+	queue := make(chan []int16, 128)
+	cmccArray.record = queue
+	cmccArray.coveredCancel = cancel
+	cmccArray.coveredCal = coveredCalStatus{
+		Active:   true,
+		Step:     0,
+		StepName: coveredStepNames[0],
+		Mapped:   [4]int{-1, -1, -1, -1},
+		Message:  "请用指腹稳稳堵住【12点 静音键孔】，然后正常说出唤醒词或任意一句话",
+	}
+	cmccArray.Unlock()
+
+	go runCoveredMicCalibration(ctx, queue)
+	return nil
+}
+
+func runCoveredMicCalibration(ctx context.Context, queue chan []int16) {
+	defer func() {
+		cmccArray.Lock()
+		if cmccArray.record == queue {
+			cmccArray.record = nil
+		}
+		cmccArray.coveredCal.Active = false
+		cmccArray.coveredCal.Listening = false
+		cmccArray.coveredCancel = nil
+		cmccArray.Unlock()
+	}()
+
+	stride := arrayStride()
+	mapped := [4]int{-1, -1, -1, -1}
+	used := [4]bool{}
+	const vadThresh = 0.015 // ~ -36.5 dBFS on the 2nd-loudest uncovered channel
+	const captureFrames = acoustics.Rate * 14 / 10
+
+	setStatus := func(step int, listening bool, msg, errMsg string, done bool) {
+		cmccArray.Lock()
+		cmccArray.coveredCal.Step = step
+		if step >= 0 && step < 4 {
+			cmccArray.coveredCal.StepName = coveredStepNames[step]
+		}
+		cmccArray.coveredCal.Listening = listening
+		cmccArray.coveredCal.Mapped = mapped
+		cmccArray.coveredCal.Message = msg
+		cmccArray.coveredCal.Error = errMsg
+		cmccArray.coveredCal.Done = done
+		cmccArray.Unlock()
+	}
+
+	drain := func(d time.Duration) bool {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return false
+			case <-queue:
+			case <-t.C:
+				return true
+			}
+		}
+	}
+
+	for step := 0; step < 3; {
+		setStatus(step, false, fmt.Sprintf("请用指腹稳稳堵住【%s】，正常说出唤醒词或一句话", coveredStepNames[step]), "", false)
+		stepDeadline := time.NewTimer(45 * time.Second)
+		triggered := false
+		var buf []int16
+		var ring [][]int16 // 200 ms pre-roll
+		hotFrames := 0
+
+		for !triggered {
+			select {
+			case <-ctx.Done():
+				stepDeadline.Stop()
+				return
+			case <-stepDeadline.C:
+				setStatus(step, false, "", "等待语音超时，已结束校准", false)
+				return
+			case frame := <-queue:
+				ring = append(ring, frame)
+				if len(ring) > 20 {
+					ring = ring[1:]
+				}
+				// Monitor 2nd-loudest mic RMS so covering ch 0 never blocks VAD!
+				var rms [4]float64
+				rows := len(frame) / stride
+				for r := 0; r < rows; r++ {
+					for ch := 0; ch < 4; ch++ {
+						v := float64(frame[r*stride+ch]) / 32768.0
+						rms[ch] += v * v
+					}
+				}
+				for ch := 0; ch < 4; ch++ {
+					rms[ch] = math.Sqrt(rms[ch] / float64(max(rows, 1)))
+				}
+				// Find 2nd largest RMS among the 4 mics.
+				first, second := 0.0, 0.0
+				for _, v := range rms {
+					if v > first {
+						second, first = first, v
+					} else if v > second {
+						second = v
+					}
+				}
+				if second >= vadThresh {
+					hotFrames++
+					if hotFrames >= 6 { // 60 ms sustained voice
+						triggered = true
+						setStatus(step, true, fmt.Sprintf("正在识别【%s】...", coveredStepNames[step]), "", false)
+						buf = make([]int16, 0, (captureFrames+3200)*stride)
+						for _, f := range ring {
+							buf = append(buf, f...)
+						}
+					}
+				} else {
+					hotFrames = 0
+				}
+			}
+		}
+		stepDeadline.Stop()
+
+		// Capture 1.4 seconds of speech after trigger.
+		capTimer := time.NewTimer(3 * time.Second)
+		for len(buf) < captureFrames*stride {
+			select {
+			case <-ctx.Done():
+				capTimer.Stop()
+				return
+			case <-capTimer.C:
+				setStatus(step, false, "", "麦克风数据流中断", false)
+				return
+			case frame := <-queue:
+				buf = append(buf, frame...)
+			}
+		}
+		capTimer.Stop()
+
+		ch, ok := acoustics.CoveredMicrophone(buf, stride, 4)
+		if !ok {
+			setStatus(step, false, fmt.Sprintf("未清晰识别【%s】，请确保指腹完全贴紧该孔后重说一次", coveredStepNames[step]), "", false)
+			if !drain(700 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+		if used[ch] {
+			setStatus(step, false, fmt.Sprintf("检测到重复通道 ch%d，请确认手指已移到【%s】后重说一次", ch, coveredStepNames[step]), "", false)
+			if !drain(700 * time.Millisecond) {
+				return
+			}
+			continue
+		}
+		mapped[step] = ch
+		used[ch] = true
+		step++
+		playCMCCPrompt(cmccVolumePrompt)
+		if step < 3 {
+			setStatus(step, false, fmt.Sprintf("已锁定！请将手指移至【%s】...", coveredStepNames[step]), "", false)
+			if !drain(1400 * time.Millisecond) {
+				return
+			}
+		}
+	}
+
+	// Auto-infer the 4th microphone (9:00 Vol- hole).
+	for ch := 0; ch < 4; ch++ {
+		if !used[ch] {
+			mapped[3] = ch
+			break
+		}
+	}
+	if !validCMCCOrientation(mapped) {
+		setStatus(3, false, "", "通道映射校验失败，请重试", false)
+		return
+	}
+	cmccArray.Lock()
+	profile := cmccArray.profile
+	profile.Orientation = mapped
+	err := saveCMCCAcoustics(profile)
+	cmccArray.Unlock()
+	if err != nil {
+		setStatus(3, false, "", err.Error(), false)
+		return
+	}
+	playCMCCPrompt(cmccWakePrompt)
+	setStatus(3, false, fmt.Sprintf("校准完成！通道映射已保存为 [%d, %d, %d, %d]", mapped[0], mapped[1], mapped[2], mapped[3]), "", true)
 }
 
 func sl1Geometry(axes [2][]float64) (pos [6][2]float64, ready bool) {

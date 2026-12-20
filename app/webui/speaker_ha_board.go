@@ -20,12 +20,32 @@ const cmccHABoardSocket = "/run/cmcc-ha-board.sock"
 var cmccHAMediaUntil atomic.Int64
 
 type cmccSoundSettings struct {
-	Operation bool `json:"operation"`
-	Startup   bool `json:"startup"`
-	Wake      bool `json:"wake"`
+	Operation    bool `json:"operation"`
+	Startup      bool `json:"startup"`
+	Wake         bool `json:"wake"`
+	StartupChime int  `json:"startupChime"`
 }
 
-var cmccDefaultSounds = cmccSoundSettings{Operation: true, Startup: true, Wake: true}
+type cmccChimeOption struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+}
+
+var cmccStartupChimes = []cmccChimeOption{
+	{1, "谷歌清晨"},
+	{2, "林间小步"},
+	{3, "微风问候"},
+	{4, "春日花园"},
+	{5, "归家暖灯"},
+	{6, "清晨咖啡"},
+	{7, "满屋阳光"},
+	{8, "柔和回应"},
+	{9, "蓝光涟漪"},
+	{10, "温润回响"},
+	{11, "尼龙轻拨"},
+}
+
+var cmccDefaultSounds = cmccSoundSettings{Operation: true, Startup: true, Wake: true, StartupChime: 1}
 
 var cmccSounds = struct {
 	sync.Mutex
@@ -85,7 +105,40 @@ func decodeCMCCSoundSettings(data []byte) (cmccSoundSettings, error) {
 	if stored.Startup != nil {
 		saved.Startup = *stored.Startup
 	}
+	if saved.StartupChime < 1 || saved.StartupChime > len(cmccStartupChimes) {
+		saved.StartupChime = 1
+	}
 	return saved, nil
+}
+
+func cmccSoundPayload() map[string]any {
+	s := cmccSoundPreferences()
+	return map[string]any{
+		"operation":    s.Operation,
+		"startup":      s.Startup,
+		"wake":         s.Wake,
+		"startupChime": s.StartupChime,
+		"chimes":       cmccStartupChimes,
+	}
+}
+
+func setCMCCStartupChime(id int) error {
+	if id < 1 || id > len(cmccStartupChimes) {
+		return errors.New("startup chime must be 1–11")
+	}
+	cmccSounds.Lock()
+	defer cmccSounds.Unlock()
+	next := cmccSounds.settings
+	next.StartupChime = id
+	data, err := json.Marshal(next)
+	if err == nil {
+		err = saveSetting("sounds.json", data)
+	}
+	if err != nil {
+		return err
+	}
+	cmccSounds.settings = next
+	return nil
 }
 
 func setCMCCSound(name string, enabled bool) error {

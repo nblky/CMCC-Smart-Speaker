@@ -13,6 +13,7 @@ function initVoiceAssistantPage() {
     ["ai.pcmLabel", "AEC audio stream", "AEC 音频流"],
     ["ai.vadLabel", "Mic activity", "人声检测"],
     ["ai.wakeLabel", "Last wake word", "最近唤醒词"],
+    ["ai.speakerLabel", "Current speaker", "当前说话人"],
     ["ai.turnsLabel", "Turns / Barge-ins", "对话轮次 / 打断"],
     ["ai.seqLabel", "Lingxin seq", "灵芯会话/轮次序号"],
     ["ai.startBtn", "Start listening", "开始聆听"],
@@ -71,6 +72,7 @@ function initVoiceAssistantPage() {
             <dt data-i18n="ai.pcmLabel"></dt><dd id="ai-st-pcm">–</dd>
             <dt data-i18n="ai.vadLabel"></dt><dd id="ai-st-vad">–</dd>
             <dt data-i18n="ai.wakeLabel"></dt><dd id="ai-st-wake">–</dd>
+            <dt data-i18n="ai.speakerLabel"></dt><dd id="ai-st-speaker">–</dd>
             <dt data-i18n="ai.turnsLabel"></dt><dd id="ai-st-turns">0 / 0</dd>
             <dt data-i18n="ai.seqLabel" id="ai-seq-dt" hidden></dt><dd id="ai-st-seq" hidden>–</dd>
           </dl>
@@ -90,6 +92,7 @@ function initVoiceAssistantPage() {
               <option value="bailian">阿里云百炼 (Qwen4 流式对话 + CosyVoice)</option>
               <option value="deepseek">DeepSeek 官方 API (流式对话 + 流式 TTS)</option>
               <option value="lingxin">阿里云灵芯平台 (全双工 WebSocket)</option>
+              <option value="custom">自定义分离接口 (独立 ASR / LLM / 流式 TTS)</option>
             </select>
           </div>
 
@@ -204,9 +207,75 @@ function initVoiceAssistantPage() {
             </details>
           </div>
 
+          <div id="ai-pane-custom" hidden>
+            <p class="note">三段 API 各自独立，兼容 OpenAI 标准接口（可自由混搭硅基流动、One-API、自建 Whisper / Kokoro / FishSpeech 等，TTS 采用句级流水线 + HTTP 分块流式播放）。</p>
+            <h4 style="margin:10px 0 6px">1. ASR 语音识别</h4>
+            <div class="ai-field"><label for="ai-cu-asr-base">ASR API Base URL（自动补 /audio/transcriptions，也可填完整地址）</label><input id="ai-cu-asr-base" type="text" placeholder="https://api.openai.com/v1"></div>
+            <div class="ai-field">
+              <label for="ai-cu-asr-key">ASR API Key（无鉴权本地服务可留空）</label>
+              <div class="ai-secret">
+                <input id="ai-cu-asr-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-... (可选)">
+                <button type="button" class="ghost" data-toggle-secret="ai-cu-asr-key">显示</button>
+                <button type="button" class="ghost danger" id="ai-cu-asr-key-clear" hidden>清除</button>
+              </div>
+            </div>
+            <div class="ai-grid">
+              <div class="ai-field"><label for="ai-cu-asr-model">ASR 模型</label><input id="ai-cu-asr-model" type="text" placeholder="whisper-1"></div>
+              <div class="ai-field"><label for="ai-cu-asr-lang">识别语言（可选）</label><input id="ai-cu-asr-lang" type="text" placeholder="zh"></div>
+            </div>
+
+            <h4 style="margin:12px 0 6px">2. LLM 对话模型</h4>
+            <div class="ai-field"><label for="ai-cu-llm-base">LLM API Base URL（自动补 /chat/completions）</label><input id="ai-cu-llm-base" type="text" placeholder="https://api.openai.com/v1"></div>
+            <div class="ai-field">
+              <label for="ai-cu-llm-key">LLM API Key</label>
+              <div class="ai-secret">
+                <input id="ai-cu-llm-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-...">
+                <button type="button" class="ghost" data-toggle-secret="ai-cu-llm-key">显示</button>
+                <button type="button" class="ghost danger" id="ai-cu-llm-key-clear" hidden>清除</button>
+              </div>
+            </div>
+            <div class="ai-field"><label for="ai-cu-llm-model">LLM 模型 ID</label><input id="ai-cu-llm-model" type="text" placeholder="gpt-4o-mini"></div>
+
+            <h4 style="margin:12px 0 6px">3. TTS 流式语音合成</h4>
+            <div class="ai-field"><label for="ai-cu-tts-base">TTS API Base URL（自动补 /audio/speech，也可填完整地址）</label><input id="ai-cu-tts-base" type="text" placeholder="https://api.openai.com/v1"></div>
+            <div class="ai-field">
+              <label for="ai-cu-tts-key">TTS API Key（无鉴权本地服务可留空）</label>
+              <div class="ai-secret">
+                <input id="ai-cu-tts-key" type="password" autocomplete="off" spellcheck="false" placeholder="sk-... (可选)">
+                <button type="button" class="ghost" data-toggle-secret="ai-cu-tts-key">显示</button>
+                <button type="button" class="ghost danger" id="ai-cu-tts-key-clear" hidden>清除</button>
+              </div>
+            </div>
+            <div class="ai-grid">
+              <div class="ai-field"><label for="ai-cu-tts-model">TTS 模型</label><input id="ai-cu-tts-model" type="text" placeholder="tts-1"></div>
+              <div class="ai-field"><label for="ai-cu-tts-voice">TTS 音色</label><input id="ai-cu-tts-voice" type="text" placeholder="alloy"></div>
+              <div class="ai-field">
+                <label for="ai-cu-tts-fmt">流式音频格式</label>
+                <select id="ai-cu-tts-fmt">
+                  <option value="pcm">PCM 原始流（推荐，零解码延迟）</option>
+                  <option value="mp3">MP3 流式（经 ffmpeg 实时解码）</option>
+                  <option value="wav">WAV 流式（自动剥离头部直通）</option>
+                </select>
+              </div>
+              <div class="ai-field">
+                <label for="ai-cu-tts-rate">PCM/WAV 采样率</label>
+                <select id="ai-cu-tts-rate">
+                  <option value="16000">16000 Hz</option>
+                  <option value="22050">22050 Hz</option>
+                  <option value="24000">24000 Hz（OpenAI 默认）</option>
+                  <option value="32000">32000 Hz</option>
+                  <option value="44100">44100 Hz</option>
+                  <option value="48000">48000 Hz</option>
+                </select>
+              </div>
+              <div class="ai-field"><label for="ai-cu-tts-speed">语速（0.5–2.0）</label><input id="ai-cu-tts-speed" type="number" min="0.5" max="2.0" step="0.1" value="1.0"></div>
+            </div>
+          </div>
+
           <div id="ai-pane-common" hidden>
             <div id="ai-common-llm">
               <div class="ai-field"><label for="ai-sys" data-i18n="ai.sysPrompt"></label><textarea id="ai-sys" rows="2"></textarea></div>
+              <label class="ai-check"><input type="checkbox" id="ai-continuous"> 开启连续对话（关闭后为单次对话，每轮回复后自动待机）</label>
               <div class="ai-grid">
                 <div class="ai-field"><label for="ai-timeout" data-i18n="ai.timeout"></label><input id="ai-timeout" type="number" min="5" max="120"></div>
                 <div class="ai-field"><label for="ai-maxhist" data-i18n="ai.maxHist"></label><input id="ai-maxhist" type="number" min="2" max="30"></div>
@@ -249,12 +318,14 @@ function initVoiceAssistantPage() {
   let cfgSaving = false;
   let lastSnap = null;
   let clearBlKey = false, clearDsKey = false, clearLxKey = false;
+  let clearCuAsrKey = false, clearCuLlmKey = false, clearCuTtsKey = false;
 
   const providerLabels = {
     ha: "Home Assistant",
     bailian: "阿里云百炼 (Qwen4)",
     deepseek: "DeepSeek",
     lingxin: "阿里云灵芯",
+    custom: "自定义分离接口",
   };
 
   function syncProviderPanes() {
@@ -263,6 +334,7 @@ function initVoiceAssistantPage() {
     $("ai-pane-bailian").hidden = p !== "bailian";
     $("ai-pane-deepseek").hidden = p !== "deepseek";
     $("ai-pane-lingxin").hidden = p !== "lingxin";
+    $("ai-pane-custom").hidden = p !== "custom";
     $("ai-pane-common").hidden = p === "ha";
     $("ai-common-llm").hidden = p === "lingxin";
   }
@@ -287,6 +359,9 @@ function initVoiceAssistantPage() {
     elNode.addEventListener("change", () => { cfgDirty = true; });
   }
   $("ai-provider").addEventListener("change", syncProviderPanes);
+  $("ai-continuous").addEventListener("change", () => {
+    $("ai-timeout").disabled = !$("ai-continuous").checked;
+  });
 
   for (const btn of cfgCard.querySelectorAll("[data-toggle-secret]")) {
     btn.addEventListener("click", () => {
@@ -299,6 +374,9 @@ function initVoiceAssistantPage() {
   $("ai-bl-key-clear").onclick = () => { clearBlKey = true; $("ai-bl-key").value = ""; $("ai-bl-key").placeholder = "sk-... (保存后清空)"; cfgDirty = true; };
   $("ai-ds-key-clear").onclick = () => { clearDsKey = true; $("ai-ds-key").value = ""; $("ai-ds-key").placeholder = "sk-... (保存后清空)"; cfgDirty = true; };
   $("ai-lx-key-clear").onclick = () => { clearLxKey = true; $("ai-lx-appkey").value = ""; $("ai-lx-appkey").placeholder = "AppKey (保存后清空)"; cfgDirty = true; };
+  $("ai-cu-asr-key-clear").onclick = () => { clearCuAsrKey = true; $("ai-cu-asr-key").value = ""; $("ai-cu-asr-key").placeholder = "sk-... (保存后清空)"; cfgDirty = true; };
+  $("ai-cu-llm-key-clear").onclick = () => { clearCuLlmKey = true; $("ai-cu-llm-key").value = ""; $("ai-cu-llm-key").placeholder = "sk-... (保存后清空)"; cfgDirty = true; };
+  $("ai-cu-tts-key-clear").onclick = () => { clearCuTtsKey = true; $("ai-cu-tts-key").value = ""; $("ai-cu-tts-key").placeholder = "sk-... (保存后清空)"; cfgDirty = true; };
 
   function syncPreset(presetId, inputId, val) {
     $(inputId).value = val || "";
@@ -327,6 +405,9 @@ function initVoiceAssistantPage() {
     $("ai-st-wake").textContent = st.lastWakeWord
       ? `${st.lastWakeWord} (${new Date((st.lastWakeAt || 0) * 1000).toLocaleTimeString()})`
       : DASH;
+    $("ai-st-speaker").textContent = st.currentSpeaker
+      ? (st.currentSpeakerScore > 0 ? `${st.currentSpeaker} (${Number(st.currentSpeakerScore).toFixed(2)})` : st.currentSpeaker)
+      : DASH;
     $("ai-st-turns").textContent = `${st.currentTurn ?? 0} / ${st.bargeInCount ?? 0}`;
 
     const isLx = (cfg.provider || st.provider) === "lingxin";
@@ -350,7 +431,9 @@ function initVoiceAssistantPage() {
       $("ai-provider").value = cfg.provider || "ha";
       syncProviderPanes();
       $("ai-sys").value = cfg.systemPrompt || "";
+      $("ai-continuous").checked = cfg.continuousEnabled !== false;
       $("ai-timeout").value = String(cfg.continuousTimeoutSec ?? 15);
+      $("ai-timeout").disabled = !$("ai-continuous").checked;
       $("ai-maxhist").value = String(cfg.maxHistoryTurns ?? 12);
       $("ai-barge").checked = cfg.bargeInEnabled !== false;
       $("ai-sens").value = cfg.bargeInSensitivity || "medium";
@@ -388,6 +471,28 @@ function initVoiceAssistantPage() {
       $("ai-lx-fmt").value = lx.audioFormat || "auto";
       $("ai-lx-fc").value = String(lx.flowControlKb ?? 0);
       $("ai-lx-ws").value = lx.wsUrl || "";
+
+      const cu = cfg.custom || {};
+      $("ai-cu-asr-base").value = cu.asrBaseUrl || "https://api.openai.com/v1";
+      $("ai-cu-asr-key").value = "";
+      $("ai-cu-asr-key").placeholder = cu.asrApiKeySet ? `已保存 ${cu.asrApiKeyMask}（留空保持不变）` : "sk-... (可选)";
+      $("ai-cu-asr-key-clear").hidden = !cu.asrApiKeySet;
+      $("ai-cu-asr-model").value = cu.asrModel || "whisper-1";
+      $("ai-cu-asr-lang").value = cu.asrLanguage ?? "zh";
+      $("ai-cu-llm-base").value = cu.llmBaseUrl || "https://api.openai.com/v1";
+      $("ai-cu-llm-key").value = "";
+      $("ai-cu-llm-key").placeholder = cu.llmApiKeySet ? `已保存 ${cu.llmApiKeyMask}（留空保持不变）` : "sk-...";
+      $("ai-cu-llm-key-clear").hidden = !cu.llmApiKeySet;
+      $("ai-cu-llm-model").value = cu.llmModel || "gpt-4o-mini";
+      $("ai-cu-tts-base").value = cu.ttsBaseUrl || "https://api.openai.com/v1";
+      $("ai-cu-tts-key").value = "";
+      $("ai-cu-tts-key").placeholder = cu.ttsApiKeySet ? `已保存 ${cu.ttsApiKeyMask}（留空保持不变）` : "sk-... (可选)";
+      $("ai-cu-tts-key-clear").hidden = !cu.ttsApiKeySet;
+      $("ai-cu-tts-model").value = cu.ttsModel || "tts-1";
+      $("ai-cu-tts-voice").value = cu.ttsVoice || "alloy";
+      $("ai-cu-tts-fmt").value = cu.ttsFormat || "pcm";
+      $("ai-cu-tts-rate").value = String(cu.ttsSampleRate || 24000);
+      $("ai-cu-tts-speed").value = String(cu.ttsSpeed ?? 1.0);
     }
     $("ai-btn-save").disabled = !editable;
 
@@ -403,11 +508,15 @@ function initVoiceAssistantPage() {
         const nodes = hist.map((m) => {
           const box = el("div", "ai-msg " + (m.role === "user" ? "user" : "assistant"));
           const meta = el("div", "ai-msg-meta");
-          const who = m.role === "user" ? t("ai.user") : t("ai.assistant");
+          const who = m.role === "user" ? (m.speakerName || t("ai.user")) : t("ai.assistant");
           const ts = m.timestamp ? new Date(m.timestamp * 1000).toLocaleTimeString() : "";
           const parts = [who, providerLabels[m.provider] || m.provider, m.model, ts].filter(Boolean);
           if (m.latencyMs) parts.push(`${m.latencyMs}ms`);
           meta.append(el("span", "", parts.join(" · ")));
+          if (m.role === "user" && m.speakerName) {
+            const scoreTxt = m.speakerScore > 0 ? ` ${Number(m.speakerScore).toFixed(2)}` : "";
+            meta.append(el("span", "pill on", `${m.speakerName}${scoreTxt}`));
+          }
           if (m.interrupted) meta.append(el("span", "pill warn", t("ai.interrupted")));
           const body = el("div", "", m.text || "");
           box.append(meta, body);
@@ -440,6 +549,7 @@ function initVoiceAssistantPage() {
       const body = {
         provider: $("ai-provider").value,
         systemPrompt: $("ai-sys").value,
+        continuousEnabled: $("ai-continuous").checked,
         continuousTimeoutSec: Number.parseInt($("ai-timeout").value, 10) || 15,
         maxHistoryTurns: Number.parseInt($("ai-maxhist").value, 10) || 12,
         bargeInEnabled: $("ai-barge").checked,
@@ -475,9 +585,28 @@ function initVoiceAssistantPage() {
           audioFormat: $("ai-lx-fmt").value,
           flowControlKb: Number.parseInt($("ai-lx-fc").value, 10) || 0,
         },
+        custom: {
+          asrBaseUrl: $("ai-cu-asr-base").value,
+          asrApiKey: $("ai-cu-asr-key").value,
+          clearAsrApiKey: clearCuAsrKey,
+          asrModel: $("ai-cu-asr-model").value,
+          asrLanguage: $("ai-cu-asr-lang").value,
+          llmBaseUrl: $("ai-cu-llm-base").value,
+          llmApiKey: $("ai-cu-llm-key").value,
+          clearLlmApiKey: clearCuLlmKey,
+          llmModel: $("ai-cu-llm-model").value,
+          ttsBaseUrl: $("ai-cu-tts-base").value,
+          ttsApiKey: $("ai-cu-tts-key").value,
+          clearTtsApiKey: clearCuTtsKey,
+          ttsModel: $("ai-cu-tts-model").value,
+          ttsVoice: $("ai-cu-tts-voice").value,
+          ttsFormat: $("ai-cu-tts-fmt").value,
+          ttsSampleRate: Number.parseInt($("ai-cu-tts-rate").value, 10) || 24000,
+          ttsSpeed: Number.parseFloat($("ai-cu-tts-speed").value) || 1.0,
+        },
       };
       const res = await boardRequest("assistant-config", body, 10000);
-      cfgDirty = clearBlKey = clearDsKey = clearLxKey = false;
+      cfgDirty = clearBlKey = clearDsKey = clearLxKey = clearCuAsrKey = clearCuLlmKey = clearCuTtsKey = false;
       renderAssistantData(res);
       toast(t("ai.saved"));
     } catch (e) {

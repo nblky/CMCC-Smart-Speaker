@@ -45,6 +45,10 @@ func (f *fakeAudioPlayer) SetDuck(duck bool) {
 	f.mu.Unlock()
 }
 
+func (f *fakeAudioPlayer) DrainUntilUnixMilli() int64 {
+	return 0
+}
+
 func (f *fakeAudioPlayer) Finish(ctx context.Context) error {
 	f.mu.Lock()
 	f.finished = true

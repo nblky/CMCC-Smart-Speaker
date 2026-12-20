@@ -3,7 +3,9 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,6 +14,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -22,6 +25,10 @@
 #define MAX_CLIENTS 32
 #define MAX_TAPS 4
 #define MAX_PATH_LEN 512
+#define WAKE_RING_SAMPLES 32000
+#define WAKE_SNAP_SAMPLES 25600
+#define SV_MIN_PCM_BYTES (3200 * 2)
+#define SV_MAX_PCM_BYTES (16000 * 20 * 2)
 
 struct client {
     int fd;
@@ -36,6 +43,7 @@ struct daemon_cfg {
     const char *fallback_file;
     const char *sock_path;
     const char *pcm_sock;
+    const char *sv_sock;
     const char *cloud_flag;
     const char *pid_file;
     const char *status_file;
@@ -43,6 +51,24 @@ struct daemon_cfg {
     int max_streams;
     float default_score;
     float default_threshold;
+};
+
+struct sv_state {
+    pthread_mutex_t ring_mu;
+    int16_t ring[WAKE_RING_SAMPLES];
+    size_t ring_pos;
+    size_t ring_len;
+    int16_t snap[WAKE_SNAP_SAMPLES];
+    size_t snap_len;
+    unsigned snap_seq;
+
+    pthread_mutex_t ext_mu;
+    const SherpaOnnxSpeakerEmbeddingExtractor *extractor;
+    int32_t dim;
+    int threads;
+    char model_path[MAX_PATH_LEN];
+    char last_err[256];
+    int listen_fd;
 };
 
 struct runtime_state {
@@ -62,6 +88,7 @@ struct runtime_state {
     long long last_match_at;
     struct stat watched_stat;
     bool watched_valid;
+    struct sv_state sv;
 };
 
 static volatile sig_atomic_t g_stop = 0;
@@ -517,6 +544,368 @@ static void send_event(int fd, char code) {
     }
 }
 
+static void sv_ring_push(struct sv_state *sv, const int16_t *pcm, size_t n) {
+    pthread_mutex_lock(&sv->ring_mu);
+    for (size_t i = 0; i < n; i++) {
+        sv->ring[sv->ring_pos] = pcm[i];
+        sv->ring_pos = (sv->ring_pos + 1) % WAKE_RING_SAMPLES;
+        if (sv->ring_len < WAKE_RING_SAMPLES)
+            sv->ring_len++;
+    }
+    pthread_mutex_unlock(&sv->ring_mu);
+}
+
+static void sv_ring_snapshot(struct sv_state *sv, unsigned seq) {
+    pthread_mutex_lock(&sv->ring_mu);
+    size_t take = sv->ring_len < WAKE_SNAP_SAMPLES ? sv->ring_len : WAKE_SNAP_SAMPLES;
+    size_t start = (sv->ring_pos + WAKE_RING_SAMPLES - take) % WAKE_RING_SAMPLES;
+    for (size_t i = 0; i < take; i++) {
+        sv->snap[i] = sv->ring[(start + i) % WAKE_RING_SAMPLES];
+    }
+    sv->snap_len = take;
+    sv->snap_seq = seq;
+    pthread_mutex_unlock(&sv->ring_mu);
+}
+
+static long long monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000LL + (long long)(ts.tv_nsec / 1000000L);
+}
+
+static ssize_t read_full_fd(int fd, void *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = recv(fd, (char *)buf + off, len - off, 0);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        return -1;
+    }
+    return (ssize_t)off;
+}
+
+static ssize_t read_line_fd(int fd, char *buf, size_t cap) {
+    size_t off = 0;
+    while (off + 1 < cap) {
+        char ch = 0;
+        ssize_t n = recv(fd, &ch, 1, 0);
+        if (n == 1) {
+            if (ch == '\n') {
+                buf[off] = '\0';
+                while (off > 0 && buf[off - 1] == '\r')
+                    buf[--off] = '\0';
+                return (ssize_t)off;
+            }
+            buf[off++] = ch;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        return -1;
+    }
+    buf[off] = '\0';
+    return (ssize_t)off;
+}
+
+static bool write_full_fd(int fd, const void *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = send(fd, (const char *)buf + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        return false;
+    }
+    return true;
+}
+
+static void json_escape_buf(char *dst, size_t cap, const char *s) {
+    size_t w = 0;
+    if (cap == 0)
+        return;
+    for (const unsigned char *p = (const unsigned char *)s; p && *p && w + 2 < cap; p++) {
+        if (*p == '"' || *p == '\\') {
+            if (w + 3 >= cap)
+                break;
+            dst[w++] = '\\';
+            dst[w++] = (char)*p;
+        } else if (*p < 0x20) {
+            dst[w++] = ' ';
+        } else {
+            dst[w++] = (char)*p;
+        }
+    }
+    dst[w] = '\0';
+}
+
+static void sv_reply_status(int fd, struct sv_state *sv, bool ok) {
+    char esc_model[MAX_PATH_LEN * 2];
+    char esc_err[512];
+    unsigned wseq = 0;
+    size_t wlen = 0;
+    pthread_mutex_lock(&sv->ring_mu);
+    wseq = sv->snap_seq;
+    wlen = sv->snap_len;
+    pthread_mutex_unlock(&sv->ring_mu);
+
+    json_escape_buf(esc_model, sizeof(esc_model), sv->model_path);
+    json_escape_buf(esc_err, sizeof(esc_err), sv->last_err);
+
+    char out[2048];
+    int n = snprintf(out, sizeof(out),
+                     "{\"ok\":%s,\"loaded\":%s,\"dim\":%d,\"threads\":%d,\"model\":\"%s\",\"wakeSeq\":%u,\"wakeSamples\":%zu,\"error\":\"%s\"}\n",
+                     ok ? "true" : "false",
+                     sv->extractor ? "true" : "false",
+                     (int)sv->dim, sv->threads, esc_model, wseq, wlen, esc_err);
+    if (n > 0)
+        write_full_fd(fd, out, (size_t)n);
+}
+
+static bool sv_load_locked(struct sv_state *sv, const char *path, int threads) {
+    if (threads < 1)
+        threads = 1;
+    if (threads > 4)
+        threads = 4;
+    if (!path || !path[0] || strlen(path) >= sizeof(sv->model_path)) {
+        snprintf(sv->last_err, sizeof(sv->last_err), "invalid or too long speaker model path");
+        return false;
+    }
+    if (sv->extractor && strcmp(sv->model_path, path) == 0 && sv->threads == threads) {
+        sv->last_err[0] = '\0';
+        return true;
+    }
+    if (access(path, R_OK) != 0) {
+        snprintf(sv->last_err, sizeof(sv->last_err), "model file unreadable: %.200s", path);
+        return false;
+    }
+    SherpaOnnxSpeakerEmbeddingExtractorConfig ecfg;
+    memset(&ecfg, 0, sizeof(ecfg));
+    ecfg.model = path;
+    ecfg.num_threads = threads;
+    ecfg.debug = 0;
+    ecfg.provider = "cpu";
+    const SherpaOnnxSpeakerEmbeddingExtractor *next = SherpaOnnxCreateSpeakerEmbeddingExtractor(&ecfg);
+    if (!next) {
+        snprintf(sv->last_err, sizeof(sv->last_err), "failed to initialize speaker embedding extractor");
+        return false;
+    }
+    int32_t dim = SherpaOnnxSpeakerEmbeddingExtractorDim(next);
+    if (dim <= 0 || dim > 1024) {
+        SherpaOnnxDestroySpeakerEmbeddingExtractor(next);
+        snprintf(sv->last_err, sizeof(sv->last_err), "unexpected embedding dim %d", (int)dim);
+        return false;
+    }
+    if (sv->extractor)
+        SherpaOnnxDestroySpeakerEmbeddingExtractor(sv->extractor);
+    sv->extractor = next;
+    sv->dim = dim;
+    sv->threads = threads;
+    snprintf(sv->model_path, sizeof(sv->model_path), "%.511s", path);
+    sv->last_err[0] = '\0';
+    fprintf(stderr, "cmcc-sherpa-wake: speaker embedding model loaded (%s, dim=%d, threads=%d)\n",
+            path, (int)dim, threads);
+    return true;
+}
+
+static void sv_reply_embed_locked(int fd, struct sv_state *sv, const int16_t *pcm, size_t nsamples, unsigned wake_seq) {
+    if (!sv->extractor) {
+        const char *msg = "{\"ok\":false,\"error\":\"speaker embedding model not loaded\"}\n";
+        write_full_fd(fd, msg, strlen(msg));
+        return;
+    }
+    if (nsamples < 3200) {
+        const char *msg = "{\"ok\":false,\"error\":\"audio too short for voiceprint\"}\n";
+        write_full_fd(fd, msg, strlen(msg));
+        return;
+    }
+    float *fsamples = malloc(nsamples * sizeof(float));
+    if (!fsamples) {
+        const char *msg = "{\"ok\":false,\"error\":\"out of memory\"}\n";
+        write_full_fd(fd, msg, strlen(msg));
+        return;
+    }
+    for (size_t i = 0; i < nsamples; i++)
+        fsamples[i] = (float)pcm[i] / 32768.0f;
+
+    long long t0 = monotonic_ms();
+    const SherpaOnnxOnlineStream *stream = SherpaOnnxSpeakerEmbeddingExtractorCreateStream(sv->extractor);
+    if (!stream) {
+        free(fsamples);
+        const char *msg = "{\"ok\":false,\"error\":\"failed to create embedding stream\"}\n";
+        write_full_fd(fd, msg, strlen(msg));
+        return;
+    }
+    SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, fsamples, (int32_t)nsamples);
+    SherpaOnnxOnlineStreamInputFinished(stream);
+    free(fsamples);
+
+    if (!SherpaOnnxSpeakerEmbeddingExtractorIsReady(sv->extractor, stream)) {
+        SherpaOnnxDestroyOnlineStream(stream);
+        const char *msg = "{\"ok\":false,\"error\":\"insufficient speech frames for embedding\"}\n";
+        write_full_fd(fd, msg, strlen(msg));
+        return;
+    }
+    const float *vec = SherpaOnnxSpeakerEmbeddingExtractorComputeEmbedding(sv->extractor, stream);
+    long long elapsed = monotonic_ms() - t0;
+    SherpaOnnxDestroyOnlineStream(stream);
+    if (!vec) {
+        const char *msg = "{\"ok\":false,\"error\":\"embedding computation failed\"}\n";
+        write_full_fd(fd, msg, strlen(msg));
+        return;
+    }
+
+    int32_t dim = sv->dim;
+    double norm_sq = 0.0;
+    for (int32_t i = 0; i < dim; i++)
+        norm_sq += (double)vec[i] * (double)vec[i];
+    double inv_norm = norm_sq > 1e-12 ? (1.0 / sqrt(norm_sq)) : 1.0;
+
+    size_t cap = (size_t)dim * 16 + 256;
+    char *json = malloc(cap);
+    if (json) {
+        size_t pos = (size_t)snprintf(json, cap,
+                                      "{\"ok\":true,\"dim\":%d,\"ms\":%lld,\"samples\":%zu,\"wakeSeq\":%u,\"embedding\":[",
+                                      (int)dim, elapsed, nsamples, wake_seq);
+        for (int32_t i = 0; i < dim && pos + 32 < cap; i++) {
+            float v = (float)((double)vec[i] * inv_norm);
+            pos += (size_t)snprintf(json + pos, cap - pos, "%s%.6f", i == 0 ? "" : ",", v);
+        }
+        pos += (size_t)snprintf(json + pos, cap - pos, "]}\n");
+        write_full_fd(fd, json, pos);
+        free(json);
+    }
+    SherpaOnnxSpeakerEmbeddingExtractorDestroyEmbedding(vec);
+}
+
+static void handle_sv_client(struct sv_state *sv, int cfd) {
+    struct timeval tv = {.tv_sec = 5, .tv_usec = 0};
+    setsockopt(cfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(cfd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    char header[1024];
+    if (read_line_fd(cfd, header, sizeof(header)) <= 0)
+        return;
+
+    if (strcmp(header, "STATUS") == 0) {
+        pthread_mutex_lock(&sv->ext_mu);
+        sv_reply_status(cfd, sv, true);
+        pthread_mutex_unlock(&sv->ext_mu);
+        return;
+    }
+    if (strcmp(header, "UNLOAD") == 0) {
+        pthread_mutex_lock(&sv->ext_mu);
+        if (sv->extractor) {
+            SherpaOnnxDestroySpeakerEmbeddingExtractor(sv->extractor);
+            sv->extractor = NULL;
+            sv->dim = 0;
+            fprintf(stderr, "cmcc-sherpa-wake: speaker embedding model unloaded\n");
+        }
+        sv->last_err[0] = '\0';
+        sv_reply_status(cfd, sv, true);
+        pthread_mutex_unlock(&sv->ext_mu);
+        return;
+    }
+    if (strncmp(header, "LOAD ", 5) == 0) {
+        int threads = 2;
+        const char *p = header + 5;
+        char *end = NULL;
+        long t = strtol(p, &end, 10);
+        if (end && end != p && (*end == ' ' || *end == '\t')) {
+            threads = (int)t;
+            while (*end == ' ' || *end == '\t')
+                end++;
+            p = end;
+        }
+        pthread_mutex_lock(&sv->ext_mu);
+        bool ok = sv_load_locked(sv, p, threads);
+        sv_reply_status(cfd, sv, ok);
+        pthread_mutex_unlock(&sv->ext_mu);
+        return;
+    }
+    if (strcmp(header, "LAST_WAKE_PCM") == 0) {
+        int16_t snap[WAKE_SNAP_SAMPLES];
+        size_t slen = 0;
+        unsigned sseq = 0;
+        pthread_mutex_lock(&sv->ring_mu);
+        slen = sv->snap_len;
+        sseq = sv->snap_seq;
+        if (slen > 0)
+            memcpy(snap, sv->snap, slen * sizeof(int16_t));
+        pthread_mutex_unlock(&sv->ring_mu);
+
+        uint32_t meta[2] = {(uint32_t)sseq, (uint32_t)(slen * sizeof(int16_t))};
+        if (write_full_fd(cfd, meta, sizeof(meta)) && slen > 0)
+            write_full_fd(cfd, snap, slen * sizeof(int16_t));
+        return;
+    }
+    if (strcmp(header, "EMBED_WAKE") == 0) {
+        int16_t snap[WAKE_SNAP_SAMPLES];
+        size_t slen = 0;
+        unsigned sseq = 0;
+        pthread_mutex_lock(&sv->ring_mu);
+        slen = sv->snap_len;
+        sseq = sv->snap_seq;
+        if (slen > 0)
+            memcpy(snap, sv->snap, slen * sizeof(int16_t));
+        pthread_mutex_unlock(&sv->ring_mu);
+
+        pthread_mutex_lock(&sv->ext_mu);
+        sv_reply_embed_locked(cfd, sv, snap, slen, sseq);
+        pthread_mutex_unlock(&sv->ext_mu);
+        return;
+    }
+    if (strncmp(header, "EMBED ", 6) == 0) {
+        unsigned long nbytes = strtoul(header + 6, NULL, 10);
+        if (nbytes < SV_MIN_PCM_BYTES || nbytes > SV_MAX_PCM_BYTES || (nbytes % 2) != 0) {
+            const char *msg = "{\"ok\":false,\"error\":\"invalid pcm length\"}\n";
+            write_full_fd(cfd, msg, strlen(msg));
+            return;
+        }
+        int16_t *buf = malloc(nbytes);
+        if (!buf) {
+            const char *msg = "{\"ok\":false,\"error\":\"out of memory\"}\n";
+            write_full_fd(cfd, msg, strlen(msg));
+            return;
+        }
+        if (read_full_fd(cfd, buf, nbytes) != (ssize_t)nbytes) {
+            free(buf);
+            return;
+        }
+        pthread_mutex_lock(&sv->ext_mu);
+        sv_reply_embed_locked(cfd, sv, buf, nbytes / 2, 0);
+        pthread_mutex_unlock(&sv->ext_mu);
+        free(buf);
+        return;
+    }
+    const char *msg = "{\"ok\":false,\"error\":\"unknown sv command\"}\n";
+    write_full_fd(cfd, msg, strlen(msg));
+}
+
+static void *sv_server_thread(void *arg) {
+    struct sv_state *sv = (struct sv_state *)arg;
+    while (!g_stop) {
+        struct pollfd pfd = {.fd = sv->listen_fd, .events = POLLIN};
+        int rc = poll(&pfd, 1, 250);
+        if (rc <= 0)
+            continue;
+        if (pfd.revents & POLLIN) {
+            int cfd = accept4(sv->listen_fd, NULL, NULL, SOCK_CLOEXEC);
+            if (cfd < 0)
+                continue;
+            handle_sv_client(sv, cfd);
+            close(cfd);
+        }
+    }
+    return NULL;
+}
+
 static void handle_client_msg(const struct daemon_cfg *cfg, struct runtime_state *st, struct client *c) {
     int16_t pcm[FRAME_SAMPLES];
     ssize_t bytes = recv(c->fd, pcm, sizeof(pcm), MSG_TRUNC);
@@ -541,6 +930,7 @@ static void handle_client_msg(const struct daemon_cfg *cfg, struct runtime_state
     }
     if (st->spotter && c->stream) {
         forward_pcm_taps(st, pcm, sizeof(pcm));
+        sv_ring_push(&st->sv, pcm, FRAME_SAMPLES);
         float samples[FRAME_SAMPLES];
         for (int i = 0; i < FRAME_SAMPLES; i++)
             samples[i] = (float)pcm[i] / 32768.0f;
@@ -555,6 +945,7 @@ static void handle_client_msg(const struct daemon_cfg *cfg, struct runtime_state
                     snprintf(st->last_match, sizeof(st->last_match), "%s", res->keyword);
                     st->last_match_at = (long long)time(NULL);
                     st->match_seq++;
+                    sv_ring_snapshot(&st->sv, st->match_seq);
                     fprintf(stderr, "cmcc-sherpa-wake: matched %s (#%u)\n", st->last_match, st->match_seq);
                     SherpaOnnxResetKeywordStream(st->spotter, c->stream);
                     matched = true;
@@ -591,6 +982,7 @@ int main(int argc, char **argv) {
         .fallback_file = "/opt/cmcc-sherpa-wake/default-keywords.txt",
         .sock_path = "/run/cmcc-sherpa-wake.sock",
         .pcm_sock = "/run/cmcc-sherpa-wake/pcm.sock",
+        .sv_sock = "/run/cmcc-sherpa-wake/sv.sock",
         .cloud_flag = "/run/cmcc-ai-assistant.active",
         .pid_file = "/run/cmcc-sherpa-wake.pid",
         .status_file = "/run/cmcc-sherpa-wake/status.json",
@@ -611,6 +1003,8 @@ int main(int argc, char **argv) {
             cfg.sock_path = argv[++i];
         else if (strcmp(argv[i], "--pcm-sock") == 0 && i + 1 < argc)
             cfg.pcm_sock = argv[++i];
+        else if (strcmp(argv[i], "--sv-sock") == 0 && i + 1 < argc)
+            cfg.sv_sock = argv[++i];
         else if (strcmp(argv[i], "--cloud-flag") == 0 && i + 1 < argc)
             cfg.cloud_flag = argv[++i];
         else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc)
@@ -648,6 +1042,10 @@ int main(int argc, char **argv) {
 
     struct runtime_state st;
     memset(&st, 0, sizeof(st));
+    pthread_mutex_init(&st.sv.ring_mu, NULL);
+    pthread_mutex_init(&st.sv.ext_mu, NULL);
+    st.sv.listen_fd = -1;
+    st.sv.threads = 2;
     for (int i = 0; i < MAX_CLIENTS; i++)
         st.clients[i].fd = -1;
     for (int i = 0; i < MAX_TAPS; i++)
@@ -667,6 +1065,16 @@ int main(int argc, char **argv) {
         pcm_listen_fd = setup_unix_listener(cfg.pcm_sock, SOCK_STREAM, 0660, 4);
         if (pcm_listen_fd < 0)
             fprintf(stderr, "cmcc-sherpa-wake: warning: failed to bind %s: %s\n", cfg.pcm_sock, strerror(errno));
+    }
+    pthread_t sv_tid;
+    bool sv_thread_started = false;
+    if (cfg.sv_sock && cfg.sv_sock[0]) {
+        st.sv.listen_fd = setup_unix_listener(cfg.sv_sock, SOCK_STREAM, 0660, 8);
+        if (st.sv.listen_fd < 0) {
+            fprintf(stderr, "cmcc-sherpa-wake: warning: failed to bind %s: %s\n", cfg.sv_sock, strerror(errno));
+        } else if (pthread_create(&sv_tid, NULL, sv_server_thread, &st.sv) == 0) {
+            sv_thread_started = true;
+        }
     }
     write_pid_file(cfg.pid_file);
 
@@ -805,6 +1213,20 @@ int main(int argc, char **argv) {
         if (st.tap_fds[k] >= 0)
             close(st.tap_fds[k]);
     }
+    if (sv_thread_started)
+        pthread_join(sv_tid, NULL);
+    if (st.sv.listen_fd >= 0) {
+        close(st.sv.listen_fd);
+        unlink(cfg.sv_sock);
+    }
+    pthread_mutex_lock(&st.sv.ext_mu);
+    if (st.sv.extractor) {
+        SherpaOnnxDestroySpeakerEmbeddingExtractor(st.sv.extractor);
+        st.sv.extractor = NULL;
+    }
+    pthread_mutex_unlock(&st.sv.ext_mu);
+    pthread_mutex_destroy(&st.sv.ext_mu);
+    pthread_mutex_destroy(&st.sv.ring_mu);
     if (pcm_listen_fd >= 0) {
         close(pcm_listen_fd);
         unlink(cfg.pcm_sock);

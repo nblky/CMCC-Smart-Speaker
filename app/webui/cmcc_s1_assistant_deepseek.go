@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -176,41 +178,106 @@ func (s *deepseekTTSStream) Close() {
 	_ = s.ws.Close(websocket.StatusNormalClosure, "close")
 }
 
-func recordUtterancePCM(ctx context.Context, pcmCh <-chan []byte, threshDbfs float64, minSpeechFrames, maxSilenceFrames int, maxWait, maxDur time.Duration) ([]byte, bool) {
+type streamingTTS interface {
+	SendText(ctx context.Context, text string) error
+	Finish(ctx context.Context) error
+	Close()
+}
+
+// deepseekUsesBailianVoice enables Bailian ASR/TTS automatically whenever a
+// Bailian API key is configured; otherwise DeepSeek's own ASR/TTS endpoints are used.
+func deepseekUsesBailianVoice(cfg aiAssistantConfig) bool {
+	return strings.TrimSpace(cfg.Bailian.APIKey) != ""
+}
+
+func recordUtterancePCM(ctx context.Context, pcmCh <-chan []byte, initialFloorDbfs float64, sensitivity string, minSpeechFrames, maxSilenceFrames int, maxWait, maxDur time.Duration) ([]byte, bool) {
+	if maxWait <= 0 {
+		return nil, false
+	}
 	waitTimer := time.NewTimer(maxWait)
 	defer waitTimer.Stop()
 
-	preRoll := make([][]byte, 0, 20)
+	noiseFloor := initialFloorDbfs
+	if noiseFloor == 0 {
+		noiseFloor = -68.0
+	}
+	const minValidVoicedFrames = 12 // ~192 ms of real speech above startThresh
+
+	framesSeen := 0
+	preRoll := make([][]byte, 0, 25)
 	speechRun := 0
 	silenceRun := 0
+	voicedFrames := 0
+	voicedPowerSum := 0.0
 	recording := false
+	recStartThresh := -56.0
 	var pcmBuf bytes.Buffer
 	var durDeadline time.Time
+
+	validateRecording := func() ([]byte, bool) {
+		if voicedFrames < minValidVoicedFrames || pcmBuf.Len() == 0 {
+			return nil, false
+		}
+		voicedRMS := 10.0 * math.Log10(max(voicedPowerSum/float64(voicedFrames), 1e-10))
+		if voicedRMS < recStartThresh+1.0 {
+			return nil, false
+		}
+		return append([]byte(nil), pcmBuf.Bytes()...), true
+	}
+
+	resetRecording := func() {
+		recording = false
+		speechRun = 0
+		silenceRun = 0
+		voicedFrames = 0
+		voicedPowerSum = 0
+		pcmBuf.Reset()
+		preRoll = preRoll[:0]
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return nil, false
 		case <-waitTimer.C:
-			if recording && pcmBuf.Len() > 0 {
-				return pcmBuf.Bytes(), true
+			if recording {
+				if out, ok := validateRecording(); ok {
+					return out, true
+				}
 			}
 			return nil, false
 		case frame := <-pcmCh:
 			dbfs := frameRMSDbfs(frame)
-			isSpeech := dbfs >= threshDbfs
+			framesSeen++
+			startThresh, stopThresh := assistantVADThresholds(noiseFloor, sensitivity)
 			if !recording {
-				preRoll = append(preRoll, frame)
-				if len(preRoll) > 20 {
-					preRoll = preRoll[len(preRoll)-20:]
+				if dbfs < startThresh-2.0 {
+					alpha := 0.04
+					if framesSeen <= 15 {
+						alpha = 0.20
+					}
+					noiseFloor += alpha * (dbfs - noiseFloor)
+					startThresh, stopThresh = assistantVADThresholds(noiseFloor, sensitivity)
 				}
-				if isSpeech {
+				preRoll = append(preRoll, frame)
+				if len(preRoll) > 25 {
+					preRoll = preRoll[len(preRoll)-25:]
+				}
+				if dbfs >= startThresh {
 					speechRun++
 					if speechRun >= minSpeechFrames {
 						recording = true
+						recStartThresh = startThresh
 						durDeadline = time.Now().Add(maxDur)
+						voicedFrames = 0
+						voicedPowerSum = 0
 						for _, f := range preRoll {
 							pcmBuf.Write(f)
+							fd := frameRMSDbfs(f)
+							if fd >= startThresh {
+								voicedFrames++
+								voicedPowerSum += math.Pow(10.0, fd/10.0)
+							}
 						}
 						silenceRun = 0
 					}
@@ -221,13 +288,21 @@ func recordUtterancePCM(ctx context.Context, pcmCh <-chan []byte, threshDbfs flo
 			}
 
 			pcmBuf.Write(frame)
-			if isSpeech {
+			if dbfs >= startThresh {
+				voicedFrames++
+				voicedPowerSum += math.Pow(10.0, dbfs/10.0)
+			}
+			if dbfs >= stopThresh {
 				silenceRun = 0
 			} else {
 				silenceRun++
 			}
 			if silenceRun >= maxSilenceFrames || time.Now().After(durDeadline) {
-				return pcmBuf.Bytes(), true
+				if out, ok := validateRecording(); ok {
+					return out, true
+				}
+				// Transient ambient noise: silently discard and keep waiting on the same idle timer.
+				resetRecording()
 			}
 		}
 	}
@@ -256,7 +331,10 @@ func (m *assistantManager) monitorDeepSeekLocalBargeIn(turnCtx context.Context, 
 		defer close(resCh)
 		pcmCh, unsub := m.subscribePCM(false)
 		defer unsub()
-		thresh := vadThresholdDbfs(cfg.BargeInSensitivity)
+		startThresh, stopThresh := assistantVADThresholds(m.currentNoiseFloorDbfs(), cfg.BargeInSensitivity)
+		// Slightly higher threshold during TTS playback to avoid residual echo false triggers.
+		bargeStart := min(-26.0, startThresh+4.0)
+		bargeStop := stopThresh + 2.0
 
 		for turnCtx.Err() == nil {
 			// Wait for sustained speech (>= 280 ms) before soft-ducking playback.
@@ -272,7 +350,7 @@ func (m *assistantManager) monitorDeepSeekLocalBargeIn(turnCtx context.Context, 
 					if len(pre) > 20 {
 						pre = pre[len(pre)-20:]
 					}
-					if frameRMSDbfs(frame) >= thresh {
+					if frameRMSDbfs(frame) >= bargeStart {
 						speechRun++
 						if speechRun >= 18 {
 							triggered = true
@@ -297,7 +375,7 @@ func (m *assistantManager) monitorDeepSeekLocalBargeIn(turnCtx context.Context, 
 					return
 				case frame := <-pcmCh:
 					clip.Write(frame)
-					if frameRMSDbfs(frame) >= thresh {
+					if frameRMSDbfs(frame) >= bargeStop {
 						silenceRun = 0
 					} else {
 						silenceRun++
@@ -358,18 +436,27 @@ func (m *assistantManager) executeDeepSeekTurn(ctx context.Context, cfg aiAssist
 	m.setPhase("thinking")
 	m.setLiveUser(userText)
 	m.setLiveAssistant("")
+	speaker, _ := m.currentSpeaker()
 	m.appendHistory(aiChatMessage{
-		Role:     "user",
-		Provider: assistantProviderDeepSeek,
-		Model:    "deepseek-asr",
-		Text:     userText,
+		Role:         "user",
+		Provider:     assistantProviderDeepSeek,
+		Model:        "deepseek-asr",
+		Text:         userText,
+		SpeakerName:  voicePrint.SpeakerLabelForMessage(speaker),
+		SpeakerScore: speaker.Score,
 	})
 
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	defer cancelTurn()
 
 	player := newAudioPlayerFunc("pcm24k")
-	tts, err := dialDeepSeekTTS(turnCtx, cfg, player)
+	var tts streamingTTS
+	var err error
+	if deepseekUsesBailianVoice(cfg) {
+		tts, err = dialBailianTTS(turnCtx, cfg, player)
+	} else {
+		tts, err = dialDeepSeekTTS(turnCtx, cfg, player)
+	}
 	if err != nil {
 		player.Abort()
 		return bargeInResult{}, err
@@ -381,7 +468,7 @@ func (m *assistantManager) executeDeepSeekTurn(ctx context.Context, cfg aiAssist
 	hasPCM := m.tapConnected
 	m.tapMu.Unlock()
 	if cfg.BargeInEnabled && hasPCM {
-		if cfg.DeepSeek.UseBailianASR && cfg.Bailian.APIKey != "" {
+		if deepseekUsesBailianVoice(cfg) {
 			bargeCh = m.monitorStreamASRForBargeIn(turnCtx, cancelTurn, cfg, player)
 		} else {
 			bargeCh = m.monitorDeepSeekLocalBargeIn(turnCtx, cancelTurn, cfg, player)
@@ -395,7 +482,7 @@ func (m *assistantManager) executeDeepSeekTurn(ctx context.Context, cfg aiAssist
 	var latencyMs int64
 
 	endpoint := cfg.DeepSeek.BaseURL + "/chat/completions"
-	fullText, llmErr := streamOpenAIChat(turnCtx, assistantHTTPClient, endpoint, cfg.DeepSeek.APIKey, cfg.DeepSeek.Model, messages, func(delta string) error {
+	fullText, llmErr := streamOpenAIChatWithTools(turnCtx, assistantHTTPClient, endpoint, cfg.DeepSeek.APIKey, cfg.DeepSeek.Model, messages, func(delta string) error {
 		assistantText += delta
 		m.setLiveAssistant(assistantText)
 		for _, chunk := range chunker.Push(delta) {
@@ -409,6 +496,12 @@ func (m *assistantManager) executeDeepSeekTurn(ctx context.Context, cfg aiAssist
 		}
 		return nil
 	})
+	if errors.Is(llmErr, errAssistantSilentStop) {
+		player.Abort()
+		m.dropLastUserMessage()
+		m.setLiveAssistant("")
+		return bargeInResult{StopSession: true}, nil
+	}
 	if fullText != "" {
 		assistantText = fullText
 	}
@@ -420,8 +513,14 @@ func (m *assistantManager) executeDeepSeekTurn(ctx context.Context, cfg aiAssist
 			})
 			_ = tts.SendText(turnCtx, tail)
 		}
-		_ = tts.Finish(turnCtx)
+		var ttsErr error
+		if ferr := tts.Finish(turnCtx); ferr != nil {
+			ttsErr = ferr
+		}
 		_ = player.Finish(turnCtx)
+		if ttsErr != nil && turnCtx.Err() == nil {
+			log.Printf("DeepSeek/Bailian TTS finish error: %v", ttsErr)
+		}
 	} else {
 		player.Abort()
 	}
@@ -463,12 +562,17 @@ func (m *assistantManager) runDeepSeekVoiceSession(ctx context.Context, cfg aiAs
 	m.setConnected(true)
 	timeout := time.Duration(cfg.ContinuousTimeoutSec) * time.Second
 	pendingUser := ""
-	thresh := vadThresholdDbfs(cfg.BargeInSensitivity)
+	useBailianVoice := deepseekUsesBailianVoice(cfg)
 
+	idleDeadline := time.Now().Add(timeout)
 	for ctx.Err() == nil {
 		if pendingUser == "" {
-			if cfg.DeepSeek.UseBailianASR && cfg.Bailian.APIKey != "" {
-				heard, err := m.listenBailianUtterance(ctx, cfg, timeout)
+			remaining := time.Until(idleDeadline)
+			if remaining <= 0 {
+				return nil
+			}
+			if useBailianVoice {
+				heard, _, err := m.listenBailianUtterance(ctx, cfg, remaining)
 				if err != nil {
 					return err
 				}
@@ -477,15 +581,22 @@ func (m *assistantManager) runDeepSeekVoiceSession(ctx context.Context, cfg aiAs
 				}
 				pendingUser = heard
 			} else {
+				m.steerSessionBeam(-1)
+				m.waitPlaybackTail(ctx)
+				m.flushPreRoll()
 				m.setPhase("listening")
 				m.setLiveUser("")
 				m.setLiveAssistant("")
-				pcmCh, unsub := m.subscribePCM(true)
-				pcm, ok := recordUtterancePCM(ctx, pcmCh, thresh, 10, 45, timeout, 15*time.Second)
+				floor := m.currentNoiseFloorDbfs()
+				pcmCh, unsub := m.subscribePCM(false)
+				pcm, ok := recordUtterancePCM(ctx, pcmCh, floor, cfg.BargeInSensitivity, 8, 45, remaining, 15*time.Second)
 				unsub()
 				if !ok || len(pcm) == 0 {
+					log.Printf("DeepSeek voice listen ended without speech (noiseFloor=%.1f dBFS, wait=%v)", floor, remaining.Round(100*time.Millisecond))
 					return nil
 				}
+				log.Printf("DeepSeek voice captured %d bytes (%.2fs, noiseFloor=%.1f dBFS, peak=%.1f dBFS)",
+					len(pcm), float64(len(pcm))/32000.0, floor, peakFrameRMSDbfs(pcm))
 				m.setPhase("thinking")
 				heard, err := deepseekTranscribeWAV(ctx, cfg, encodePCM16WAV(pcm, 16000))
 				if err != nil {
@@ -506,6 +617,12 @@ func (m *assistantManager) runDeepSeekVoiceSession(ctx context.Context, cfg aiAs
 			return nil
 		}
 		pendingUser = barge.InterruptedText
+		liveCfg := m.configCopy()
+		if pendingUser == "" && !liveCfg.ContinuousEnabled {
+			return nil
+		}
+		timeout = time.Duration(liveCfg.ContinuousTimeoutSec) * time.Second
+		idleDeadline = time.Now().Add(timeout)
 	}
 	return nil
 }

@@ -13,10 +13,185 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
 )
+
+const (
+	lingxinPlaybackHoldMs   = 500
+	lingxinDrainTailHoldMs  = 320 // 80ms dmix + 240ms room tail
+	lingxinFinishTailHoldMs = 320
+	lingxinAbortTailHoldMs  = 160
+	lingxinBargePreRollCap  = 12 // ~192ms at 16ms/frame
+	lingxinBargeQuietClose  = 25 // ~400ms quiet closes active barge-in gate
+)
+
+// lingxinUplinkGate suppresses acoustic speaker echo on the Lingxin full-duplex
+// PCM uplink using an explicit drain-deadline timestamp (never a sticky boolean
+// that stays latched across conversational rounds when task_ended is omitted).
+type lingxinUplinkGate struct {
+	echoHoldUntilMs atomic.Int64
+
+	// Single-goroutine state (owned by uplink sender).
+	bargeOpen bool
+	loudRun   int
+	quietRun  int
+	preRoll   [][]byte
+	zeroBuf   []byte
+}
+
+func newLingxinUplinkGate() *lingxinUplinkGate {
+	return &lingxinUplinkGate{
+		preRoll: make([][]byte, 0, lingxinBargePreRollCap),
+		zeroBuf: make([]byte, pcmFrameBytes),
+	}
+}
+
+func (g *lingxinUplinkGate) extendHold(untilMs int64) {
+	for {
+		cur := g.echoHoldUntilMs.Load()
+		if cur >= untilMs {
+			return
+		}
+		if g.echoHoldUntilMs.CompareAndSwap(cur, untilMs) {
+			return
+		}
+	}
+}
+
+func (g *lingxinUplinkGate) MarkPlaybackAudio(now time.Time, playerDrainUntilMs int64) {
+	until := now.UnixMilli() + lingxinPlaybackHoldMs
+	if drainTail := playerDrainUntilMs + lingxinDrainTailHoldMs; drainTail > until {
+		until = drainTail
+	}
+	g.extendHold(until)
+}
+
+func (g *lingxinUplinkGate) MarkPlaybackFinished(now time.Time) {
+	g.echoHoldUntilMs.Store(now.UnixMilli() + lingxinFinishTailHoldMs)
+}
+
+func (g *lingxinUplinkGate) MarkPlaybackAborted(now time.Time) {
+	g.echoHoldUntilMs.Store(now.UnixMilli() + lingxinAbortTailHoldMs)
+}
+
+func (g *lingxinUplinkGate) IsEchoWindow(now time.Time) bool {
+	return now.UnixMilli() < g.echoHoldUntilMs.Load()
+}
+
+func lingxinBargeThresholds(sensitivity string, noiseFloorDbfs float64, speechSock bool) (startDbfs, stopDbfs float64, minFrames int) {
+	switch sensitivity {
+	case "high":
+		if speechSock {
+			startDbfs = -34.0
+			minFrames = 8 // ~128ms
+		} else {
+			startDbfs = -30.0
+			minFrames = 10 // ~160ms
+		}
+	case "low":
+		if speechSock {
+			startDbfs = -26.0
+			minFrames = 12 // ~192ms
+		} else {
+			startDbfs = -22.0
+			minFrames = 14 // ~224ms
+		}
+	default:
+		if speechSock {
+			startDbfs = -30.0
+			minFrames = 10 // ~160ms
+		} else {
+			startDbfs = -26.0
+			minFrames = 12 // ~192ms
+		}
+	}
+	if noiseFloorDbfs > -60.0 {
+		adaptive := noiseFloorDbfs + 26.0
+		if adaptive > startDbfs {
+			startDbfs = adaptive
+		}
+		if startDbfs > -18.0 {
+			startDbfs = -18.0
+		}
+	}
+	return startDbfs, startDbfs - 5.0, minFrames
+}
+
+func (g *lingxinUplinkGate) silenceFor(n int) []byte {
+	if n <= len(g.zeroBuf) {
+		return g.zeroBuf[:n]
+	}
+	return make([]byte, n)
+}
+
+// ProcessFrame filters one uplink PCM frame. It returns one or more frames to
+// transmit over the Lingxin WebSocket (preserving continuous PCM cadence) and a
+// duck command (+1 = duck playback, -1 = unduck playback, 0 = unchanged).
+func (g *lingxinUplinkGate) ProcessFrame(now time.Time, frame []byte, bargeInEnabled bool, sensitivity string, noiseFloorDbfs float64, speechSock bool) (frames [][]byte, duckCmd int) {
+	if !g.IsEchoWindow(now) {
+		if g.bargeOpen {
+			g.bargeOpen = false
+			duckCmd = -1
+		}
+		g.loudRun = 0
+		g.quietRun = 0
+		g.preRoll = g.preRoll[:0]
+		return [][]byte{frame}, duckCmd
+	}
+
+	if !bargeInEnabled {
+		if g.bargeOpen {
+			g.bargeOpen = false
+			duckCmd = -1
+		}
+		g.loudRun = 0
+		g.quietRun = 0
+		g.preRoll = g.preRoll[:0]
+		return [][]byte{g.silenceFor(len(frame))}, duckCmd
+	}
+
+	startThresh, stopThresh, minFrames := lingxinBargeThresholds(sensitivity, noiseFloorDbfs, speechSock)
+	dbfs := frameRMSDbfs(frame)
+
+	if g.bargeOpen {
+		if dbfs >= stopThresh {
+			g.quietRun = 0
+		} else {
+			g.quietRun++
+			if g.quietRun >= lingxinBargeQuietClose {
+				g.bargeOpen = false
+				g.loudRun = 0
+				g.quietRun = 0
+				g.preRoll = g.preRoll[:0]
+				return [][]byte{g.silenceFor(len(frame))}, -1
+			}
+		}
+		return [][]byte{frame}, 0
+	}
+
+	g.preRoll = append(g.preRoll, frame)
+	if len(g.preRoll) > lingxinBargePreRollCap {
+		g.preRoll = g.preRoll[len(g.preRoll)-lingxinBargePreRollCap:]
+	}
+	if dbfs >= startThresh {
+		g.loudRun++
+		if g.loudRun >= minFrames {
+			g.bargeOpen = true
+			g.loudRun = 0
+			g.quietRun = 0
+			out := make([][]byte, len(g.preRoll))
+			copy(out, g.preRoll)
+			g.preRoll = g.preRoll[:0]
+			return out, 1
+		}
+	} else {
+		g.loudRun = 0
+	}
+	return [][]byte{g.silenceFor(len(frame))}, 0
+}
 
 type lingxinSeqState struct {
 	SN        string `json:"sn"`
@@ -124,10 +299,13 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 		return err
 	}
 
+	m.steerSessionBeam(-1)
 	m.setConnected(true)
 	m.setPhase("listening")
 	m.setLiveUser("")
 	m.setLiveAssistant("")
+
+	gate := newLingxinUplinkGate()
 
 	var playerMu sync.Mutex
 	var player audioOutput
@@ -138,6 +316,7 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 		playerMu.Unlock()
 		if p != nil {
 			p.Abort()
+			gate.MarkPlaybackAborted(time.Now())
 		}
 	}
 	ensurePlayer := func() audioOutput {
@@ -148,6 +327,14 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 		}
 		return player
 	}
+	duckPlayer := func(duck bool) {
+		playerMu.Lock()
+		p := player
+		playerMu.Unlock()
+		if p != nil {
+			p.SetDuck(duck)
+		}
+	}
 	finishPlayer := func(fctx context.Context) {
 		playerMu.Lock()
 		p := player
@@ -155,6 +342,7 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 		playerMu.Unlock()
 		if p != nil {
 			_ = p.Finish(fctx)
+			gate.MarkPlaybackFinished(time.Now())
 		}
 	}
 
@@ -169,7 +357,7 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 		_ = ws.Close(websocket.StatusNormalClosure, "session end")
 	}()
 
-	pcmCh, unsub := m.subscribePCM(true)
+	pcmCh, unsub := m.subscribePCM(false)
 	defer unsub()
 
 	sessCtx, cancelSess := context.WithCancel(ctx)
@@ -183,19 +371,38 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 			case <-sessCtx.Done():
 				return
 			case frame := <-pcmCh:
-				batch = append(batch, frame...)
-				if len(batch) < pcmFrameBytes*2 {
-					continue
+				now := time.Now()
+				outFrames, duckCmd := gate.ProcessFrame(
+					now,
+					frame,
+					cfg.BargeInEnabled,
+					cfg.BargeInSensitivity,
+					m.currentNoiseFloorDbfs(),
+					m.isUsingSpeechSock(),
+				)
+				if !gate.IsEchoWindow(now) && m.statusPhase() == "speaking" {
+					m.setPhase("listening")
 				}
-				writeMu.Lock()
-				werr := ws.Write(sessCtx, websocket.MessageBinary, batch)
-				writeMu.Unlock()
-				batch = batch[:0]
-				if werr != nil {
-					if sessCtx.Err() == nil {
-						sendErr <- werr
+				if duckCmd > 0 {
+					duckPlayer(true)
+				} else if duckCmd < 0 {
+					duckPlayer(false)
+				}
+				for _, out := range outFrames {
+					batch = append(batch, out...)
+					if len(batch) < pcmFrameBytes*2 {
+						continue
 					}
-					return
+					writeMu.Lock()
+					werr := ws.Write(sessCtx, websocket.MessageBinary, batch)
+					writeMu.Unlock()
+					batch = batch[:0]
+					if werr != nil {
+						if sessCtx.Err() == nil {
+							sendErr <- werr
+						}
+						return
+					}
 				}
 			}
 		}
@@ -239,8 +446,11 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 		}
 		if typ == websocket.MessageBinary {
 			m.setPhase("speaking")
-			if err := ensurePlayer().Write(data); err != nil {
+			p := ensurePlayer()
+			if err := p.Write(data); err != nil {
 				abortPlayer()
+			} else {
+				gate.MarkPlaybackAudio(time.Now(), p.DrainUntilUnixMilli())
 			}
 			continue
 		}
@@ -274,11 +484,14 @@ func (m *assistantManager) runLingxinVoiceSession(ctx context.Context, cfg aiAss
 				m.setLiveUser(txt)
 				pendingAssistant = ""
 				m.setLiveAssistant("")
+				speaker, _ := m.currentSpeaker()
 				m.appendHistory(aiChatMessage{
-					Role:     "user",
-					Provider: assistantProviderLingxin,
-					Model:    cfg.Lingxin.AIAppCode,
-					Text:     txt,
+					Role:         "user",
+					Provider:     assistantProviderLingxin,
+					Model:        cfg.Lingxin.AIAppCode,
+					Text:         txt,
+					SpeakerName:  voicePrint.SpeakerLabelForMessage(speaker),
+					SpeakerScore: speaker.Score,
 				})
 			}
 		case "text_output":

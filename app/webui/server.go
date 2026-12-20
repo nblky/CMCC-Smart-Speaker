@@ -465,7 +465,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		host = h
 	}
 	local := r.Context().Value(http.LocalAddrContextKey).(net.Addr).(*net.TCPAddr)
-	if host == "" || (!local.IP.Equal(net.ParseIP(host)) && !strings.EqualFold(host, speakerLocalHost())) {
+	if host == "" || (!local.IP.Equal(net.ParseIP(host)) && !allowedSpeakerHost(host)) {
 		fail(w, 403, "use the device IP address")
 		return
 	}
@@ -541,6 +541,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		s1AssistantGetRoute(w, r)
 		return
 	}
+	if action == "voiceprint" && r.Method == "GET" && model == "CMCC-S1" {
+		if !session(r) {
+			fail(w, 401, "login required")
+			return
+		}
+		s1VoiceprintGetRoute(w, r)
+		return
+	}
 	if action == "speedtest" && r.Method == "GET" && model == "CMCC-S1" {
 		if !session(r) {
 			fail(w, 401, "login required")
@@ -562,7 +570,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			fail(w, 401, "login required")
 			return
 		}
-		reply(w, 200, cmccSoundPreferences())
+		reply(w, 200, cmccSoundPayload())
 		return
 	}
 	if strings.HasPrefix(action, "firmware-") && !supportedModel() {
@@ -687,6 +695,14 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		s1AssistantActionRoute(w, r)
 		return
 	}
+	if action == "voiceprint" {
+		s1VoiceprintActionRoute(w, r)
+		return
+	}
+	if action == "voiceprint-model" {
+		s1VoiceprintModelUploadRoute(w, r)
+		return
+	}
 	if action == "speedtest-start" {
 		s1SpeedtestStartRoute(w, r)
 		return
@@ -769,22 +785,52 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = setLogin(cfg)
-	case "voice-calibrate", "voice-orient":
+	case "voice-calibrate", "voice-orient", "voice-orient-reset", "voice-orient-covered-start", "voice-orient-covered-cancel", "voice-doa-offset", "voice-room-baseline":
 		if !sharedVoiceBoard() && model != miniModel {
 			fail(w, 404, "microphone array is unavailable")
 			return
 		}
-		if action == "voice-calibrate" {
+		switch action {
+		case "voice-calibrate":
 			err = calibrateCMCCRoom()
-		} else if in.Value != nil {
-			err = calibrateCMCCOrientation(*in.Value)
-		} else {
-			err = errors.New("missing microphone position")
+		case "voice-orient":
+			if in.Value != nil {
+				err = calibrateCMCCOrientation(*in.Value)
+			} else {
+				err = errors.New("missing microphone position")
+			}
+		case "voice-orient-reset":
+			err = resetCMCCOrientation()
+		case "voice-orient-covered-start":
+			err = startCoveredMicCalibration()
+		case "voice-orient-covered-cancel":
+			cancelCoveredMicCalibration()
+		case "voice-doa-offset":
+			if in.Value == nil {
+				err = errors.New("missing DOA offset")
+			} else {
+				err = setCMCCDOAOffset(*in.Value)
+			}
+		case "voice-room-baseline":
+			mode := in.Name
+			if mode == "" {
+				mode = "current"
+			}
+			err = setCMCCRoomBaseline(mode)
 		}
 	case "sound-settings":
 		if !sharedSoundBoard() {
 			fail(w, 404, "sound settings unavailable")
 			return
+		}
+		if in.ID == "startup_chime_id" {
+			if in.Value == nil {
+				fail(w, 400, "invalid chime id")
+				return
+			}
+			err = setCMCCStartupChime(*in.Value)
+			result = cmccSoundPayload()
+			break
 		}
 		if in.Value == nil || (*in.Value != 0 && *in.Value != 1) {
 			fail(w, 400, "invalid sound setting")
@@ -797,7 +843,13 @@ func serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = setCMCCSound(in.ID, *in.Value == 1)
-		result = cmccSoundPreferences()
+		result = cmccSoundPayload()
+	case "preview-chime":
+		if !sharedSoundBoard() || in.Value == nil {
+			fail(w, 400, "invalid chime id")
+			return
+		}
+		err = previewCMCCStartupChime(*in.Value)
 	case "reboot":
 		if migrationBusy() {
 			fail(w, 409, "Recovery operation busy")
@@ -1146,6 +1198,7 @@ func main() {
 	if model == "CMCC-S1" {
 		loadS1EQ()
 		startCMCCAudio()
+		voicePrint.load()
 		startAIAssistant()
 		loadSpeedtestHistory()
 	} else if model == "CMCC-SL1" {

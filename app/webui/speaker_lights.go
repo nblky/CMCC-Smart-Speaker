@@ -50,6 +50,7 @@ var cmccRing struct {
 	wakeSeqInit   bool
 	wakeAt        time.Time
 	wakeUntil     time.Time
+	rejectUntil   time.Time
 	display       [cmccRingLEDs][3]int
 	initialized   bool
 	resetFlashing bool
@@ -398,6 +399,13 @@ func showCMCCVolumeRing(step int) {
 	cmccRing.volumeUntil = time.Now().Add(2 * time.Second)
 }
 
+func flashCMCCRejectRing() {
+	cmccRing.Lock()
+	cmccRing.wakeUntil = time.Time{}
+	cmccRing.rejectUntil = time.Now().Add(700 * time.Millisecond)
+	cmccRing.Unlock()
+}
+
 // The SL1 panel publishes the effective master percentage for every receiver
 // and the keys. Its twelve key positions use the factory gain percentages.
 func sl1LightStep(percent int) int {
@@ -509,34 +517,67 @@ func followSpeakerLights() {
 			} else if wakeStatus.MatchSeq > cmccRing.wakeSeq {
 				cmccRing.wakeSeq = wakeStatus.MatchSeq
 				if !audio.MicMuted {
-					cmccRing.wakeAt = now
-					cmccRing.wakeUntil = now.Add(3200 * time.Millisecond)
-					cmccRing.volumeUntil = time.Time{}
-					cmccRing.direction = nil
-					cmccRing.hasProximity = false
-					rec := s1WakeDOARecord{
-						Keyword: wakeStatus.LastMatch,
-						Seq:     wakeStatus.MatchSeq,
-						At:      now.Unix(),
+					applyWakeGlow := func(at time.Time, kw string, seq uint64, l *cmccDirectionEstimate, dRecent, dValid, dVoiced int, dPeak float64) {
+						cmccRing.wakeAt = at
+						cmccRing.wakeUntil = time.Now().Add(3200 * time.Millisecond)
+						cmccRing.volumeUntil = time.Time{}
+						cmccRing.direction = nil
+						cmccRing.hasProximity = false
+						rec := s1WakeDOARecord{
+							Keyword: kw,
+							Seq:     seq,
+							At:      at.Unix(),
+						}
+						if l != nil {
+							angle := l.Angle
+							cmccRing.direction = &angle
+							cmccRing.proximity = l.Proximity
+							cmccRing.hasProximity = true
+							rec.HasAngle = true
+							rec.Angle = l.Angle
+							rec.Proximity = l.Proximity
+							rec.LevelDbfs = l.LevelDbfs
+							rec.Coherence = l.Coherence
+							rec.LitLEDs = s1CountLitLEDs(s1WakeDirectionLights(listenRGB, &angle, l.Proximity, 1.0))
+							log.Printf("S1 wake DOA: keyword=%s seq=%d angle=%.0f prox=%.2f dbfs=%.1f coh=%.2f leds=%d",
+								kw, seq, l.Angle, l.Proximity, l.LevelDbfs, l.Coherence, rec.LitLEDs)
+						} else {
+							log.Printf("S1 wake DOA: keyword=%s seq=%d awaiting direction (recent=%d valid=%d voiced=%d peak=%.1f dBFS)",
+								kw, seq, dRecent, dValid, dVoiced, dPeak)
+						}
+						cmccRing.lastWakeDOA = &rec
 					}
-					if loc != nil {
-						angle := loc.Angle
-						cmccRing.direction = &angle
-						cmccRing.proximity = loc.Proximity
-						cmccRing.hasProximity = true
-						rec.HasAngle = true
-						rec.Angle = loc.Angle
-						rec.Proximity = loc.Proximity
-						rec.LevelDbfs = loc.LevelDbfs
-						rec.Coherence = loc.Coherence
-						rec.LitLEDs = s1CountLitLEDs(s1WakeDirectionLights(listenRGB, &angle, loc.Proximity, 1.0))
-						log.Printf("S1 wake DOA: keyword=%s seq=%d angle=%.0f prox=%.2f dbfs=%.1f coh=%.2f leds=%d",
-							wakeStatus.LastMatch, wakeStatus.MatchSeq, loc.Angle, loc.Proximity, loc.LevelDbfs, loc.Coherence, rec.LitLEDs)
+					if model == "CMCC-S1" && voicePrint.isCapturing() {
+						// Suppress normal wake glow while enrolling or testing voiceprint.
+					} else if model == "CMCC-S1" && voicePrint.hasActivePolicy() {
+						seq := wakeStatus.MatchSeq
+						kw := wakeStatus.LastMatch
+						var locCopy *cmccDirectionEstimate
+						if loc != nil {
+							c := *loc
+							locCopy = &c
+						}
+						atCopy := now
+						rCopy, vCopy, voCopy, pCopy := dbgRecent, dbgValid, dbgVoiced, dbgPeakDbfs
+						go func() {
+							verdict := voicePrint.VerifyWakeOnce(seq, 2, "wake-gate")
+							if !verdict.Allowed {
+								log.Printf("S1 wake blocked by voiceprint: keyword=%s seq=%d score=%.3f ms=%d reason=%s",
+									kw, seq, verdict.Score, verdict.LatencyMs, verdict.Reason)
+								voicePrint.TriggerRejectFeedbackForSeq(seq)
+								return
+							}
+							log.Printf("S1 wake allowed by voiceprint: keyword=%s seq=%d member=%q matched=%v score=%.3f ms=%d",
+								kw, seq, verdict.MemberName, verdict.Matched, verdict.Score, verdict.LatencyMs)
+							cmccRing.Lock()
+							if cmccRing.wakeSeq == seq {
+								applyWakeGlow(atCopy, kw, seq, locCopy, rCopy, vCopy, voCopy, pCopy)
+							}
+							cmccRing.Unlock()
+						}()
 					} else {
-						log.Printf("S1 wake DOA: keyword=%s seq=%d awaiting direction (recent=%d valid=%d voiced=%d peak=%.1f dBFS)",
-							wakeStatus.LastMatch, wakeStatus.MatchSeq, dbgRecent, dbgValid, dbgVoiced, dbgPeakDbfs)
+						applyWakeGlow(now, wakeStatus.LastMatch, wakeStatus.MatchSeq, loc, dbgRecent, dbgValid, dbgVoiced, dbgPeakDbfs)
 					}
-					cmccRing.lastWakeDOA = &rec
 				}
 			}
 		}
@@ -613,6 +654,10 @@ func followSpeakerLights() {
 			} else if prefs.Standby && !playing {
 				lights = cmccVoiceLights(prefs.Idle, nil)
 			}
+		case now.Before(cmccRing.rejectUntil):
+			rem := cmccRing.rejectUntil.Sub(now)
+			pulse := math.Abs(math.Sin(float64(rem) / float64(175*time.Millisecond) * math.Pi))
+			lights = cmccVoiceLights([3]int{int(math.Round(96 * pulse)), 0, 0}, nil)
 		case phase != "":
 			if !singleZoneSpeakerLights() && cmccRing.direction != nil {
 				prox := 0.5

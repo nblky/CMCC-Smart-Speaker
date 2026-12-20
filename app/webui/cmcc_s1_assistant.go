@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -30,6 +31,7 @@ const (
 	assistantProviderBailian  = "bailian"
 	assistantProviderDeepSeek = "deepseek"
 	assistantProviderLingxin  = "lingxin"
+	assistantProviderCustom   = "custom"
 
 	assistantConfigFileName  = "ai-assistant.json"
 	assistantHistoryFileName = "ai-assistant-history.json"
@@ -41,9 +43,10 @@ const (
 )
 
 var (
-	assistantFlagFile = "/run/cmcc-ai-assistant.active"
-	pcmTapSockPath    = "/run/cmcc-sherpa-wake/pcm.sock"
-	assistantPlayDev  = "cmcc_speaker"
+	assistantFlagFile       = "/run/cmcc-ai-assistant.active"
+	pcmTapSockPath          = "/run/cmcc-sherpa-wake/pcm.sock"
+	assistantSpeechSockPath = "/run/cmcc-ha-data/speech.sock"
+	assistantPlayDev        = "cmcc_speaker"
 
 	newAudioPlayerFunc = func(format string) audioOutput {
 		return newSpeakerAudioPlayer(format, assistantPlayDev)
@@ -84,56 +87,65 @@ type lingxinConfig struct {
 type aiAssistantConfig struct {
 	Provider             string         `json:"provider"`
 	SystemPrompt         string         `json:"systemPrompt"`
+	ContinuousEnabled    bool           `json:"continuousEnabled"`
 	ContinuousTimeoutSec int            `json:"continuousTimeoutSec"`
 	MaxHistoryTurns      int            `json:"maxHistoryTurns"`
 	BargeInEnabled       bool           `json:"bargeInEnabled"`
 	BargeInSensitivity   string         `json:"bargeInSensitivity"`
 	BackchannelWords     string         `json:"backchannelWords"`
-	Bailian              bailianConfig  `json:"bailian"`
-	DeepSeek             deepseekConfig `json:"deepseek"`
-	Lingxin              lingxinConfig  `json:"lingxin"`
+	Bailian              bailianConfig         `json:"bailian"`
+	DeepSeek             deepseekConfig        `json:"deepseek"`
+	Lingxin              lingxinConfig         `json:"lingxin"`
+	Custom               customAssistantConfig `json:"custom"`
 }
 
 type aiChatMessage struct {
-	ID          string `json:"id"`
-	Role        string `json:"role"`
-	Provider    string `json:"provider"`
-	Model       string `json:"model,omitempty"`
-	Text        string `json:"text"`
-	Interrupted bool   `json:"interrupted,omitempty"`
-	Timestamp   int64  `json:"timestamp"`
-	LatencyMs   int64  `json:"latencyMs,omitempty"`
+	ID           string  `json:"id"`
+	Role         string  `json:"role"`
+	Provider     string  `json:"provider"`
+	Model        string  `json:"model,omitempty"`
+	Text         string  `json:"text"`
+	SpeakerName  string  `json:"speakerName,omitempty"`
+	SpeakerScore float64 `json:"speakerScore,omitempty"`
+	Interrupted  bool    `json:"interrupted,omitempty"`
+	Timestamp    int64   `json:"timestamp"`
+	LatencyMs    int64   `json:"latencyMs,omitempty"`
 }
 
 type aiAssistantStatus struct {
-	Enabled           bool    `json:"enabled"`
-	Provider          string  `json:"provider"`
-	Phase             string  `json:"phase"`
-	Connected         bool    `json:"connected"`
-	ActiveSessionID   string  `json:"activeSessionId,omitempty"`
-	CurrentTurn       int     `json:"currentTurn"`
-	BargeInCount      int     `json:"bargeInCount"`
-	LastWakeWord      string  `json:"lastWakeWord,omitempty"`
-	LastWakeAt        int64   `json:"lastWakeAt,omitempty"`
-	LiveUserText      string  `json:"liveUserText,omitempty"`
-	LiveAssistantText string  `json:"liveAssistantText,omitempty"`
-	LastError         string  `json:"lastError,omitempty"`
-	LastErrorAt       int64   `json:"lastErrorAt,omitempty"`
-	PCMConnected      bool    `json:"pcmConnected"`
-	VADSpeaking       bool    `json:"vadSpeaking"`
-	VADDbfs           float64 `json:"vadDbfs"`
-	LingxinSessionSeq int64   `json:"lingxinSessionSeq,omitempty"`
-	LingxinRoundSeq   int64   `json:"lingxinRoundSeq,omitempty"`
+	Enabled             bool    `json:"enabled"`
+	Provider            string  `json:"provider"`
+	Phase               string  `json:"phase"`
+	Connected           bool    `json:"connected"`
+	ActiveSessionID     string  `json:"activeSessionId,omitempty"`
+	CurrentTurn         int     `json:"currentTurn"`
+	BargeInCount        int     `json:"bargeInCount"`
+	LastWakeWord        string  `json:"lastWakeWord,omitempty"`
+	LastWakeAt          int64   `json:"lastWakeAt,omitempty"`
+	CurrentSpeaker      string  `json:"currentSpeaker,omitempty"`
+	CurrentSpeakerScore float64 `json:"currentSpeakerScore,omitempty"`
+	LiveUserText        string  `json:"liveUserText,omitempty"`
+	LiveAssistantText   string  `json:"liveAssistantText,omitempty"`
+	LastError           string  `json:"lastError,omitempty"`
+	LastErrorAt         int64   `json:"lastErrorAt,omitempty"`
+	PCMConnected        bool    `json:"pcmConnected"`
+	VADSpeaking         bool    `json:"vadSpeaking"`
+	VADDbfs             float64 `json:"vadDbfs"`
+	LingxinSessionSeq   int64   `json:"lingxinSessionSeq,omitempty"`
+	LingxinRoundSeq     int64   `json:"lingxinRoundSeq,omitempty"`
 }
 
 type chatMsg struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string         `json:"role"`
+	Content    string         `json:"content"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+	ToolCalls  []chatToolCall `json:"tool_calls,omitempty"`
 }
 
 type audioOutput interface {
 	Write(chunk []byte) error
 	SetDuck(duck bool)
+	DrainUntilUnixMilli() int64
 	Finish(ctx context.Context) error
 	Abort()
 }
@@ -145,19 +157,26 @@ type assistantManager struct {
 	status      aiAssistantStatus
 	lingxinSess int64
 	lingxinRnd  int64
+	sessionBeam int
 
-	tapMu        sync.Mutex
-	tapConnected bool
-	vadSpeaking  bool
-	vadDbfs      float64
-	speechFrames int
-	preRoll      [][]byte
-	tapSub       chan []byte
+	tapMu           sync.Mutex
+	tapConnected    bool
+	usingSpeechSock bool
+	vadSpeaking     bool
+	vadDbfs         float64
+	vadNoiseFloor   float64
+	speechFrames    int
+	preRoll         [][]byte
+	tapSub          chan []byte
 
-	runMu       sync.Mutex
-	sessionCtx  context.Context
-	sessionStop context.CancelFunc
-	sessionDone chan struct{}
+	playbackUntilMs atomic.Int64
+
+	runMu            sync.Mutex
+	sessionCtx       context.Context
+	sessionStop      context.CancelFunc
+	sessionDone      chan struct{}
+	sessionSpeaker   voiceprintVerdict
+	sessionBypassSV  bool
 
 	lingxinConnMu sync.Mutex
 	started       atomic.Bool
@@ -169,7 +188,9 @@ var aiAssistant = newAssistantManager()
 
 func newAssistantManager() *assistantManager {
 	m := &assistantManager{
-		cfg: defaultAIAssistantConfig(),
+		cfg:           defaultAIAssistantConfig(),
+		vadNoiseFloor: -68.0,
+		sessionBeam:   -1,
 		status: aiAssistantStatus{
 			Provider: assistantProviderHA,
 			Phase:    "idle",
@@ -178,10 +199,90 @@ func newAssistantManager() *assistantManager {
 	return m
 }
 
+func (m *assistantManager) extendPlaybackUntil(untilMs int64) {
+	for {
+		cur := m.playbackUntilMs.Load()
+		if cur >= untilMs {
+			return
+		}
+		if m.playbackUntilMs.CompareAndSwap(cur, untilMs) {
+			return
+		}
+	}
+}
+
+func (m *assistantManager) markPlaybackTail(tail time.Duration) {
+	m.playbackUntilMs.Store(time.Now().Add(tail).UnixMilli())
+	m.flushPreRoll()
+}
+
+func (m *assistantManager) isPlaybackWindow(now time.Time) bool {
+	return now.UnixMilli() < m.playbackUntilMs.Load()
+}
+
+func (m *assistantManager) waitPlaybackTail(ctx context.Context) {
+	for {
+		remMs := m.playbackUntilMs.Load() - time.Now().UnixMilli()
+		if remMs <= 0 {
+			return
+		}
+		if remMs > 400 {
+			remMs = 400
+		}
+		timer := time.NewTimer(time.Duration(remMs) * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
+func (m *assistantManager) flushPreRoll() {
+	m.tapMu.Lock()
+	m.preRoll = m.preRoll[:0]
+	m.speechFrames = 0
+	m.vadSpeaking = false
+	m.tapMu.Unlock()
+}
+
+func (m *assistantManager) isUsingSpeechSock() bool {
+	m.tapMu.Lock()
+	v := m.usingSpeechSock
+	m.tapMu.Unlock()
+	return v
+}
+
+func (m *assistantManager) statusPhase() string {
+	m.mu.Lock()
+	p := m.status.Phase
+	m.mu.Unlock()
+	return p
+}
+
+func (m *assistantManager) steerSessionBeam(preferred int) {
+	beam := preferred
+	if beam < 0 || beam > 3 {
+		beam = currentWakeSpeechBeam(time.Now())
+	}
+	m.mu.Lock()
+	if beam >= 0 && beam <= 3 {
+		m.sessionBeam = beam
+	} else {
+		beam = m.sessionBeam
+	}
+	m.mu.Unlock()
+	if beam >= 0 && beam <= 3 {
+		setLVASpeechBeam(beam)
+	}
+}
+
 func defaultAIAssistantConfig() aiAssistantConfig {
 	return aiAssistantConfig{
 		Provider:             assistantProviderHA,
 		SystemPrompt:         "你是一个智能音箱语音助手，请用简洁、自然、口语化的中文回答，不要使用 Markdown 符号、列表编号或表情符号。",
+		ContinuousEnabled:    true,
 		ContinuousTimeoutSec: 15,
 		MaxHistoryTurns:      12,
 		BargeInEnabled:       true,
@@ -206,6 +307,7 @@ func defaultAIAssistantConfig() aiAssistantConfig {
 			AudioFormat:   "auto",
 			FlowControlKB: 0,
 		},
+		Custom: defaultCustomAssistantConfig(),
 	}
 }
 
@@ -214,7 +316,7 @@ func normalizeAssistantConfig(in aiAssistantConfig) (aiAssistantConfig, error) {
 	switch strings.TrimSpace(in.Provider) {
 	case "", assistantProviderHA:
 		in.Provider = assistantProviderHA
-	case assistantProviderBailian, assistantProviderDeepSeek, assistantProviderLingxin:
+	case assistantProviderBailian, assistantProviderDeepSeek, assistantProviderLingxin, assistantProviderCustom:
 	default:
 		return in, errors.New("unsupported voice assistant provider")
 	}
@@ -295,6 +397,55 @@ func normalizeAssistantConfig(in aiAssistantConfig) (aiAssistantConfig, error) {
 	default:
 		in.Lingxin.FlowControlKB = 0
 	}
+
+	in.Custom.ASRBaseURL = strings.TrimRight(strings.TrimSpace(in.Custom.ASRBaseURL), "/")
+	if in.Custom.ASRBaseURL == "" {
+		in.Custom.ASRBaseURL = def.Custom.ASRBaseURL
+	}
+	in.Custom.ASRAPIKey = strings.TrimSpace(in.Custom.ASRAPIKey)
+	in.Custom.ASRModel = strings.TrimSpace(in.Custom.ASRModel)
+	if in.Custom.ASRModel == "" {
+		in.Custom.ASRModel = def.Custom.ASRModel
+	}
+	in.Custom.ASRLanguage = strings.TrimSpace(in.Custom.ASRLanguage)
+
+	in.Custom.LLMBaseURL = strings.TrimRight(strings.TrimSpace(in.Custom.LLMBaseURL), "/")
+	if in.Custom.LLMBaseURL == "" {
+		in.Custom.LLMBaseURL = def.Custom.LLMBaseURL
+	}
+	in.Custom.LLMAPIKey = strings.TrimSpace(in.Custom.LLMAPIKey)
+	in.Custom.LLMModel = strings.TrimSpace(in.Custom.LLMModel)
+	if in.Custom.LLMModel == "" {
+		in.Custom.LLMModel = def.Custom.LLMModel
+	}
+
+	in.Custom.TTSBaseURL = strings.TrimRight(strings.TrimSpace(in.Custom.TTSBaseURL), "/")
+	if in.Custom.TTSBaseURL == "" {
+		in.Custom.TTSBaseURL = def.Custom.TTSBaseURL
+	}
+	in.Custom.TTSAPIKey = strings.TrimSpace(in.Custom.TTSAPIKey)
+	in.Custom.TTSModel = strings.TrimSpace(in.Custom.TTSModel)
+	if in.Custom.TTSModel == "" {
+		in.Custom.TTSModel = def.Custom.TTSModel
+	}
+	in.Custom.TTSVoice = strings.TrimSpace(in.Custom.TTSVoice)
+	if in.Custom.TTSVoice == "" {
+		in.Custom.TTSVoice = def.Custom.TTSVoice
+	}
+	switch strings.ToLower(strings.TrimSpace(in.Custom.TTSFormat)) {
+	case "pcm", "mp3", "wav":
+		in.Custom.TTSFormat = strings.ToLower(strings.TrimSpace(in.Custom.TTSFormat))
+	default:
+		in.Custom.TTSFormat = def.Custom.TTSFormat
+	}
+	switch in.Custom.TTSSampleRate {
+	case 16000, 22050, 24000, 32000, 44100, 48000:
+	default:
+		in.Custom.TTSSampleRate = def.Custom.TTSSampleRate
+	}
+	if in.Custom.TTSSpeed < 0.5 || in.Custom.TTSSpeed > 2.0 {
+		in.Custom.TTSSpeed = def.Custom.TTSSpeed
+	}
 	return in, nil
 }
 
@@ -313,7 +464,16 @@ func (m *assistantManager) loadFromDisk() {
 	def := defaultAIAssistantConfig()
 	if b, err := os.ReadFile(filepath.Join(configDir, assistantConfigFileName)); err == nil {
 		var saved aiAssistantConfig
-		if json.Unmarshal(b, &saved) == nil {
+		wrapped := struct {
+			*aiAssistantConfig
+			ContinuousEnabled *bool `json:"continuousEnabled"`
+		}{aiAssistantConfig: &saved}
+		if json.Unmarshal(b, &wrapped) == nil {
+			if wrapped.ContinuousEnabled == nil {
+				saved.ContinuousEnabled = true
+			} else {
+				saved.ContinuousEnabled = *wrapped.ContinuousEnabled
+			}
 			if norm, err := normalizeAssistantConfig(saved); err == nil {
 				def = norm
 			}
@@ -463,6 +623,26 @@ func (m *assistantManager) appendHistory(msg aiChatMessage) {
 	}
 }
 
+// dropLastUserMessage removes trailing unanswered user message(s) (e.g., "闭嘴" / "退下")
+// after a silent end_conversation tool call so future turns are never poisoned by them.
+func (m *assistantManager) dropLastUserMessage() {
+	m.mu.Lock()
+	changed := false
+	for len(m.history) > 0 && m.history[len(m.history)-1].Role == "user" {
+		m.history = m.history[:len(m.history)-1]
+		changed = true
+	}
+	if !changed {
+		m.mu.Unlock()
+		return
+	}
+	snap := append([]aiChatMessage(nil), m.history...)
+	m.mu.Unlock()
+	if b, err := json.MarshalIndent(snap, "", "  "); err == nil {
+		_ = saveSetting(assistantHistoryFileName, append(b, '\n'))
+	}
+}
+
 func (m *assistantManager) clearHistory() error {
 	m.mu.Lock()
 	m.history = nil
@@ -472,9 +652,80 @@ func (m *assistantManager) clearHistory() error {
 	return saveSetting(assistantHistoryFileName, []byte("[]\n"))
 }
 
+func (m *assistantManager) setCurrentSpeaker(v voiceprintVerdict) {
+	label := voicePrint.SpeakerLabelForMessage(v)
+	m.mu.Lock()
+	m.sessionSpeaker = v
+	m.status.CurrentSpeaker = label
+	if v.Active {
+		m.status.CurrentSpeakerScore = v.Score
+	} else {
+		m.status.CurrentSpeakerScore = 0
+	}
+	m.mu.Unlock()
+}
+
+func (m *assistantManager) currentSpeaker() (voiceprintVerdict, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.sessionSpeaker, m.sessionBypassSV
+}
+
+// peakFrameRMSDbfs returns the maximum 16 ms frame RMS level in dBFS across pcm.
+func peakFrameRMSDbfs(pcm []byte) float64 {
+	best := -96.0
+	for off := 0; off+pcmFrameBytes <= len(pcm); off += pcmFrameBytes {
+		if d := frameRMSDbfs(pcm[off : off+pcmFrameBytes]); d > best {
+			best = d
+		}
+	}
+	return best
+}
+
+func (m *assistantManager) verifyTurnPCM(pcm []byte, firstTurn bool) (voiceprintVerdict, bool) {
+	cur, bypass := m.currentSpeaker()
+	if bypass || !voicePrint.hasActivePolicy() {
+		return cur, true
+	}
+	checkPCM := pcm
+	if firstTurn && cur.GreyZone {
+		if _, wakePCM, err := svLastWakePCM(); err == nil && len(wakePCM) > 0 {
+			combined := make([]byte, 0, len(wakePCM)+len(pcm))
+			combined = append(combined, wakePCM...)
+			combined = append(combined, pcm...)
+			checkPCM = combined
+		}
+	}
+	if len(checkPCM) < 6400 {
+		return cur, cur.Allowed || !cur.Active
+	}
+	v := voicePrint.VerifyPCM(checkPCM, 2, "assistant-turn")
+	if !v.Allowed {
+		peak := peakFrameRMSDbfs(pcm)
+		if !firstTurn && peak < -43.0 {
+			log.Printf("AI assistant follow-up ambient noise ignored (score=%.3f, peak=%.1f dBFS)", v.Score, peak)
+			return v, false
+		}
+		log.Printf("AI assistant turn rejected by voiceprint: %s (score=%.3f, peak=%.1f dBFS)", v.Reason, v.Score, peak)
+		voicePrint.TriggerRejectFeedbackWait()
+		return v, false
+	}
+	m.setCurrentSpeaker(v)
+	return v, true
+}
+
 func (m *assistantManager) buildChatMessages(systemPrompt string, maxTurns int, userText string) []chatMsg {
+	speaker, _ := m.currentSpeaker()
+	sys := voicePrint.FormatSystemPrompt(systemPrompt, speaker)
+	if clockCtx := formatAssistantClockContext(time.Now()); clockCtx != "" {
+		if strings.TrimSpace(sys) != "" {
+			sys = strings.TrimSpace(sys) + "\n\n" + clockCtx
+		} else {
+			sys = clockCtx
+		}
+	}
 	msgs := []chatMsg{}
-	if sp := strings.TrimSpace(systemPrompt); sp != "" {
+	if sp := strings.TrimSpace(sys); sp != "" {
 		msgs = append(msgs, chatMsg{Role: "system", Content: sp})
 	}
 	m.mu.Lock()
@@ -484,13 +735,22 @@ func (m *assistantManager) buildChatMessages(systemPrompt string, maxTurns int, 
 	if limit > 0 && len(hist) > limit {
 		hist = hist[len(hist)-limit:]
 	}
+	inject := voicePrint.configSnapshot().InjectSpeakerContext
 	for _, h := range hist {
 		if h.Role == "user" || h.Role == "assistant" {
-			msgs = append(msgs, chatMsg{Role: h.Role, Content: h.Text})
+			content := h.Text
+			if h.Role == "user" && inject && h.SpeakerName != "" {
+				content = fmt.Sprintf("[当前说话人: %s] %s", h.SpeakerName, h.Text)
+			}
+			msgs = append(msgs, chatMsg{Role: h.Role, Content: content})
 		}
 	}
 	if strings.TrimSpace(userText) != "" {
-		msgs = append(msgs, chatMsg{Role: "user", Content: userText})
+		content := userText
+		if label := voicePrint.SpeakerLabelForMessage(speaker); label != "" {
+			content = fmt.Sprintf("[当前说话人: %s] %s", label, userText)
+		}
+		msgs = append(msgs, chatMsg{Role: "user", Content: content})
 	}
 	return msgs
 }
@@ -517,6 +777,7 @@ func (m *assistantManager) maskedPayload() map[string]any {
 	cfgView := map[string]any{
 		"provider":             cfg.Provider,
 		"systemPrompt":         cfg.SystemPrompt,
+		"continuousEnabled":    cfg.ContinuousEnabled,
 		"continuousTimeoutSec": cfg.ContinuousTimeoutSec,
 		"maxHistoryTurns":      cfg.MaxHistoryTurns,
 		"bargeInEnabled":       cfg.BargeInEnabled,
@@ -552,6 +813,25 @@ func (m *assistantManager) maskedPayload() map[string]any {
 			"audioFormat":   cfg.Lingxin.AudioFormat,
 			"flowControlKb": cfg.Lingxin.FlowControlKB,
 		},
+		"custom": map[string]any{
+			"asrBaseUrl":    cfg.Custom.ASRBaseURL,
+			"asrApiKeySet":  cfg.Custom.ASRAPIKey != "",
+			"asrApiKeyMask": maskSecret(cfg.Custom.ASRAPIKey),
+			"asrModel":      cfg.Custom.ASRModel,
+			"asrLanguage":   cfg.Custom.ASRLanguage,
+			"llmBaseUrl":    cfg.Custom.LLMBaseURL,
+			"llmApiKeySet":  cfg.Custom.LLMAPIKey != "",
+			"llmApiKeyMask": maskSecret(cfg.Custom.LLMAPIKey),
+			"llmModel":      cfg.Custom.LLMModel,
+			"ttsBaseUrl":    cfg.Custom.TTSBaseURL,
+			"ttsApiKeySet":  cfg.Custom.TTSAPIKey != "",
+			"ttsApiKeyMask": maskSecret(cfg.Custom.TTSAPIKey),
+			"ttsModel":      cfg.Custom.TTSModel,
+			"ttsVoice":      cfg.Custom.TTSVoice,
+			"ttsFormat":     cfg.Custom.TTSFormat,
+			"ttsSampleRate": cfg.Custom.TTSSampleRate,
+			"ttsSpeed":      cfg.Custom.TTSSpeed,
+		},
 	}
 	return map[string]any{
 		"config":  cfgView,
@@ -563,6 +843,7 @@ func (m *assistantManager) maskedPayload() map[string]any {
 type assistantConfigPatch struct {
 	Provider             *string `json:"provider"`
 	SystemPrompt         *string `json:"systemPrompt"`
+	ContinuousEnabled    *bool   `json:"continuousEnabled"`
 	ContinuousTimeoutSec *int    `json:"continuousTimeoutSec"`
 	MaxHistoryTurns      *int    `json:"maxHistoryTurns"`
 	BargeInEnabled       *bool   `json:"bargeInEnabled"`
@@ -598,6 +879,25 @@ type assistantConfigPatch struct {
 		AudioFormat   *string `json:"audioFormat"`
 		FlowControlKB *int    `json:"flowControlKb"`
 	} `json:"lingxin"`
+	Custom *struct {
+		ASRBaseURL     *string  `json:"asrBaseUrl"`
+		ASRAPIKey      *string  `json:"asrApiKey"`
+		ClearASRAPIKey bool     `json:"clearAsrApiKey"`
+		ASRModel       *string  `json:"asrModel"`
+		ASRLanguage    *string  `json:"asrLanguage"`
+		LLMBaseURL     *string  `json:"llmBaseUrl"`
+		LLMAPIKey      *string  `json:"llmApiKey"`
+		ClearLLMAPIKey bool     `json:"clearLlmApiKey"`
+		LLMModel       *string  `json:"llmModel"`
+		TTSBaseURL     *string  `json:"ttsBaseUrl"`
+		TTSAPIKey      *string  `json:"ttsApiKey"`
+		ClearTTSAPIKey bool     `json:"clearTtsApiKey"`
+		TTSModel       *string  `json:"ttsModel"`
+		TTSVoice       *string  `json:"ttsVoice"`
+		TTSFormat      *string  `json:"ttsFormat"`
+		TTSSampleRate  *int     `json:"ttsSampleRate"`
+		TTSSpeed       *float64 `json:"ttsSpeed"`
+	} `json:"custom"`
 }
 
 func (m *assistantManager) updateConfig(patch assistantConfigPatch) (map[string]any, error) {
@@ -610,6 +910,9 @@ func (m *assistantManager) updateConfig(patch assistantConfigPatch) (map[string]
 	}
 	if patch.SystemPrompt != nil {
 		next.SystemPrompt = *patch.SystemPrompt
+	}
+	if patch.ContinuousEnabled != nil {
+		next.ContinuousEnabled = *patch.ContinuousEnabled
 	}
 	if patch.ContinuousTimeoutSec != nil {
 		next.ContinuousTimeoutSec = *patch.ContinuousTimeoutSec
@@ -701,6 +1004,56 @@ func (m *assistantManager) updateConfig(patch assistantConfigPatch) (map[string]
 			next.Lingxin.FlowControlKB = *p.FlowControlKB
 		}
 	}
+	if p := patch.Custom; p != nil {
+		if p.ASRBaseURL != nil {
+			next.Custom.ASRBaseURL = *p.ASRBaseURL
+		}
+		if p.ClearASRAPIKey {
+			next.Custom.ASRAPIKey = ""
+		} else if p.ASRAPIKey != nil && strings.TrimSpace(*p.ASRAPIKey) != "" {
+			next.Custom.ASRAPIKey = *p.ASRAPIKey
+		}
+		if p.ASRModel != nil {
+			next.Custom.ASRModel = *p.ASRModel
+		}
+		if p.ASRLanguage != nil {
+			next.Custom.ASRLanguage = *p.ASRLanguage
+		}
+		if p.LLMBaseURL != nil {
+			next.Custom.LLMBaseURL = *p.LLMBaseURL
+		}
+		if p.ClearLLMAPIKey {
+			next.Custom.LLMAPIKey = ""
+		} else if p.LLMAPIKey != nil && strings.TrimSpace(*p.LLMAPIKey) != "" {
+			next.Custom.LLMAPIKey = *p.LLMAPIKey
+		}
+		if p.LLMModel != nil {
+			next.Custom.LLMModel = *p.LLMModel
+		}
+		if p.TTSBaseURL != nil {
+			next.Custom.TTSBaseURL = *p.TTSBaseURL
+		}
+		if p.ClearTTSAPIKey {
+			next.Custom.TTSAPIKey = ""
+		} else if p.TTSAPIKey != nil && strings.TrimSpace(*p.TTSAPIKey) != "" {
+			next.Custom.TTSAPIKey = *p.TTSAPIKey
+		}
+		if p.TTSModel != nil {
+			next.Custom.TTSModel = *p.TTSModel
+		}
+		if p.TTSVoice != nil {
+			next.Custom.TTSVoice = *p.TTSVoice
+		}
+		if p.TTSFormat != nil {
+			next.Custom.TTSFormat = *p.TTSFormat
+		}
+		if p.TTSSampleRate != nil {
+			next.Custom.TTSSampleRate = *p.TTSSampleRate
+		}
+		if p.TTSSpeed != nil {
+			next.Custom.TTSSpeed = *p.TTSSpeed
+		}
+	}
 
 	norm, err := normalizeAssistantConfig(next)
 	if err != nil {
@@ -727,45 +1080,124 @@ func (m *assistantManager) updateConfig(patch assistantConfigPatch) (map[string]
 	return m.maskedPayload(), nil
 }
 
+// setContinuousSettings updates continuous-conversation mode and wait timeout
+// live without aborting an in-flight voice turn (safe to call from tool calls).
+func (m *assistantManager) setContinuousSettings(enabled *bool, timeoutSec *int) (aiAssistantConfig, error) {
+	m.mu.Lock()
+	next := m.cfg
+	m.mu.Unlock()
+
+	if enabled != nil {
+		next.ContinuousEnabled = *enabled
+	}
+	if timeoutSec != nil {
+		next.ContinuousTimeoutSec = *timeoutSec
+	}
+	norm, err := normalizeAssistantConfig(next)
+	if err != nil {
+		return next, err
+	}
+	raw, err := json.MarshalIndent(norm, "", "  ")
+	if err != nil {
+		return norm, err
+	}
+	if err := saveSetting(assistantConfigFileName, append(raw, '\n')); err != nil {
+		return norm, err
+	}
+	m.mu.Lock()
+	m.cfg = norm
+	m.mu.Unlock()
+	return norm, nil
+}
+
 func (m *assistantManager) pcmTapLoop() {
 	frame := make([]byte, pcmFrameBytes)
+	lastPath := ""
 	for {
-		conn, err := net.DialTimeout("unix", pcmTapSockPath, time.Second)
-		if err != nil {
+		var conn net.Conn
+		var err error
+		connectedPath := ""
+		if c, e := net.DialTimeout("unix", assistantSpeechSockPath, 500*time.Millisecond); e == nil {
+			conn, connectedPath = c, assistantSpeechSockPath
+		} else if c, e2 := net.DialTimeout("unix", pcmTapSockPath, 500*time.Millisecond); e2 == nil {
+			conn, connectedPath = c, pcmTapSockPath
+		} else {
+			err = e
+		}
+		if err != nil || conn == nil {
 			m.tapMu.Lock()
 			m.tapConnected = false
+			m.usingSpeechSock = false
 			m.vadSpeaking = false
 			m.tapMu.Unlock()
 			time.Sleep(500 * time.Millisecond)
 			continue
 		}
+		isSpeech := connectedPath == assistantSpeechSockPath
+		if connectedPath != lastPath {
+			log.Printf("AI assistant PCM tap connected: %s (aec3=%v)", connectedPath, isSpeech)
+			lastPath = connectedPath
+		}
 		m.tapMu.Lock()
 		m.tapConnected = true
+		m.usingSpeechSock = isSpeech
 		m.tapMu.Unlock()
+		frames := 0
 		for {
 			if _, err := io.ReadFull(conn, frame); err != nil {
 				break
 			}
 			m.ingestPCMFrame(frame)
+			frames++
+			if !isSpeech && frames%300 == 0 {
+				if _, statErr := os.Stat(assistantSpeechSockPath); statErr == nil {
+					break
+				}
+			}
 		}
 		conn.Close()
 		m.tapMu.Lock()
 		m.tapConnected = false
+		m.usingSpeechSock = false
 		m.vadSpeaking = false
 		m.tapMu.Unlock()
 		time.Sleep(300 * time.Millisecond)
 	}
 }
 
-func vadThresholdDbfs(sensitivity string) float64 {
+func assistantVADThresholds(noiseFloorDbfs float64, sensitivity string) (startDbfs, stopDbfs float64) {
+	if noiseFloorDbfs < -85.0 {
+		noiseFloorDbfs = -85.0
+	}
+	if noiseFloorDbfs > -42.0 {
+		noiseFloorDbfs = -42.0
+	}
+	margin := 11.0
 	switch sensitivity {
 	case "high":
-		return -38.0
+		margin = 8.0
 	case "low":
-		return -26.0
-	default:
-		return -32.0
+		margin = 15.0
 	}
+	startDbfs = noiseFloorDbfs + margin
+	if startDbfs < -56.0 {
+		startDbfs = -56.0
+	}
+	if startDbfs > -32.0 {
+		startDbfs = -32.0
+	}
+	stopDbfs = startDbfs - 3.0
+	return startDbfs, stopDbfs
+}
+
+func (m *assistantManager) currentNoiseFloorDbfs() float64 {
+	m.tapMu.Lock()
+	floor := m.vadNoiseFloor
+	m.tapMu.Unlock()
+	if floor == 0 {
+		return -68.0
+	}
+	return floor
 }
 
 func frameRMSDbfs(pcm []byte) float64 {
@@ -793,11 +1225,24 @@ func (m *assistantManager) ingestPCMFrame(frame []byte) {
 	m.mu.Lock()
 	sens := m.cfg.BargeInSensitivity
 	m.mu.Unlock()
-	thresh := vadThresholdDbfs(sens)
+
+	inPlayback := m.isPlaybackWindow(time.Now())
 
 	m.tapMu.Lock()
+	if m.vadNoiseFloor == 0 {
+		m.vadNoiseFloor = -68.0
+	}
+	startThresh, stopThresh := assistantVADThresholds(m.vadNoiseFloor, sens)
+	if !inPlayback && !m.vadSpeaking && dbfs < startThresh-2.0 {
+		m.vadNoiseFloor += 0.03 * (dbfs - m.vadNoiseFloor)
+		startThresh, stopThresh = assistantVADThresholds(m.vadNoiseFloor, sens)
+	}
 	m.vadDbfs = dbfs
-	if dbfs >= thresh {
+	activeThresh := startThresh
+	if m.vadSpeaking {
+		activeThresh = stopThresh
+	}
+	if dbfs >= activeThresh {
 		m.speechFrames++
 		if m.speechFrames >= 4 {
 			m.vadSpeaking = true
@@ -877,9 +1322,22 @@ func (m *assistantManager) watchWakeLoop() {
 			continue
 		}
 		m.lastWakeSeq = st.MatchSeq
+		if voicePrint.isCapturing() {
+			continue
+		}
 		cfg := m.configCopy()
 		if cfg.Provider == assistantProviderHA {
 			continue
+		}
+		wakeBeam := currentWakeSpeechBeam(time.Now())
+		var wakeVerdict voiceprintVerdict
+		if voicePrint.hasActivePolicy() {
+			wakeVerdict = voicePrint.VerifyWakeOnce(st.MatchSeq, 2, "assistant-wake")
+			if !wakeVerdict.Allowed {
+				log.Printf("AI assistant wake rejected by voiceprint: %s (score=%.3f, ms=%d)", wakeVerdict.Reason, wakeVerdict.Score, wakeVerdict.LatencyMs)
+				voicePrint.TriggerRejectFeedbackForSeq(st.MatchSeq)
+				continue
+			}
 		}
 		m.mu.Lock()
 		m.status.LastWakeWord = st.LastMatch
@@ -889,8 +1347,15 @@ func (m *assistantManager) watchWakeLoop() {
 		if curPhase == "speaking" || curPhase == "thinking" {
 			m.incBargeIn()
 		}
-		go playCMCCPrompt("wake")
-		if err := m.startVoiceSession("wake"); err != nil {
+		// Lock LVA's 4-mic beam to the wake direction before playing the wake
+		// prompt so AEC3 converges on the active beam immediately.
+		m.steerSessionBeam(wakeBeam)
+		if playCMCCPromptSync(cmccWakePrompt) {
+			m.markPlaybackTail(150 * time.Millisecond)
+			time.Sleep(120 * time.Millisecond)
+		}
+		m.flushPreRoll()
+		if err := m.startVoiceSessionWithSpeaker("wake", wakeVerdict); err != nil {
 			log.Printf("AI assistant wake start failed: %v", err)
 		}
 	}
@@ -923,6 +1388,10 @@ func (m *assistantManager) stopSession(reason string) {
 }
 
 func (m *assistantManager) startVoiceSession(trigger string) error {
+	return m.startVoiceSessionWithSpeaker(trigger, voiceprintVerdict{Allowed: true})
+}
+
+func (m *assistantManager) startVoiceSessionWithSpeaker(trigger string, wakeVerdict voiceprintVerdict) error {
 	cfg := m.configCopy()
 	if cfg.Provider == assistantProviderHA {
 		return errors.New("当前为 Home Assistant 模式，请先切换为云端语音助手")
@@ -936,6 +1405,7 @@ func (m *assistantManager) startVoiceSession(trigger string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	sid := randomID()[:12]
+	bypass := (trigger == "button" && voicePrint.bypassButtonAllowed()) || trigger == "manual"
 
 	m.runMu.Lock()
 	m.sessionCtx = ctx
@@ -944,6 +1414,14 @@ func (m *assistantManager) startVoiceSession(trigger string) error {
 	m.runMu.Unlock()
 
 	m.mu.Lock()
+	m.sessionSpeaker = wakeVerdict
+	m.sessionBypassSV = bypass
+	m.status.CurrentSpeaker = voicePrint.SpeakerLabelForMessage(wakeVerdict)
+	if wakeVerdict.Active {
+		m.status.CurrentSpeakerScore = wakeVerdict.Score
+	} else {
+		m.status.CurrentSpeakerScore = 0
+	}
 	m.status.ActiveSessionID = sid
 	m.status.LastError = ""
 	m.status.LastErrorAt = 0
@@ -963,16 +1441,22 @@ func (m *assistantManager) startVoiceSession(trigger string) error {
 			}
 			m.runMu.Unlock()
 			m.mu.Lock()
+			resetBeam := false
 			if m.status.ActiveSessionID == sid {
 				m.status.ActiveSessionID = ""
 				m.status.Connected = false
 				m.status.LiveUserText = ""
 				m.status.LiveAssistantText = ""
+				m.sessionBeam = -1
+				resetBeam = true
 				if m.status.Phase != "error" {
 					m.status.Phase = "idle"
 				}
 			}
 			m.mu.Unlock()
+			if resetBeam {
+				setLVASpeechBeam(-1)
+			}
 		}()
 
 		var err error
@@ -983,6 +1467,8 @@ func (m *assistantManager) startVoiceSession(trigger string) error {
 			err = m.runDeepSeekVoiceSession(ctx, cfg)
 		case assistantProviderLingxin:
 			err = m.runLingxinVoiceSession(ctx, cfg)
+		case assistantProviderCustom:
+			err = m.runCustomVoiceSession(ctx, cfg)
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Printf("AI assistant (%s) %s error: %v", cfg.Provider, trigger, err)
@@ -1040,16 +1526,22 @@ func (m *assistantManager) sendTextTurn(text string) error {
 			}
 			m.runMu.Unlock()
 			m.mu.Lock()
+			resetBeam := false
 			if m.status.ActiveSessionID == sid {
 				m.status.ActiveSessionID = ""
 				m.status.Connected = false
 				m.status.LiveUserText = ""
 				m.status.LiveAssistantText = ""
+				m.sessionBeam = -1
+				resetBeam = true
 				if m.status.Phase != "error" {
 					m.status.Phase = "idle"
 				}
 			}
 			m.mu.Unlock()
+			if resetBeam {
+				setLVASpeechBeam(-1)
+			}
 		}()
 
 		var err error
@@ -1058,6 +1550,8 @@ func (m *assistantManager) sendTextTurn(text string) error {
 			_, err = m.executeBailianTurn(ctx, cfg, text)
 		case assistantProviderDeepSeek:
 			_, err = m.executeDeepSeekTurn(ctx, cfg, text)
+		case assistantProviderCustom:
+			_, err = m.executeCustomTurn(ctx, cfg, text)
 		}
 		if err != nil && ctx.Err() == nil {
 			log.Printf("AI assistant (%s) send-text error: %v", cfg.Provider, err)
@@ -1081,6 +1575,13 @@ func validateProviderCredentials(cfg aiAssistantConfig) error {
 		if cfg.Lingxin.AppID == "" || cfg.Lingxin.AppKey == "" || cfg.Lingxin.SN == "" || cfg.Lingxin.AIAppCode == "" {
 			return errors.New("请先完整填写阿里云灵芯 AppID、AppKey、SN 和 AI App Code")
 		}
+	case assistantProviderCustom:
+		if strings.TrimSpace(cfg.Custom.LLMBaseURL) == "" || strings.TrimSpace(cfg.Custom.LLMModel) == "" {
+			return errors.New("请先填写自定义 LLM Base URL 和模型名称")
+		}
+		if strings.TrimSpace(cfg.Custom.TTSBaseURL) == "" {
+			return errors.New("请先填写自定义流式 TTS API 地址")
+		}
 	}
 	return nil
 }
@@ -1095,8 +1596,10 @@ const (
 )
 
 var stopWords = []string{
-	"别说了", "不要说了", "闭嘴", "停止", "停下", "停一下", "暂停", "算了", "不用了", "退出",
-	"stop", "cancel", "shut up", "quiet",
+	"别说了", "不要说了", "闭嘴", "退下", "你走吧", "走吧", "下去吧", "跪安", "滚吧", "安静",
+	"停止", "停下", "停一下", "暂停", "算了", "不用了", "没事了", "没你事了", "退出", "结束对话",
+	"再见", "拜拜", "去休息吧",
+	"stop", "cancel", "shut up", "quiet", "goodbye", "bye",
 }
 
 func stripPunctAndSpace(s string) string {
@@ -1287,12 +1790,14 @@ func streamOpenAIChat(ctx context.Context, client *http.Client, endpoint, apiKey
 }
 
 type speakerAudioPlayer struct {
-	mu      sync.Mutex
-	format  string
-	device  string
-	duck    atomic.Bool
-	aborted atomic.Bool
-	started bool
+	mu           sync.Mutex
+	format       string
+	device       string
+	pcmRate      int
+	drainUntilMs atomic.Int64
+	duck         atomic.Bool
+	aborted      atomic.Bool
+	started      bool
 
 	probeBuf []byte
 	aplayCmd *exec.Cmd
@@ -1315,12 +1820,43 @@ func (p *speakerAudioPlayer) SetDuck(duck bool) {
 	p.duck.Store(duck)
 }
 
+func (p *speakerAudioPlayer) DrainUntilUnixMilli() int64 {
+	return p.drainUntilMs.Load()
+}
+
+func (p *speakerAudioPlayer) notePCMWritten(nBytes int) {
+	if nBytes <= 0 || p.pcmRate <= 0 {
+		return
+	}
+	durMs := int64(nBytes) * 1000 / int64(p.pcmRate*2)
+	if durMs <= 0 {
+		durMs = 10
+	}
+	nowMs := time.Now().UnixMilli()
+	for {
+		cur := p.drainUntilMs.Load()
+		base := max(nowMs, cur)
+		next := base + durMs
+		if p.drainUntilMs.CompareAndSwap(cur, next) {
+			aiAssistant.extendPlaybackUntil(next + 260) // +80ms dmix + 180ms room tail
+			break
+		}
+	}
+}
+
 func (p *speakerAudioPlayer) startPipeline(mode string) error {
 	rate := "24000"
 	if mode == "pcm16k" {
 		rate = "16000"
+	} else if r, ok := strings.CutPrefix(mode, "pcm:"); ok && r != "" {
+		rate = r
 	}
-	aplay := exec.Command("aplay", "-q", "-D", p.device, "-f", "S16_LE", "-r", rate, "-c", "1")
+	if parsed, err := strconv.Atoi(rate); err == nil && parsed > 0 {
+		p.pcmRate = parsed
+	} else {
+		p.pcmRate = 24000
+	}
+	aplay := exec.Command("aplay", "-q", "-D", p.device, "-B", "80000", "-F", "20000", "-f", "S16_LE", "-r", rate, "-c", "1")
 	apIn, err := aplay.StdinPipe()
 	if err != nil {
 		return err
@@ -1365,6 +1901,7 @@ func (p *speakerAudioPlayer) startPipeline(mode string) error {
 					if writeErr := writeScaledPCM(apIn, buf[:n], &p.duck); writeErr != nil {
 						break
 					}
+					p.notePCMWritten(n)
 				}
 				if rerr != nil {
 					break
@@ -1381,11 +1918,18 @@ func (p *speakerAudioPlayer) startPipeline(mode string) error {
 }
 
 func writeScaledPCM(w io.Writer, pcm []byte, duck *atomic.Bool) error {
-	if !duck.Load() {
+	audio, _ := cmccSnapshot()
+	muted := model == "CMCC-S1" && (audio.MediaMuted || audio.Percent == 0)
+	ducked := duck != nil && duck.Load()
+	if !muted && !ducked {
 		_, err := w.Write(pcm)
 		return err
 	}
 	out := make([]byte, len(pcm))
+	if muted {
+		_, err := w.Write(out)
+		return err
+	}
 	n := len(pcm) &^ 1
 	for i := 0; i < n; i += 2 {
 		s := int16(binary.LittleEndian.Uint16(pcm[i : i+2]))
@@ -1438,7 +1982,11 @@ func (p *speakerAudioPlayer) Write(chunk []byte) error {
 		_, err := p.writer.Write(chunk)
 		return err
 	}
-	return writeScaledPCM(p.writer, chunk, &p.duck)
+	err := writeScaledPCM(p.writer, chunk, &p.duck)
+	if err == nil {
+		p.notePCMWritten(len(chunk))
+	}
+	return err
 }
 
 func (p *speakerAudioPlayer) Finish(ctx context.Context) error {
@@ -1459,7 +2007,9 @@ func (p *speakerAudioPlayer) Finish(ctx context.Context) error {
 		if mode == "mp3" {
 			_, _ = p.writer.Write(buf)
 		} else {
-			_ = writeScaledPCM(p.writer, buf, &p.duck)
+			if err := writeScaledPCM(p.writer, buf, &p.duck); err == nil {
+				p.notePCMWritten(len(buf))
+			}
 		}
 	}
 	if p.writer != nil {
@@ -1481,12 +2031,14 @@ func (p *speakerAudioPlayer) Finish(ctx context.Context) error {
 	if apDone != nil {
 		select {
 		case err := <-apDone:
+			aiAssistant.markPlaybackTail(240 * time.Millisecond)
 			return err
 		case <-ctx.Done():
 			p.Abort()
 			return ctx.Err()
 		}
 	}
+	aiAssistant.markPlaybackTail(240 * time.Millisecond)
 	return nil
 }
 
@@ -1510,11 +2062,13 @@ func (p *speakerAudioPlayer) killLocked() {
 
 func (p *speakerAudioPlayer) Abort() {
 	p.aborted.Store(true)
+	p.drainUntilMs.Store(time.Now().UnixMilli())
 	p.mu.Lock()
 	p.killLocked()
 	apDone := p.apDone
 	ffDone := p.ffDone
 	p.mu.Unlock()
+	aiAssistant.markPlaybackTail(160 * time.Millisecond)
 	if ffDone != nil {
 		select {
 		case <-ffDone:

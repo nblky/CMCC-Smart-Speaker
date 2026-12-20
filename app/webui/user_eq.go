@@ -41,18 +41,20 @@ var userProfiles = map[string]userCurve{
 }
 
 type userEQSettings struct {
-	Enabled     bool      `json:"enabled"`
-	Profile     string    `json:"profile"`
-	Custom      userCurve `json:"custom"`
-	Tone        [3]int    `json:"tone"`
-	Boost       bool      `json:"boost"`
-	Attenuation int       `json:"attenuation"`
-	Initial     int       `json:"initial"`
-	KeepAlive   bool      `json:"keepAlive"`
+	Enabled       bool      `json:"enabled"`
+	Profile       string    `json:"profile"`
+	Custom        userCurve `json:"custom"`
+	RoomEQEnabled bool      `json:"roomEnabled"`
+	RoomCurve     userCurve `json:"roomCurve,omitempty"`
+	Tone          [3]int    `json:"tone"`
+	Boost         bool      `json:"boost"`
+	Attenuation   int       `json:"attenuation"`
+	Initial       int       `json:"initial"`
+	KeepAlive     bool      `json:"keepAlive"`
 }
 
 var userEQMu sync.Mutex
-var userEQ = userEQSettings{Enabled: true, Profile: "factory"}
+var userEQ = userEQSettings{Enabled: true, Profile: "factory", RoomEQEnabled: true}
 var userEQReady bool
 
 func (s userEQSettings) curve() userCurve {
@@ -79,11 +81,20 @@ func (s userEQSettings) valid() bool {
 			return false
 		}
 	}
+	for _, gain := range s.RoomCurve {
+		if gain < -16 || gain > 10 {
+			return false
+		}
+	}
 	return true
 }
 
 func (s userEQSettings) display() any {
-	return map[string]any{"enabled": s.Enabled, "profile": s.Profile, "hz": userEQHz, "halfDB": s.curve(), "tone": s.Tone, "boost": s.Boost, "attenuation": s.Attenuation, "initial": s.Initial, "keepAlive": s.KeepAlive}
+	return map[string]any{
+		"enabled": s.Enabled, "profile": s.Profile, "hz": userEQHz, "halfDB": s.curve(),
+		"roomEnabled": s.RoomEQEnabled, "roomHalfDB": s.RoomCurve,
+		"tone": s.Tone, "boost": s.Boost, "attenuation": s.Attenuation, "initial": s.Initial, "keepAlive": s.KeepAlive,
+	}
 }
 
 func currentUserEQ() any {
@@ -99,8 +110,10 @@ type peakFilter struct{ b0, b1, b2, a1, a2 float64 }
 
 func renderUserCurve(s userEQSettings, rate int) []byte {
 	var filters []peakFilter
-	if s.Enabled {
-		for i, gain := range s.curve() {
+	user := s.curve()
+	for i := range userEQHz {
+		gain := 0
+		if s.Enabled {
 			// The three tone controls are independent offsets above the saved preset.
 			zone := 0
 			if i >= 3 {
@@ -109,17 +122,20 @@ func renderUserCurve(s userEQSettings, rate int) []byte {
 			if i >= 7 {
 				zone = 2
 			}
-			gain = max(-30, min(30, gain+2*s.Tone[zone]))
-			if gain == 0 {
-				continue
-			}
-			w := 2 * math.Pi * float64(userEQHz[i]) / float64(rate)
-			a := math.Pow(10, float64(gain)/80)
-			alpha := math.Sin(w) / (2 * math.Sqrt2) // Q ≈ 1.41 for octave-spaced bands.
-			a0 := 1 + alpha/a
-			mid := -2 * math.Cos(w) / a0
-			filters = append(filters, peakFilter{(1 + alpha*a) / a0, mid, (1 - alpha*a) / a0, mid, (1 - alpha/a) / a0})
+			gain = max(-30, min(30, user[i]+2*s.Tone[zone]))
 		}
+		if s.RoomEQEnabled && s.RoomCurve[i] != 0 {
+			gain = max(-30, min(30, gain+s.RoomCurve[i]))
+		}
+		if gain == 0 {
+			continue
+		}
+		w := 2 * math.Pi * float64(userEQHz[i]) / float64(rate)
+		a := math.Pow(10, float64(gain)/80)
+		alpha := math.Sin(w) / (2 * math.Sqrt2) // Q ≈ 1.41 for octave-spaced bands.
+		a0 := 1 + alpha/a
+		mid := -2 * math.Cos(w) / a0
+		filters = append(filters, peakFilter{(1 + alpha*a) / a0, mid, (1 - alpha*a) / a0, mid, (1 - alpha/a) / a0})
 	}
 	// Reserve headroom for the combined response, including overlapping boosts.
 	peak := 1.0
@@ -170,8 +186,15 @@ func loadUserEQ() {
 		return
 	}
 	if b, err := os.ReadFile(filepath.Join(configDir, userEQFile)); err == nil {
-		var saved userEQSettings
-		if json.Unmarshal(b, &saved) == nil && saved.valid() {
+		saved := userEQSettings{Enabled: true, Profile: "factory", RoomEQEnabled: true}
+		stored := struct {
+			*userEQSettings
+			RoomEQEnabled *bool `json:"roomEnabled"`
+		}{userEQSettings: &saved}
+		if json.Unmarshal(b, &stored) == nil && saved.valid() {
+			if stored.RoomEQEnabled == nil {
+				saved.RoomEQEnabled = true
+			}
 			userEQ = saved
 		} else {
 			log.Print("invalid saved user EQ")
@@ -230,6 +253,11 @@ func setUserEQ(name, id string, value *int) (any, error) {
 			return nil, fmt.Errorf("expected 0 or 1")
 		}
 		next.Enabled = *value == 1
+	case "roomEnabled":
+		if value == nil || (*value != 0 && *value != 1) {
+			return nil, fmt.Errorf("expected 0 or 1")
+		}
+		next.RoomEQEnabled = *value == 1
 	case "band":
 		index := -1
 		for i, hz := range userEQHz {
@@ -277,4 +305,38 @@ func setUserEQ(name, id string, value *int) (any, error) {
 	}
 	userEQ = next
 	return next.display(), nil
+}
+
+// applyRoomEQCurve updates the independent room-acoustic compensation layer
+// without modifying the user's chosen EQ preset, custom bands, or tone sliders.
+func applyRoomEQCurve(curve [10]int) error {
+	userEQMu.Lock()
+	defer userEQMu.Unlock()
+	if !userEQReady {
+		return nil
+	}
+	next := userEQ
+	next.RoomCurve = userCurve(curve)
+	if !next.valid() {
+		return fmt.Errorf("invalid room EQ curve")
+	}
+	if next == userEQ {
+		return nil
+	}
+	tmp, err := stageUserCurve(next)
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp)
+	data, _ := json.Marshal(next)
+	if err = saveSetting(userEQFile, data); err != nil {
+		return err
+	}
+	if err = os.Rename(tmp, userEQRuntime); err != nil {
+		old, _ := json.Marshal(userEQ)
+		_ = saveSetting(userEQFile, old)
+		return err
+	}
+	userEQ = next
+	return nil
 }

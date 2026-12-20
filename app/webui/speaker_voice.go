@@ -122,8 +122,9 @@ func cmccRecentVoiceLocation(now time.Time) *cmccDirectionEstimate {
 	if !ok {
 		return nil
 	}
-	// Direction estimates start at the top microphone. Report angles from the bottom.
-	est.Angle = math.Mod(est.Angle+180, 360)
+	// Direction estimates start at the top microphone. Report angles from the bottom,
+	// applying the user's fine-tuning DOA offset.
+	est.Angle = math.Mod(est.Angle+180+float64(cmccArray.profile.DOAOffsetDeg)+360, 360)
 	return &est
 }
 
@@ -287,7 +288,7 @@ func cmccVoiceStatus() map[string]any {
 		}
 	} else if model == "CMCC-S1" && ready && phase != "muted" && phase != "offline" {
 		if est, ok := cmccArray.directions.locate(now, arrayMicCount()); ok {
-			est.Angle = math.Mod(est.Angle+180, 360)
+			est.Angle = math.Mod(est.Angle+180+float64(cmccArray.profile.DOAOffsetDeg)+360, 360)
 			liveDOA = &est
 			if direction == nil {
 				angle := est.Angle
@@ -350,6 +351,9 @@ func cmccVoiceStatus() map[string]any {
 		"microphoneMap":    cmccArray.profile.Orientation,
 		"microphoneDbfs":   micLevels,
 		"orientationReady": ready, "axesSaved": axesSaved,
-		"profile": cmccArray.profile.Room,
+		"doaOffsetDeg":     cmccArray.profile.DOAOffsetDeg,
+		"roomBaseline":     cmccArray.profile.RoomBaseline,
+		"coveredCal":       cmccArray.coveredCal,
+		"profile":          cmccArray.profile.Room,
 	}
 }
